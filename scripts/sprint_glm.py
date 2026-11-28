@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Sprint una-tantum: arricchisce l'arretrato con GLM-5.3-Flash (promo).
 Una chiamata per offerta riempie seniority, employment_type, remote,
 country E la famiglia — tutto insieme. reasoning_effort=low (il modello
@@ -8,9 +9,16 @@ Protezioni: tetto di spesa HARD (si ferma a $35), marcatore sprint_at
 retry sul deadlock. Non sovrascrive valori esistenti (coalesce).
 Ordina per posted_at DESC: le offerte recenti (quelle utili ai digest)
 per prime."""
-import os, json, re, time, psycopg
-import httpx
+import json
+import os
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+import psycopg
+
+from nivult.ats.tech_projection import filtra_skills
 
 DSN = os.environ["ATS_DATABASE_URL"]
 GLM = os.environ["GLM_API_KEY"]
@@ -107,10 +115,10 @@ def label(jid, tit, luo, desc):
         if "choices" not in d:          # 429 o errore API: non marco, si riprova
             return jid, None, 0, 0, 0
         u = d.get("usage",{})
-        g = json.loads(re.search(r"\{.*\}", d["choices"][0]["message"]["content"], re.S).group(0))
+        g = json.loads(re.search(r"\{.*\}", d["choices"][0]["message"]["content"], re.DOTALL).group(0))
         cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
         return jid, g, u.get("prompt_tokens",0), u.get("completion_tokens",0), cached
-    except Exception:
+    except (ValueError, KeyError, TypeError, httpx.HTTPError):
         return jid, None, 0, 0, 0
 
 STATO = "/opt/nivult/sprint-stato.json"
@@ -123,7 +131,8 @@ def _carica_stato():
     avesse deciso. Il file si azzera a mano quando si vuole uno sprint
     nuovo (rm), non da solo."""
     try:
-        d = json.load(open(STATO))
+        with open(STATO) as handle:
+            d = json.load(handle)
         return float(d.get("speso", 0)), int(d.get("fatte", 0)), int(d.get("fam_scritte", 0))
     except (OSError, ValueError):
         return 0.0, 0, 0
@@ -201,7 +210,7 @@ def main():
                     rem = rv if rv in VAL_REM else None
                     ctry = cv if cv and re.match(r"^[A-Z]{2}$", cv) and cv != "XX" else None
                     fam = fv if fv in FAM else None
-                    # competenze: liste corte, minuscole, senza doppi; niente frasi
+                    # Il GLM propone mention; solo il vocabolario conciso passa.
                     sk = g.get("skills") if isinstance(g.get("skills"), list) else []
                     visti = set(); skills = []
                     for s in sk:
@@ -209,7 +218,7 @@ def main():
                             s = re.sub(r"\s+", " ", s).strip().strip(".,;:").lower()[:40]
                             if 1 < len(s) and s not in visti:
                                 visti.add(s); skills.append(s)
-                    skills = skills[:8] or None
+                    skills = filtra_skills(skills[:8]) or None
                     # stipendio: solo numeri veri, solo se dichiarato (min<=max, tetto anti-delirio)
                     def _num(x):
                         try:
@@ -225,17 +234,13 @@ def main():
                         agg_fam.append((jid, fam))
             # scritture a lotti ordinati, retry deadlock
             for lotto, sql in ((sorted(agg_job, key=lambda x:x[-1]),
-                    "UPDATE ats_jobs SET seniority=coalesce(seniority,%s), "
+                    ("UPDATE ats_jobs SET seniority=coalesce(seniority,%s), "
                     "employment_type=coalesce(employment_type,%s), "
                     "remote=coalesce(remote,%s), country=coalesce(country,%s), "
-                    # le competenze di GLM VINCONO su quelle gia' scritte: il matcher
-                    # ESCO di profilo.py metteva «compile airport certification
-                    # manuals» su 15.344 offerte (cassieri, ecografisti, carpentieri).
-                    # Se GLM non ne trova, resta cio' che c'era.
                     "skills=coalesce(%s, skills), "
                     "salary_min=coalesce(salary_min,%s), salary_max=coalesce(salary_max,%s), "
                     "salary_currency=coalesce(salary_currency,%s), salary_period=coalesce(salary_period,%s), "
-                    "sprint_at=now() WHERE id=%s"),):
+                    "sprint_at=now() WHERE id=%s")),):
                 for i in range(0,len(lotto),300):
                     parte=lotto[i:i+300]
                     for _ in range(3):

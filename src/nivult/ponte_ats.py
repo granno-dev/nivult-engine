@@ -76,6 +76,7 @@ from urllib.parse import urlparse
 import psycopg
 from psycopg.types.json import Json
 
+from nivult.ats.tech_projection import filtra_skills
 from nivult.config import database_url
 from nivult.ingestion.models import RawJob
 from nivult.ingestion.store import link_to_cluster, record_usage, upsert_job
@@ -325,7 +326,7 @@ def _come_rawjob(o: dict) -> RawJob:
         # l'utente non parla, e il vuoto non esclude nessuno.
         ai_job_language=o.get("lang"),
         ai_work_arrangement=_REM.get(o.get("remote") or ""),
-        ai_key_skills=list(o.get("skills") or []),
+        ai_key_skills=filtra_skills(o.get("skills")),
         # Le colonne numeric arrivano come Decimal; il contratto comune crea
         # il MonetaryAmount canonico una sola volta, insieme a questi campi.
         salary_min=float(o["salary_min"]) if o["salary_min"] is not None else None,

@@ -42,6 +42,7 @@ from nivult.ats.normalizzazione import (
     titolo_pubblico,
 )
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
+from nivult.ats.tech_projection import carica_proiezione, filtra_tecnologie
 from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
 
@@ -62,11 +63,29 @@ _bench_firma: tuple | None = None
 _bench_controllo = 0.0
 _BENCH_TTL_SECONDI = max(
     0.0, float(os.environ.get("API_BENCH_TTL_SECONDI", "300")))
+_proiezione_cache = None
+_proiezione_controllo = 0.0
 
 
 def configura_pool(pool: psycopg_pool.ConnectionPool | None) -> None:
     global _pool
     _pool = pool
+
+
+def _proiezione():
+    global _proiezione_cache, _proiezione_controllo
+    with _lock:
+        adesso = time.monotonic()
+        if _proiezione_cache is not None and adesso - _proiezione_controllo < 300:
+            return _proiezione_cache
+        try:
+            with _conn() as conn:
+                _proiezione_cache = carica_proiezione(conn)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("proiezione tecnologie DB non disponibile: %s", exc)
+            _proiezione_cache = False
+        _proiezione_controllo = adesso
+        return _proiezione_cache or None
 
 
 @contextmanager
@@ -380,6 +399,7 @@ def _riga_export(j: dict) -> dict:
     lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
     geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
     geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
+    proiezione = _proiezione()
     riga = {
         "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
@@ -389,7 +409,7 @@ def _riga_export(j: dict) -> dict:
         "country": luogo["country"], "city": luogo["city"], "location": j["location"],
         "language": j["lang"], "seniority": normalizza_seniority(j["seniority"]),
         "remote": remote_da_localita(j["location"], j["remote"]),
-        "skills": _skills_pulite(j["skills"]),
+        "skills": _skills_pulite(j["skills"], proiezione),
         "has_salary": j["salary_min"] is not None or j["salary_max"] is not None,
         "salary_min": (float(j["salary_min"])
                        if j["salary_min"] is not None else None),
@@ -407,7 +427,7 @@ def _riga_export(j: dict) -> dict:
         "salary_period": j["salary_period"], "salary_source": j["salary_da"],
         "salary_text": pulito(j["salary_text"]),
         "posted_at_estimated": True if j["posted_at_estimated"] else None,
-        "technologies": list(j["tecnologie"] or []),
+        "technologies": filtra_tecnologie(j["tecnologie"], proiezione),
         "summary": pulito(j["sintesi"]), "summary_source": j["sintesi_da"],
         "management_level": j["management_level"],
         "is_decision_maker": True if j["is_decision_maker"] else None,

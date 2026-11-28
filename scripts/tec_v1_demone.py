@@ -1,4 +1,4 @@
-"""La testa tecnologie di v1 in produzione, sul N5.
+"""La testa NER v1 come sorgente di candidate mention tecnologiche.
 
 Sostituisce il 2B sul Mac mini per le tecnologie: 218.000 annunci al giorno
 contro 36.000, e sul golden F1 74,5% contro 65,4%. Il 2B resta acceso finche'
@@ -14,6 +14,7 @@ rifare l'estrazione.
   ATS_DATABASE_URL=... python tec_v1_demone.py [--continuo] [--limite N]
 """
 from __future__ import annotations
+
 import argparse
 import hashlib
 import importlib.util
@@ -24,7 +25,6 @@ import time
 
 import psycopg
 import torch
-from psycopg.types.json import Jsonb
 from transformers import AutoModelForTokenClassification, AutoTokenizer
 
 _sp = importlib.util.spec_from_file_location(
@@ -86,15 +86,11 @@ RETURNING j.id, j.title,
            scadenza=int(os.environ.get("SCADENZA_PRESA", "20")),
            giorni=int(os.environ.get("GIORNI_ATTESA_TESTO", "7")))
 
-# Un solo unnest con tutte le colonne: due unnest separati da una virgola
-# sono un PRODOTTO INCROCIATO, e N righe diventano N al quadrato — con lo
-# stesso job_id due volte, che ON CONFLICT rifiuta (provato il 20/09).
-SQL_SCRIVI = ("INSERT INTO tecnologie_v1 (job_id, tecnologie, quante, testo_hash, modello, soglia) "
-              "SELECT t.a, t.b, t.c, t.d, %s::text, %s::real "
-              "  FROM unnest(%s::uuid[], %s::jsonb[], %s::int[], %s::text[]) AS t(a,b,c,d) "
-              "ON CONFLICT (job_id) DO UPDATE SET tecnologie = excluded.tecnologie, "
-              "quante = excluded.quante, modello = excluded.modello, "
-              "soglia = excluded.soglia, testo_hash = excluded.testo_hash, creato_at = now()")
+SQL_SCRIVI = ("INSERT INTO technology_mentions (job_id, mention, source, testo_hash) "
+              "SELECT t.a, t.b, %s::text, t.c "
+              "  FROM unnest(%s::uuid[], %s::text[], %s::text[]) AS t(a,b,c) "
+              "ON CONFLICT (job_id, mention, source) DO UPDATE SET "
+              "testo_hash = excluded.testo_hash, created_at = now()")
 
 
 def grafica_piena() -> float:
@@ -104,7 +100,7 @@ def grafica_piena() -> float:
         u = int((b / "mem_info_gtt_used").read_text())
         t = int((b / "mem_info_gtt_total").read_text())
         return u / max(t, 1)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return 0.0
 
 
@@ -119,7 +115,8 @@ def memoria_libera_gb() -> float:
         return 999.0
     try:
         import subprocess
-        fuori = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+        fuori = subprocess.run(
+            ["vm_stat"], check=False, capture_output=True, text=True, timeout=5).stdout
         pagine = {}
         for riga in fuori.splitlines():
             if ":" in riga:
@@ -127,7 +124,7 @@ def memoria_libera_gb() -> float:
                 pagine[k.strip()] = int(v.strip().rstrip("."), 10) if v.strip().rstrip(".").isdigit() else 0
         libere = pagine.get("Pages free", 0) + pagine.get("Pages inactive", 0)
         return libere * 16384 / 1073741824
-    except Exception:
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return 999.0
 
 
@@ -238,13 +235,14 @@ def main() -> int:
             if lavoro:
                 impronte = [impronta(t) for _, t in lavoro]
                 gia = dict(c.execute(
-                    "SELECT DISTINCT ON (testo_hash) testo_hash, tecnologie FROM tecnologie_v1 "
-                    "WHERE testo_hash = ANY(%s) AND modello = %s", (impronte, NOME)).fetchall())
+                    "SELECT testo_hash, array_agg(mention) FROM technology_mentions "
+                    "WHERE testo_hash = ANY(%s) AND source = %s GROUP BY testo_hash",
+                    (impronte, NOME)).fetchall())
                 da_fare = [(j, t, h) for (j, t), h in zip(lavoro, impronte) if h not in gia]
                 for (j, _), h in zip(lavoro, impronte):
                     if h in gia:
                         st["gemelle"] += 1
-                        scritte.append((j, Jsonb(gia[h]), len(gia[h]), h))
+                        scritte.extend((j, nome, h) for nome in gia[h])
 
                 # i lotti si formano per lunghezza simile: il tokenizzatore
                 # riempie fino al piu' lungo del lotto, e mescolare un annuncio
@@ -280,7 +278,7 @@ def main() -> int:
                     tec = trovate[jid]
                     st["nomi"] += len(tec)
                     st["vuote"] += not tec
-                    scritte.append((jid, Jsonb(tec), len(tec), h))
+                    scritte.extend((jid, nome, h) for nome in tec)
 
             # MPS non restituisce la memoria fra un lotto e l'altro se non glielo
             # si chiede: su una macchina da 8 GB la differenza si sente, e
@@ -289,9 +287,9 @@ def main() -> int:
                 torch.mps.empty_cache()
 
             if scritte:
-                c.execute(SQL_SCRIVI, (NOME, SOGLIA,
+                c.execute(SQL_SCRIVI, (NOME,
                                        [x[0] for x in scritte], [x[1] for x in scritte],
-                                       [x[2] for x in scritte], [x[3] for x in scritte]))
+                                       [x[2] for x in scritte]))
                 st["scritte"] += len(scritte)
             # Si marcano le righe lavorate e quelle senza testo NEL RAW (resa
             # dei 7 giorni): se no si ripresentano a ogni giro e il demone non

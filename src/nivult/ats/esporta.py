@@ -52,6 +52,11 @@ from nivult.ats.normalizzazione import (
 )
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
+from nivult.ats.tech_projection import (
+    carica_proiezione_sicura,
+    filtra_skills,
+    filtra_tecnologie,
+)
 from nivult.ats.testo import pulito
 
 log = logging.getLogger("nivult.ats.esporta")
@@ -133,13 +138,6 @@ def _chiudi(percorso: str, f, righe: int) -> None:
              os.path.getsize(percorso) / 1e6)
 
 
-# ── competenze: il campo `skills` e' un sacco di parole chiave, non una
-# lettura. Misurato il 21/09/2026 sulle attive: «dental» la piu' frequente
-# (218k, dalla frase «medical, dental, vision» dei benefit), «English» ed
-# «english» separate, «computer science» (una laurea), etichette ESCO con la
-# parentesi («Python (computer programming)»). Il compratore ha
-# `technologies` (misurato sul golden) e `languages_required`; qui si toglie
-# cio' che e' certamente un'altra cosa e si normalizza il resto.
 _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", "pto", "benefits",
              "english", "german", "french", "spanish", "italian", "dutch", "portuguese", "chinese", "japanese",
              "swedish", "norwegian", "danish", "finnish", "polish", "russian", "arabic", "georgian",
@@ -147,19 +145,15 @@ _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", 
 _SKILL_PAR_RX = re.compile(r"\s*\((computer programming|programming language|software|framework|database|tool|technology|methodology)\)\s*$", re.IGNORECASE)
 
 
-def _skills_pulite(valori) -> list[str]:
-    viste: set[str] = set()
-    out: list[str] = []
-    for v in valori or []:
-        if not isinstance(v, str):
+def _skills_pulite(valori, proiezione=None) -> list[str]:
+    ripulite = []
+    for valore in valori or []:
+        if not isinstance(valore, str):
             continue
-        t = _SKILL_PAR_RX.sub("", v.strip())
-        chiave = t.lower()
-        if not chiave or chiave in _SKILL_NO or chiave in viste or len(chiave) < 2:
-            continue
-        viste.add(chiave)
-        out.append(t if t.isupper() or any(ch.isupper() for ch in t[1:]) else chiave)
-    return out[:20]
+        testo = _SKILL_PAR_RX.sub("", valore.strip())
+        if len(testo) >= 2 and testo.casefold() not in _SKILL_NO:
+            ripulite.append(testo)
+    return filtra_skills(ripulite, proiezione)
 
 
 def _riga(**kv) -> str:
@@ -177,7 +171,7 @@ def _benchmark(conn) -> dict:
     return bench
 
 
-def _riga_attiva(r, bench: dict) -> dict:
+def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
     stima = {}
     if r[13] is None and r[6] and r[20]:
         cella = bench.get((r[6], r[20], r[10] or ""))
@@ -212,7 +206,8 @@ def _riga_attiva(r, bench: dict) -> dict:
         "country": luogo["country"], "city": luogo["city"],
         "location": r[8], "language": r[9],
         "seniority": normalizza_seniority(r[10]),
-        "remote": remote_da_localita(r[8], r[11]), "skills": _skills_pulite(r[12]),
+        "remote": remote_da_localita(r[8], r[11]),
+        "skills": _skills_pulite(r[12], proiezione),
         "company_domain": normalizza_dominio(r[51] if len(r) > 51 else None),
         "has_salary": r[13] is not None or r[14] is not None,
         "salary_min": float(r[13]) if r[13] is not None else None,
@@ -227,7 +222,7 @@ def _riga_attiva(r, bench: dict) -> dict:
         "salary_period": sal_period, "salary_source": sal_da,
         "salary_text": pulito(sal_testo),
         "posted_at_estimated": True if posted_est else None,
-        "technologies": list(tecnologie or []),
+        "technologies": filtra_tecnologie(tecnologie, proiezione),
         "summary": pulito(sintesi), "summary_source": sintesi_da,
         "management_level": mgmt,
         "is_decision_maker": True if decisore else None,
@@ -343,6 +338,7 @@ def attive(dsn: str, campione: int | None = None) -> int:
 
     with psycopg.connect(dsn) as conn:
         bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
         with conn.cursor(name="esp_attive") as cur:
             cur.itersize = 2000
             cur.execute(f"""{_ATTIVE_SELECT}
@@ -353,11 +349,11 @@ def attive(dsn: str, campione: int | None = None) -> int:
                                       AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
                                           < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))""")
             if campione:
-                for riga in stratifica((_riga_attiva(r, bench) for r in cur), campione):
+                for riga in stratifica((_riga_attiva(r, bench, proiezione) for r in cur), campione):
                     scrivi(riga)
             else:
                 for r in cur:
-                    scrivi(_riga_attiva(r, bench))
+                    scrivi(_riga_attiva(r, bench, proiezione))
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
@@ -687,6 +683,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         f = output.__enter__()
         da = _leggi_cursore(conn, da)
         bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
         bloccate = _chiusure_massive_delta(conn, da, adesso)
         if bloccate:
             dettaglio = ", ".join(f"{p}: {n}/{tot}" for p, n, tot in bloccate)
@@ -698,7 +695,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                    AND j.created_at <= %s::timestamptz
                    AND j.expired_at IS NULL""", (da, adesso))
             for r in cur:
-                record = _riga_attiva(r, bench)
+                record = _riga_attiva(r, bench, proiezione)
                 f.write(_riga(event="new", **record))
                 stats["nuove"] += 1
                 if not dry_run:
@@ -724,7 +721,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                                                       j.fetched_at), j.id))""",
                         (da, adesso, da))
             for r in cur:
-                record = _riga_attiva(r, bench)
+                record = _riga_attiva(r, bench, proiezione)
                 precedente = r[52] if len(r) > 52 else None
                 decisione = valuta_updated(precedente, record)
                 if decisione.motivo == "immutato":
