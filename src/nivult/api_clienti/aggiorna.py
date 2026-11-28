@@ -366,47 +366,62 @@ def _prepara_tech_actual(con: duckdb.DuckDBPyConnection, *,
         con.execute("CHECKPOINT")
 
 
+def _prepara_tech_declared(con: duckdb.DuckDBPyConnection, *,
+                           persistente: bool = False) -> None:
+    con.execute("DROP TABLE IF EXISTS _dq_declared")
+    con.execute(f"""CREATE {'TABLE' if persistente else 'TEMP TABLE'} _dq_declared AS
+        SELECT ats,company_slug,trim(t->>'technology') technology,
+               TRY_CAST(t->>'active_jobs' AS BIGINT) n
+        FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t)
+        WHERE trim(t->>'technology')<>''""")
+    if persistente:
+        con.execute("CHECKPOINT")
+
+
+def _tech_count_mismatch(con: duckdb.DuckDBPyConnection) -> int:
+    return con.execute(
+        "SELECT count(*) FROM _dq_declared d LEFT JOIN _dq_actual a "
+        "USING(ats,company_slug,technology) "
+        "WHERE coalesce(a.n,0)<>d.n").fetchone()[0]
+
+
 def _controlla_invarianti(con: duckdb.DuckDBPyConnection, *,
-                          actual_pronto: bool = False) -> dict[str, int]:
+                          aggregati_pronti: bool = False) -> dict[str, int]:
     conteggi = {}
-    conteggi["orphan_jobs"] = con.execute(
-        "SELECT count(*) FROM offerte o LEFT JOIN aziende a "
-        "ON a.ats=o.ats AND a.company_slug=o.company_slug "
-        "WHERE a.company_slug IS NULL").fetchone()[0]
-    conteggi["companies_without_jobs"] = con.execute(
-        "SELECT count(*) FROM aziende a LEFT JOIN offerte o "
-        "ON a.ats=o.ats AND a.company_slug=o.company_slug "
-        "WHERE o.id IS NULL").fetchone()[0]
-    job_tec = ("SELECT DISTINCT ats,company_slug,trim(t) technology "
-               "FROM offerte,UNNEST(technologies) u(t) WHERE trim(t)<>''")
-    co_tec = ("SELECT DISTINCT ats,company_slug,trim(t) technology "
-              "FROM aziende,UNNEST(technologies) u(t) WHERE trim(t)<>''")
-    conteggi["missing_tech_pairs"] = con.execute(
-        f"WITH j AS ({job_tec}), c AS ({co_tec}) "
-        "SELECT count(*) FROM j LEFT JOIN c USING(ats,company_slug,technology) "
-        "WHERE c.technology IS NULL").fetchone()[0]
-    conteggi["ghost_tech_pairs"] = con.execute(
-        f"WITH j AS ({job_tec}), c AS ({co_tec}) "
-        "SELECT count(*) FROM c LEFT JOIN j USING(ats,company_slug,technology) "
-        "WHERE j.technology IS NULL").fetchone()[0]
-    conteggi["company_count_mismatch"] = con.execute(
-        "WITH n AS (SELECT ats,company_slug,count(*) n FROM offerte GROUP BY 1,2) "
-        "SELECT count(*) FROM aziende a LEFT JOIN n "
-        "ON a.ats=n.ats AND a.company_slug=n.company_slug "
-        "WHERE coalesce(n.n,0)<>TRY_CAST(json_extract_string(a.raw,'$.active_jobs') AS BIGINT)").fetchone()[0]
-    declared = ("SELECT ats,company_slug,trim(t->>'technology') technology,"
-                "TRY_CAST(t->>'active_jobs' AS BIGINT) n "
-                "FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t) "
-                "WHERE trim(t->>'technology')<>''")
-    if not actual_pronto:
-        _prepara_tech_actual(con)
     try:
-        con.execute(f"CREATE {'TABLE' if actual_pronto else 'TEMP TABLE'} "
-                    f"_dq_declared AS {declared}")
-        conteggi["tech_count_mismatch"] = con.execute(
-            "SELECT count(*) FROM _dq_declared d LEFT JOIN _dq_actual a "
-            "USING(ats,company_slug,technology) "
-            "WHERE coalesce(a.n,0)<>d.n").fetchone()[0]
+        if aggregati_pronti:
+            conteggi["tech_count_mismatch"] = _tech_count_mismatch(con)
+            con.execute("DROP TABLE _dq_declared")
+            con.execute("DROP TABLE _dq_actual")
+        conteggi["orphan_jobs"] = con.execute(
+            "SELECT count(*) FROM offerte o LEFT JOIN aziende a "
+            "ON a.ats=o.ats AND a.company_slug=o.company_slug "
+            "WHERE a.company_slug IS NULL").fetchone()[0]
+        conteggi["companies_without_jobs"] = con.execute(
+            "SELECT count(*) FROM aziende a LEFT JOIN offerte o "
+            "ON a.ats=o.ats AND a.company_slug=o.company_slug "
+            "WHERE o.id IS NULL").fetchone()[0]
+        job_tec = ("SELECT DISTINCT ats,company_slug,trim(t) technology "
+                   "FROM offerte,UNNEST(technologies) u(t) WHERE trim(t)<>''")
+        co_tec = ("SELECT DISTINCT ats,company_slug,trim(t) technology "
+                  "FROM aziende,UNNEST(technologies) u(t) WHERE trim(t)<>''")
+        conteggi["missing_tech_pairs"] = con.execute(
+            f"WITH j AS ({job_tec}), c AS ({co_tec}) "
+            "SELECT count(*) FROM j LEFT JOIN c USING(ats,company_slug,technology) "
+            "WHERE c.technology IS NULL").fetchone()[0]
+        conteggi["ghost_tech_pairs"] = con.execute(
+            f"WITH j AS ({job_tec}), c AS ({co_tec}) "
+            "SELECT count(*) FROM c LEFT JOIN j USING(ats,company_slug,technology) "
+            "WHERE j.technology IS NULL").fetchone()[0]
+        conteggi["company_count_mismatch"] = con.execute(
+            "WITH n AS (SELECT ats,company_slug,count(*) n FROM offerte GROUP BY 1,2) "
+            "SELECT count(*) FROM aziende a LEFT JOIN n "
+            "ON a.ats=n.ats AND a.company_slug=n.company_slug "
+            "WHERE coalesce(n.n,0)<>TRY_CAST(json_extract_string(a.raw,'$.active_jobs') AS BIGINT)").fetchone()[0]
+        if not aggregati_pronti:
+            _prepara_tech_actual(con)
+            _prepara_tech_declared(con)
+            conteggi["tech_count_mismatch"] = _tech_count_mismatch(con)
     finally:
         con.execute("DROP TABLE IF EXISTS _dq_declared")
         con.execute("DROP TABLE IF EXISTS _dq_actual")
@@ -464,7 +479,11 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 con.close()
                 con = duckdb.connect(tmp)
                 _configura(con, temp_dir)
-                invarianti = _controlla_invarianti(con, actual_pronto=True)
+                _prepara_tech_declared(con, persistente=True)
+                con.close()
+                con = duckdb.connect(tmp)
+                _configura(con, temp_dir)
+                invarianti = _controlla_invarianti(con, aggregati_pronti=True)
             if any(invarianti.values()):
                 raise ValueError(f"invarianti export falliti: {invarianti}")
             con.close()
