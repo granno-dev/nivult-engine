@@ -446,12 +446,15 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
             con.close()
             con = duckdb.connect(tmp)
             _configura(con, temp_dir)
-            n_flusso = _carica_flusso(con, cartella, flusso_giorni, temp_dir)
-            manifest = _carica_copertura(con, cartella)
             invarianti = (_controlla_invarianti(con)
                           if n_offerte and n_aziende else {})
             if any(invarianti.values()):
                 raise ValueError(f"invarianti export falliti: {invarianti}")
+            con.close()
+            con = duckdb.connect(tmp)
+            _configura(con, temp_dir)
+            n_flusso = _carica_flusso(con, cartella, flusso_giorni, temp_dir)
+            manifest = _carica_copertura(con, cartella)
             inizio_flusso = dt.datetime.combine(
                 dt.date.today() - dt.timedelta(days=flusso_giorni), dt.time.min,
                 tzinfo=dt.UTC)
