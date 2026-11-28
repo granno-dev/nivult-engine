@@ -355,7 +355,19 @@ def _sorgenti_export(cartella: str) -> tuple[str | None, str | None, dict]:
             _ultimo(cartella, "aziende-segnali"), manifest)
 
 
-def _controlla_invarianti(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+def _prepara_tech_actual(con: duckdb.DuckDBPyConnection, *,
+                         persistente: bool = False) -> None:
+    con.execute("DROP TABLE IF EXISTS _dq_actual")
+    con.execute(f"""CREATE {'TABLE' if persistente else 'TEMP TABLE'} _dq_actual AS
+        SELECT ats,company_slug,trim(t) technology,count(distinct id) n
+        FROM offerte,UNNEST(technologies) u(t) WHERE trim(t)<>''
+        GROUP BY 1,2,3""")
+    if persistente:
+        con.execute("CHECKPOINT")
+
+
+def _controlla_invarianti(con: duckdb.DuckDBPyConnection, *,
+                          actual_pronto: bool = False) -> dict[str, int]:
     conteggi = {}
     conteggi["orphan_jobs"] = con.execute(
         "SELECT count(*) FROM offerte o LEFT JOIN aziende a "
@@ -382,15 +394,15 @@ def _controlla_invarianti(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
         "SELECT count(*) FROM aziende a LEFT JOIN n "
         "ON a.ats=n.ats AND a.company_slug=n.company_slug "
         "WHERE coalesce(n.n,0)<>TRY_CAST(json_extract_string(a.raw,'$.active_jobs') AS BIGINT)").fetchone()[0]
-    actual = ("SELECT ats,company_slug,trim(t) technology,count(distinct id) n "
-              "FROM offerte,UNNEST(technologies) u(t) WHERE trim(t)<>'' GROUP BY 1,2,3")
     declared = ("SELECT ats,company_slug,trim(t->>'technology') technology,"
                 "TRY_CAST(t->>'active_jobs' AS BIGINT) n "
                 "FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t) "
                 "WHERE trim(t->>'technology')<>''")
+    if not actual_pronto:
+        _prepara_tech_actual(con)
     try:
-        con.execute(f"CREATE TEMP TABLE _dq_actual AS {actual}")
-        con.execute(f"CREATE TEMP TABLE _dq_declared AS {declared}")
+        con.execute(f"CREATE {'TABLE' if actual_pronto else 'TEMP TABLE'} "
+                    f"_dq_declared AS {declared}")
         conteggi["tech_count_mismatch"] = con.execute(
             "SELECT count(*) FROM _dq_declared d LEFT JOIN _dq_actual a "
             "USING(ats,company_slug,technology) "
@@ -446,8 +458,13 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
             con.close()
             con = duckdb.connect(tmp)
             _configura(con, temp_dir)
-            invarianti = (_controlla_invarianti(con)
-                          if n_offerte and n_aziende else {})
+            invarianti = {}
+            if n_offerte and n_aziende:
+                _prepara_tech_actual(con, persistente=True)
+                con.close()
+                con = duckdb.connect(tmp)
+                _configura(con, temp_dir)
+                invarianti = _controlla_invarianti(con, actual_pronto=True)
             if any(invarianti.values()):
                 raise ValueError(f"invarianti export falliti: {invarianti}")
             con.close()
