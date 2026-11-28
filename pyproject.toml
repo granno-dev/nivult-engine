@@ -23,6 +23,8 @@ dependencies = [
   "geonamescache>=2.0", # geografia.py: citta' -> paese, offline
   "python-jobspy>=1.1.82", # radar_indeed.py: solo il link di candidatura diretta
   "duckdb>=1.3",        # api_clienti: sintassi lambda compatibile con DuckDB 1.x/2.x
+  "ftfy==6.3.1",
+  "tldextract==5.3.0",
 ]
 
 [project.optional-dependencies]

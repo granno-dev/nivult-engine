@@ -9,16 +9,16 @@ su nivult: i due sistemi si parlano solo tramite il risultato finale.
 """
 
 from __future__ import annotations
-import re
 
 import argparse
 import logging
 import os
+import re
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import psycopg
 from psycopg.rows import dict_row
@@ -81,7 +81,7 @@ def _rate_gate(platform_id: str) -> None:
         ora = time.monotonic()
         prossimo = _rate_next.get(platform_id, 0.0)
         attesa = prossimo - ora if prossimo > ora else 0.0
-        _rate_next[platform_id] = (prossimo if prossimo > ora else ora) + intervallo
+        _rate_next[platform_id] = max(ora, prossimo) + intervallo
     if attesa > 0:
         time.sleep(attesa)
 
@@ -246,7 +246,8 @@ def setup(dsn: str) -> None:
     schema = pathlib.Path(__file__).parent / "schema.sql"
     istruzioni = _spezza_sql(schema.read_text())
     with psycopg.connect(dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
+        cur = conn.cursor()
+        if not conn.closed:
             lock_timeout = os.environ.get("ATS_LOCK_TIMEOUT")
             if lock_timeout:
                 if not re.fullmatch(r"\d+(?:ms|s|min|h)", lock_timeout):
@@ -278,25 +279,25 @@ def setup(dsn: str) -> None:
                 # («ADD COLUMN     IF NOT EXISTS»), e con lo spazio singolo
                 # il salto non scattava — misurato il 01/10/2026
                 m = re.match(r"ALTER\s+TABLE\s+(?:ONLY\s+)?(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)",
-                             testa, re.I)
+                             testa, re.IGNORECASE)
                 if m and m.group(2).lower() in colonne.get(m.group(1).lower(), set()):
                     continue
                 if _esegui_indice_concorrente(cur, testa):
                     continue
-                m = re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)", testa, re.I)
+                m = re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)", testa, re.IGNORECASE)
                 if m and m.group(1) in indici:
                     continue
                 m = re.match(
                     r"ALTER\s+INDEX\s+IF\s+EXISTS\s+ats_jobs_search_idx\s+"
-                    r"SET\s+\(\s*fastupdate\s*=\s*false\s*\)", testa, re.I)
+                    r"SET\s+\(\s*fastupdate\s*=\s*false\s*\)", testa, re.IGNORECASE)
                 if m and re.search(r"fastupdate\s*=\s*(?:off|false|0)\b",
-                                   fastupdate_off, re.I):
+                                   fastupdate_off, re.IGNORECASE):
                     continue
-                m = re.match(r"DROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)", testa, re.I)
+                m = re.match(r"DROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)", testa, re.IGNORECASE)
                 if m and m.group(1) in triggers:
                     salta_create_trigger = m.group(1)
                     continue
-                m = re.match(r"CREATE\s+TRIGGER\s+(\w+)", testa, re.I)
+                m = re.match(r"CREATE\s+TRIGGER\s+(\w+)", testa, re.IGNORECASE)
                 if m and m.group(1) == salta_create_trigger:
                     continue
                 salta_create_trigger = None
@@ -349,7 +350,8 @@ def semina_aziende(dsn: str, dsn_produzione: str) -> int:
 
     estratti: list[tuple[str, str]] = []   # (platform_id, slug)
     with psycopg.connect(dsn_produzione) as prod:
-        with prod.cursor() as cur:
+        cur = prod.cursor()
+        if not prod.closed:
             for platform_id, pattern in PATTERN.items():
                 cur.execute(
                     f"SELECT DISTINCT substring(url from '{pattern}') "
@@ -359,7 +361,8 @@ def semina_aziende(dsn: str, dsn_produzione: str) -> int:
                         estratti.append((platform_id, slug))
 
     with psycopg.connect(dsn) as ats:
-        with ats.cursor() as cur:
+        cur = ats.cursor()
+        if not ats.closed:
             for platform_id, slug in estratti:
                 cur.execute(
                     "INSERT INTO ats_companies (platform_id, slug, discovered_from) "
@@ -654,7 +657,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     # letture_sospette con un campione della pagina per
                     # chi dovra' riparare. Se non ne ritrova, la bacheca
                     # e' vuota davvero e si registra come tale.
-                    attive, confermate = _lettura_vuota(conn, az, pagina, campioni_ora)
+                    _attive, confermate = _lettura_vuota(conn, az, pagina, campioni_ora)
                     if confermate:   # > 0 ritrovate, oppure -1 = pagina non credibile: mai «vuota»
                         stats["sospette"] = stats.get("sospette", 0) + 1
                         with conn.cursor() as cur:
@@ -667,10 +670,21 @@ def scrape(dsn: str, piattaforma: str | None = None,
                 if _quarantena_crollo(conn, az, len(jobs)):
                     stats["quarantene"] = stats.get("quarantene", 0) + 1
                     continue
-                lettura_iniziata = datetime.now(timezone.utc)
+                lettura_iniziata = datetime.now(UTC)
                 scritture_fallite = 0
                 for j in jobs:
                     j.country = _paese_all_ingresso(j)
+                    from .geonames import resolver_globale
+                    from .normalizzazione import geografia_pubblica
+
+                    geo = geografia_pubblica(j.location, j.country, None, j.city)
+                    resolver = resolver_globale()
+                    geo_version = resolver.version if resolver is not None else "pending"
+                    geo_status = geo["geo_status"] if resolver is not None else "unresolved"
+                    dq_version = "3A.1" if resolver is not None else None
+                    country_update = ("EXCLUDED.country" if resolver is not None
+                                      else "COALESCE(EXCLUDED.country, ats_jobs.country)")
+                    geo_update = "EXCLUDED" if resolver is not None else "ats_jobs"
                     try:
                         # 26/09/2026: ogni offerta ha il suo savepoint: una
                         # riga cattiva si ritira da sola, le altre della
@@ -678,27 +692,42 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         # le trascinava giu' tutte).
                         with conn.transaction():
                             with conn.cursor() as cur:
-                                cur.execute("""
+                                cur.execute(f"""
                                     INSERT INTO ats_jobs (platform_id, slug, external_id, title,
                                       url, location, country, city, posted_at, department, raw,
-                                      posted_at_estimated)
-                                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now()),%s,%s,(%s::timestamptz IS NULL))
+                                      posted_at_estimated, dq_version, geo_status,
+                                      geo_snapshot_version, geoname_id, remote_scope,
+                                      dq_normalized_at)
+                                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now()),%s,%s,(%s::timestamptz IS NULL),
+                                      %s,%s,%s,%s,%s,
+                                      CASE WHEN %s IS NOT NULL THEN now() ELSE NULL END)
                                     ON CONFLICT (platform_id, slug, external_id) DO UPDATE SET
                                       title = EXCLUDED.title, url = EXCLUDED.url,
                                       location = EXCLUDED.location,
-                                      country = COALESCE(EXCLUDED.country, ats_jobs.country),
+                                      country = {country_update},
                                       city = EXCLUDED.city,
                                       -- 14/09: senza data dichiarata vale la prima vista (stimata);
                                       -- una data dichiarata batte sempre una stima
                                       posted_at = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN EXCLUDED.posted_at ELSE ats_jobs.posted_at END,
                                       posted_at_estimated = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN false ELSE ats_jobs.posted_at_estimated END,
                                       department = EXCLUDED.department, raw = CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END,
-                                      expired_at = NULL,   -- rivista = di nuovo viva
-                                      fetched_at = now()
+                                      expired_at = NULL,
+                                      fetched_at = now(),
+                                      dq_version = COALESCE({geo_update}.dq_version, EXCLUDED.dq_version),
+                                      geo_status = COALESCE({geo_update}.geo_status, EXCLUDED.geo_status),
+                                      geo_snapshot_version = COALESCE({geo_update}.geo_snapshot_version, EXCLUDED.geo_snapshot_version),
+                                      geoname_id = COALESCE({geo_update}.geoname_id, EXCLUDED.geoname_id),
+                                      remote_scope = COALESCE({geo_update}.remote_scope, EXCLUDED.remote_scope),
+                                      dq_normalized_at = CASE
+                                        WHEN EXCLUDED.dq_version IS NOT NULL
+                                         AND ats_jobs.dq_version IS DISTINCT FROM EXCLUDED.dq_version
+                                        THEN now() ELSE ats_jobs.dq_normalized_at END
                                     RETURNING (xmax = 0) AS is_new
                                 """, (j.platform_id, j.slug, j.external_id, j.title, j.url,
-                                      j.location, j.country, j.city, j.posted_at,
-                                      j.department, psycopg.types.json.Json(j.raw), j.posted_at))
+                                      j.location, geo["country"], geo["city"], j.posted_at,
+                                      j.department, psycopg.types.json.Json(j.raw), j.posted_at,
+                                      dq_version, geo_status, geo_version, geo["geoname_id"],
+                                      geo["remote_scope"], dq_version))
                                 r = cur.fetchone()
                                 if r and r[0]:
                                     stats["nuove"] += 1
@@ -798,7 +827,8 @@ def arricchisci(dsn: str, limite: int = 50) -> int:
 
 def stats(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
+        cur = conn.cursor()
+        if not conn.closed:
             cur.execute("SELECT platform_id, count(*) FROM ats_jobs GROUP BY 1 ORDER BY 2 DESC")
             print("\nOfferte per piattaforma:")
             for platform, n in cur.fetchall():

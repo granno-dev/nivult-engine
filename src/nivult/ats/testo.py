@@ -66,8 +66,32 @@ def descrizione(raw: dict | None, massimo: int = 30000) -> str:
 # compratore vuole testo, non markup: da qui passa la descrizione esportata.
 _BLOCCHI_RX = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 _A_CAPO_RX = re.compile(r"<\s*(/?)(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|header|footer|blockquote|pre)\b[^>]*>", re.IGNORECASE)
-_TAG_RX = re.compile(r"<[^>]+>")
-_ENTITA_RX = re.compile(r"&(#\d+|#x[0-9a-f]+|[a-z]+);", re.IGNORECASE)
+_TAG_RX = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
+_TAG_ESACAPATI = r"p|div|br|ul|ol|li|span|strong|b|em|i|h[1-6]|a|table|tr|td|script|style"
+_ESCAPED_TAG_RX = re.compile(
+    rf"&(?:amp;)?lt;\s*/?\s*(?:{_TAG_ESACAPATI})(?=[\s/]|&(?:amp;)?gt;)",
+    re.IGNORECASE,
+)
+_LT_TESTO_RX = re.compile(
+    r"(&lt;(?!\s*/?\s*[a-z][a-z0-9]*(?=[\s/]|&gt;)))",
+    re.IGNORECASE,
+)
+_ASCII_PURO_RX = re.compile(r"^[\x20-\x7e\n\t]*$")
+_LI_RX = re.compile(r"<\s*li\b[^>]*>", re.IGNORECASE)
+_LI_FINE_RX = re.compile(r"<\s*/li\s*>", re.IGNORECASE)
+
+
+def _senza_html(t: str) -> str:
+    t = _BLOCCHI_RX.sub(" ", t)
+    t = _LI_RX.sub("\n- ", t)
+    t = _LI_FINE_RX.sub("", t)
+    t = _A_CAPO_RX.sub("\n", t)
+    return _TAG_RX.sub(" ", t)
+
+
+def _fuori_lt_testo(t: str, funzione) -> str:
+    pezzi = _LT_TESTO_RX.split(t)
+    return "".join(pezzo if i % 2 else funzione(pezzo) for i, pezzo in enumerate(pezzi))
 
 
 def pulito(v, massimo: int | None = None) -> str:
@@ -75,23 +99,33 @@ def pulito(v, massimo: int | None = None) -> str:
     dei blocchi. Nessun taglio se `massimo` e' None: la regola della casa e'
     che l'annuncio non si accorcia."""
     import html as _html
+    import unicodedata as _unicode
+
     if not isinstance(v, str) or not v:
         return ""
     t = v
-    # decodifica finche' compaiono entita' (Greenhouse: due giri)
-    for _ in range(3):
-        if not _ENTITA_RX.search(t):
+    for _ in range(2):
+        if not _ESCAPED_TAG_RX.search(t):
             break
-        t = _html.unescape(t)
-    t = _BLOCCHI_RX.sub(" ", t)
-    t = re.sub(r"<\s*li\b[^>]*>", "\n- ", t, flags=re.IGNORECASE)
-    t = re.sub(r"<\s*/li\s*>", "", t, flags=re.IGNORECASE)
-    t = _A_CAPO_RX.sub("\n", t)
-    t = _TAG_RX.sub(" ", t)
-    # le entita' comparse DOPO aver tolto i tag (testo che citava «&amp;»)
-    if _ENTITA_RX.search(t):
-        t = _html.unescape(t)
-    t = t.replace("\xa0", " ").replace("\u200b", "")
+        t = _fuori_lt_testo(t, _html.unescape)
+    t = _senza_html(t)
+    if "&" in t or not _ASCII_PURO_RX.fullmatch(t):
+        from ftfy import fix_text
+
+        t = _fuori_lt_testo(
+            t,
+            lambda pezzo: fix_text(
+                pezzo,
+                unescape_html=True,
+                normalization="NFC",
+                fix_character_width=False,
+            ),
+        )
+        t = _senza_html(t)
+    t = "".join(
+        c if c in "\n\t" or _unicode.category(c) not in {"Cc", "Cf", "Cs"} else ""
+        for c in t
+    ).replace("\xa0", " ")
     t = re.sub(r"[ \t\r\f\v]+", " ", t)
     t = re.sub(r" *\n *", "\n", t)
     t = re.sub(r"\n{3,}", "\n\n", t).strip()

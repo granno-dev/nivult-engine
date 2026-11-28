@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
@@ -32,6 +31,16 @@ import psycopg_pool
 from psycopg.rows import dict_row
 
 from nivult.ats.esporta import _skills_pulite
+from nivult.ats.normalizzazione import (
+    categoria_canonica,
+    geografia_pubblica,
+    normalizza_dominio,
+    normalizza_employment,
+    normalizza_seniority,
+    normalizza_source_type,
+    remote_da_localita,
+    titolo_pubblico,
+)
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
 from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
@@ -172,8 +181,7 @@ def _alias_ats(valore: str) -> str:
 
 
 def _dominio(valore: str) -> str:
-    dominio = re.sub(r"^https?://", "", valore.strip().lower())
-    return dominio.removeprefix("www.").split("/", 1)[0]
+    return normalizza_dominio(valore) or ""
 
 
 def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
@@ -367,17 +375,21 @@ def _riga_export(j: dict) -> dict:
                      "salary_estimate_basis":
                          f"Nivult benchmark: {camp} observed postings, "
                          f"{livello}"}
-    geo = ({"latitude": j["latitude"], "longitude": j["longitude"],
-            "source": j["geo_da"]} if j.get("latitude") is not None else None)
+    luogo = geografia_pubblica(j["location"], j["country"], j["state"], j["city"])
+    lat = j["latitude"] if j.get("latitude") is not None else luogo["latitude"]
+    lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
+    geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
+    geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
     riga = {
-        "id": str(j["id"]), "title": pulito(pulisci_titolo(j["title"], j["url"])),
+        "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
         "company_slug": j["slug"], "company": pulito(j["company"]), "url": j["url"],
-        "source_type": j.get("source_type") or "direct",
-        "company_domain": j.get("company_domain"),
-        "country": j["country"], "city": j["city"], "location": j["location"],
-        "language": j["lang"], "seniority": j["seniority"],
-        "remote": j["remote"], "skills": _skills_pulite(j["skills"]),
+        "source_type": normalizza_source_type(j.get("source_type")) or "direct",
+        "company_domain": normalizza_dominio(j.get("company_domain")),
+        "country": luogo["country"], "city": luogo["city"], "location": j["location"],
+        "language": j["lang"], "seniority": normalizza_seniority(j["seniority"]),
+        "remote": remote_da_localita(j["location"], j["remote"]),
+        "skills": _skills_pulite(j["skills"]),
         "has_salary": j["salary_min"] is not None or j["salary_max"] is not None,
         "salary_min": (float(j["salary_min"])
                        if j["salary_min"] is not None else None),
@@ -387,7 +399,8 @@ def _riga_export(j: dict) -> dict:
         "posted_at": _iso(j["posted_at"]),
         "first_seen": _iso(j["first_seen"]), "last_seen": _iso(j["last_seen"]),
         "description": pulito(j["description"]),
-        "category": j["category"], "employment_type": j["employment_type"],
+        "category": categoria_canonica(j["category"]),
+        "employment_type": normalizza_employment(j["employment_type"]),
         "languages_required": list(j["languages_required"] or []), **stima,
         "external_id": j["external_id"], "department": j["department"],
         "hours_type": j["orario"], "duration_type": j["durata"],
@@ -401,7 +414,7 @@ def _riga_export(j: dict) -> dict:
         "shift_schedule": j["shift_schedule"], "work_hours": j["work_hours"],
         "is_urgently_hiring": True if j["is_urgently_hiring"] else None,
         "benefits": list(j["benefits"] or []),
-        "valid_through": j["valid_through"], "state": j["state"],
+        "valid_through": j["valid_through"], "state": luogo["state"],
         "postal_code": j["postal_code"], "geo": geo,
         "applicants_count": j["applicants_count"],
         "is_easy_apply": True if j["is_easy_apply"] else None,

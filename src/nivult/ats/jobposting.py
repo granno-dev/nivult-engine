@@ -66,7 +66,7 @@ def _jobposting(doc):
 def _estrai_ld(html: str):
     for blocco in re.findall(
             r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>',
-            html, re.S | re.I):
+            html, re.DOTALL | re.IGNORECASE):
         try:
             jp = _jobposting(json.loads(blocco.strip()))
         except ValueError:
@@ -97,6 +97,9 @@ def _data(jp) -> datetime | None:
 
 
 def _luogo(jp) -> tuple[str | None, str | None]:
+    from .geografia import iso_da_nome_paese
+    from .geonames import snapshot_configurato
+
     posti = jp.get("jobLocation")
     if isinstance(posti, dict):
         posti = [posti]
@@ -104,12 +107,19 @@ def _luogo(jp) -> tuple[str | None, str | None]:
         ind = (p or {}).get("address") or {}
         if isinstance(ind, str):
             return ind.strip() or None, None
-        citta = (ind.get("addressLocality") or "").strip() or None
-        paese = (ind.get("addressCountry") or "").strip() or None
+        citta = str(ind.get("addressLocality") or "").strip() or None
+        regione = str(ind.get("addressRegion") or "").strip() or None
+        paese = ind.get("addressCountry") or ""
         if isinstance(paese, dict):
-            paese = (paese.get("name") or "").strip() or None
-        if citta or paese:
-            return citta, (paese[:2].upper() if paese else None)
+            paese = paese.get("name") or ""
+        paese = str(paese).strip() or None
+        if citta or regione or paese:
+            if snapshot_configurato():
+                if citta and regione and regione.casefold() not in citta.casefold():
+                    citta = f"{citta}, {regione}"
+                else:
+                    citta = citta or regione
+            return citta, (iso_da_nome_paese(paese) if paese else None)
     return None, None
 
 

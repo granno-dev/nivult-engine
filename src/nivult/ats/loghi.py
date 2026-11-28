@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import psycopg
 
+from .domini import normalizza_dominio
+
 log = logging.getLogger("nivult.ats.loghi")
 
 _UA = "Mozilla/5.0 (compatible; nivult-ats/1.0)"
@@ -42,13 +44,13 @@ _BOARD = {
 _LOGO_IMG = {
     "greenhouse": re.compile(
         r"(https?://[a-z0-9-]*recruiting\.cdn\.greenhouse\.io/"
-        r"external_greenhouse[^\"'\s]+)", re.I),
+        r"external_greenhouse[^\"'\s]+)", re.IGNORECASE),
 }
 # host da rifiutare: asset generici dell'ATS, non il logo dell'azienda.
 _RIFIUTA = re.compile(
     r"screenshots\.|/cdn_assets/|assets\.cdn\.|/rebrand|placeholder|default"
     r"|sr-careersite|social-portal|social-image|breezy-gallery|/gallery/"
-    r"|/img_\d|/photo", re.I)
+    r"|/img_\d|/photo", re.IGNORECASE)
 
 
 def _e_logo(dati: bytes) -> bool:
@@ -74,18 +76,16 @@ def _e_logo(dati: bytes) -> bool:
     if w is None or h is None:
         return True          # formato ignoto (svg/webp): non giudico
     # banner/foto: entrambe grandi, o la classica card social larga
-    if w >= 1000 and h >= 400:
-        return False
-    return True
+    return not (w >= 1000 and h >= 400)
 
 _OG = re.compile(
     r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)'
-    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', re.I)
+    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', re.IGNORECASE)
 
 _SITO_NOME = re.compile(
     r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']+)'
-    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:site_name', re.I)
-_RUMORE_NOME = re.compile(r"^(jobs?|careers?|join|apply|hiring)\b[\s@:|-]*", re.I)
+    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:site_name', re.IGNORECASE)
+_RUMORE_NOME = re.compile(r"^(jobs?|careers?|join|apply|hiring)\b[\s@:|-]*", re.IGNORECASE)
 
 
 def da_offerte(dsn: str) -> int:
@@ -198,7 +198,7 @@ def _pulisci_nome(nome: str) -> str:
     """Toglie le parole di rumore (careers, gmbh, inc...) dal nome tenant."""
     n = re.sub(r"[-_]+", " ", nome or "")
     n = re.sub(r"\b(careers?|jobs?|hiring|the|gmbh|inc|ltd|llc|group|"
-               r"holding|srl|spa|bv|ag|co|corp|company)\b", " ", n, flags=re.I)
+               r"holding|srl|spa|bv|ag|co|corp|company)\b", " ", n, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", n).strip()
 
 
@@ -264,7 +264,7 @@ def da_brandfetch(dsn: str, limite: int = 200,
             if brands and isinstance(brands, list):
                 b = brands[0]
                 if _affidabile(nome, b):
-                    dominio = b.get("domain")   # per il ripiego favicon
+                    dominio = normalizza_dominio(b.get("domain"))
                     if b.get("icon"):
                         if client_id and dominio:
                             logo = (f"https://cdn.brandfetch.io/{dominio}"

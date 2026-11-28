@@ -28,7 +28,6 @@ import os
 import re
 import sys
 import time
-import unicodedata
 from datetime import date
 
 import psycopg
@@ -115,49 +114,49 @@ ORE = re.compile(r"(?i)\b(\d{1,2}(?:[.,]\d)?\s?(?:-|–|to|a|bis|à|tot)\s?\d{1,
 
 # benefit: (etichetta canonica, espressione). Etichette in inglese perche' sono un vocabolario, non una traduzione.
 BENEFIT = (
-    ("health_insurance", r"health (insurance|coverage|benefits?)|medical(,| and| &)? dental|dental|vision (insurance|coverage)|"
-                         r"assicurazione sanitaria|polizza sanitaria|mutuelle|krankenversicherung|betriebliche krankenversicherung|"
-                         r"seguro m[eé]dico|plano de sa[uú]de|zorgverzekering|sjukv[aå]rdsf[oö]rs[aä]kring|private health"),
-    ("pension", r"401\s?\(?k\)?|403\s?\(?b\)?|pension( scheme| plan| contribution)?|retirement (plan|savings)|"
-                r"fondo pensione|previdenza|betriebliche altersvorsorge|altersvorsorge|retraite|plan de pensiones|"
-                r"pensioen|tj[aä]nstepension|previd[eê]ncia|superannuation"),
-    ("equity", r"\b(equity|stock options?|RSUs?|ESPP|share (scheme|options?)|azioni|mitarbeiteraktien|BSPCE|"
-               r"participation aux b[eé]n[eé]fices|intéressement|int[eé]ressement)\b"),
-    ("bonus", r"\b(bonus(es)?|performance(-| )based (bonus|pay)|commission|provvigioni|premio (di )?(produzione|risultato)|"
-              r"pr[aä]mie|prime(s)? (annuelle|sur objectifs)|13(th|ème|°|\.)? (month|mese|mois|gehalt|monatsgehalt)|"
-              r"tredicesima|quattordicesima|urlaubs- und weihnachtsgeld|weihnachtsgeld|13º sal[aá]rio)\b"),
-    ("paid_time_off", r"\b(paid (time off|vacation|leave|holidays?)|PTO|unlimited (pto|vacation|time off)|"
-                      r"\d{2} (days|giorni|tage|jours|d[ií]as|dagen|dagar) (of )?(annual leave|vacation|holiday|ferie|urlaub|cong[eé]s|vacaciones|vakantie|semester)|"
-                      r"ferie retribuite|urlaubstage|cong[eé]s pay[eé]s|vacaciones pagadas)\b"),
-    ("parental_leave", r"\b(parental leave|maternity leave|paternity leave|cong[eé] (maternit[eé]|parental)|"
-                       r"congedo parentale|elternzeit|licencia (de )?(maternidad|paternidad)|ouderschapsverlof|f[oö]r[aä]ldraledighet)\b"),
-    ("remote_allowance", r"\b(home ?office (allowance|budget|stipend)|work[- ]from[- ]home (allowance|stipend|budget)|"
-                         r"remote (work )?(allowance|stipend)|buono (smart working|lavoro agile)|"
-                         r"homeoffice(-| )pauschale|indemnit[eé] (de )?t[eé]l[eé]travail)\b"),
-    ("meal_vouchers", r"\b(meal (vouchers?|allowance|card)|lunch (vouchers?|allowance)|free (lunch|meals|food)|"
-                      r"buoni pasto|ticket restaurant|tickets? restaurant|titres?-restaurant|essenszuschuss|"
-                      r"cheques? (de )?comida|vale[- ](refei[cç][aã]o|alimenta[cç][aã]o)|maaltijdcheques?|lunchf[oö]rm[aå]n)\b"),
-    ("transport", r"\b(commuter (benefits?|allowance)|travel (allowance|card|pass)|company car|auto aziendale|"
-                  r"firmenwagen|dienstwagen|jobticket|deutschlandticket|bike ?leasing|jobrad|cycle ?to ?work|cycle2work|"
-                  r"prise en charge (des )?transports?|navigo|ayuda (de )?transporte|reiskostenvergoeding|"
-                  r"leaseauto|f[oö]rm[aå]nsbil|vale[- ]transporte)\b"),
-    ("training", r"\b(training (budget|allowance|programs?)|learning (budget|stipend|and development)|L&D budget|"
-                 r"tuition (reimbursement|assistance)|student loan (repayment|refinancing)|formazione (continua|professionale)|"
-                 r"weiterbildung|fortbildung|formation (continue|professionnelle)|formaci[oó]n continua|opleidingsbudget|"
-                 r"kompetensutveckling|reembolso de (matr[ií]cula|estudos))\b"),
-    ("wellness", r"\b(gym (membership|discount|allowance)|wellness (program|stipend|budget)|fitness (membership|allowance)|"
-                 r"employee assistance program(me)?|EAP|mental health (support|benefits?)|palestra|"
-                 r"egym|wellpass|urban sports club|gympass|wellhub|classpass|betriebssport|"
-                 r"salle de sport|friskv[aå]rdsbidrag|vale[- ]academia)\b"),
-    ("life_insurance", r"\b(life insurance|life assurance|disability (insurance|coverage)|AD&D|assicurazione vita|"
-                       r"lebensversicherung|berufsunf[aä]higkeitsversicherung|pr[eé]voyance|seguro de vida|levensverzekering|"
-                       r"livf[oö]rs[aä]kring)\b"),
-    ("relocation", r"\b(relocation (package|assistance|support|bonus)|visa sponsorship|sponsored (work )?visa|"
-                   r"umzugskosten|aide [aà] la mobilit[eé]|ayuda (de )?reubicaci[oó]n|verhuisvergoeding|flyttbidrag)\b"),
-    ("childcare", r"\b(child ?care( support| benefits?| assistance)?|daycare|nursery (support|benefits?)|"
-                  r"asilo nido|kita-?zuschuss|kinderbetreuung|cr[eè]che|guarder[ií]a|kinderopvang|barnomsorg|aux[ií]lio[- ]creche)\b"),
-    ("employee_discount", r"\b(employee discounts?|staff discounts?|sconti (per i )?dipendenti|mitarbeiterrabatte?|corporate benefits|"
-                          r"personalrabatt|remise (sur vos achats|personnel)|descuentos? (para )?empleados|personeelskorting)\b"),
+    ("health_insurance", (r"health (insurance|coverage|benefits?)|medical(,| and| &)? dental|dental|vision (insurance|coverage)|"
+                          r"assicurazione sanitaria|polizza sanitaria|mutuelle|krankenversicherung|betriebliche krankenversicherung|"
+                          r"seguro m[eé]dico|plano de sa[uú]de|zorgverzekering|sjukv[aå]rdsf[oö]rs[aä]kring|private health")),
+    ("pension", (r"401\s?\(?k\)?|403\s?\(?b\)?|pension( scheme| plan| contribution)?|retirement (plan|savings)|"
+                 r"fondo pensione|previdenza|betriebliche altersvorsorge|altersvorsorge|retraite|plan de pensiones|"
+                 r"pensioen|tj[aä]nstepension|previd[eê]ncia|superannuation")),
+    ("equity", (r"\b(equity|stock options?|RSUs?|ESPP|share (scheme|options?)|azioni|mitarbeiteraktien|BSPCE|"
+                r"participation aux b[eé]n[eé]fices|intéressement|int[eé]ressement)\b")),
+    ("bonus", (r"\b(bonus(es)?|performance(-| )based (bonus|pay)|commission|provvigioni|premio (di )?(produzione|risultato)|"
+               r"pr[aä]mie|prime(s)? (annuelle|sur objectifs)|13(th|ème|°|\.)? (month|mese|mois|gehalt|monatsgehalt)|"
+               r"tredicesima|quattordicesima|urlaubs- und weihnachtsgeld|weihnachtsgeld|13º sal[aá]rio)\b")),
+    ("paid_time_off", (r"\b(paid (time off|vacation|leave|holidays?)|PTO|unlimited (pto|vacation|time off)|"
+                       r"\d{2} (days|giorni|tage|jours|d[ií]as|dagen|dagar) (of )?(annual leave|vacation|holiday|ferie|urlaub|cong[eé]s|vacaciones|vakantie|semester)|"
+                       r"ferie retribuite|urlaubstage|cong[eé]s pay[eé]s|vacaciones pagadas)\b")),
+    ("parental_leave", (r"\b(parental leave|maternity leave|paternity leave|cong[eé] (maternit[eé]|parental)|"
+                        r"congedo parentale|elternzeit|licencia (de )?(maternidad|paternidad)|ouderschapsverlof|f[oö]r[aä]ldraledighet)\b")),
+    ("remote_allowance", (r"\b(home ?office (allowance|budget|stipend)|work[- ]from[- ]home (allowance|stipend|budget)|"
+                          r"remote (work )?(allowance|stipend)|buono (smart working|lavoro agile)|"
+                          r"homeoffice(-| )pauschale|indemnit[eé] (de )?t[eé]l[eé]travail)\b")),
+    ("meal_vouchers", (r"\b(meal (vouchers?|allowance|card)|lunch (vouchers?|allowance)|free (lunch|meals|food)|"
+                       r"buoni pasto|ticket restaurant|tickets? restaurant|titres?-restaurant|essenszuschuss|"
+                       r"cheques? (de )?comida|vale[- ](refei[cç][aã]o|alimenta[cç][aã]o)|maaltijdcheques?|lunchf[oö]rm[aå]n)\b")),
+    ("transport", (r"\b(commuter (benefits?|allowance)|travel (allowance|card|pass)|company car|auto aziendale|"
+                   r"firmenwagen|dienstwagen|jobticket|deutschlandticket|bike ?leasing|jobrad|cycle ?to ?work|cycle2work|"
+                   r"prise en charge (des )?transports?|navigo|ayuda (de )?transporte|reiskostenvergoeding|"
+                   r"leaseauto|f[oö]rm[aå]nsbil|vale[- ]transporte)\b")),
+    ("training", (r"\b(training (budget|allowance|programs?)|learning (budget|stipend|and development)|L&D budget|"
+                  r"tuition (reimbursement|assistance)|student loan (repayment|refinancing)|formazione (continua|professionale)|"
+                  r"weiterbildung|fortbildung|formation (continue|professionnelle)|formaci[oó]n continua|opleidingsbudget|"
+                  r"kompetensutveckling|reembolso de (matr[ií]cula|estudos))\b")),
+    ("wellness", (r"\b(gym (membership|discount|allowance)|wellness (program|stipend|budget)|fitness (membership|allowance)|"
+                  r"employee assistance program(me)?|EAP|mental health (support|benefits?)|palestra|"
+                  r"egym|wellpass|urban sports club|gympass|wellhub|classpass|betriebssport|"
+                  r"salle de sport|friskv[aå]rdsbidrag|vale[- ]academia)\b")),
+    ("life_insurance", (r"\b(life insurance|life assurance|disability (insurance|coverage)|AD&D|assicurazione vita|"
+                        r"lebensversicherung|berufsunf[aä]higkeitsversicherung|pr[eé]voyance|seguro de vida|levensverzekering|"
+                        r"livf[oö]rs[aä]kring)\b")),
+    ("relocation", (r"\b(relocation (package|assistance|support|bonus)|visa sponsorship|sponsored (work )?visa|"
+                    r"umzugskosten|aide [aà] la mobilit[eé]|ayuda (de )?reubicaci[oó]n|verhuisvergoeding|flyttbidrag)\b")),
+    ("childcare", (r"\b(child ?care( support| benefits?| assistance)?|daycare|nursery (support|benefits?)|"
+                   r"asilo nido|kita-?zuschuss|kinderbetreuung|cr[eè]che|guarder[ií]a|kinderopvang|barnomsorg|aux[ií]lio[- ]creche)\b")),
+    ("employee_discount", (r"\b(employee discounts?|staff discounts?|sconti (per i )?dipendenti|mitarbeiterrabatte?|corporate benefits|"
+                           r"personalrabatt|remise (sur vos achats|personnel)|descuentos? (para )?empleados|personeelskorting)\b")),
 )
 BENEFIT_RE = [(k, re.compile(r"(?i)(" + p + ")")) for k, p in BENEFIT]
 
@@ -302,6 +301,7 @@ def _geo_citta():
         return _geo
     try:
         import geonamescache
+
         from nivult.ats.geografia import _piatto
         gc = geonamescache.GeonamesCache()
         tab: dict = {}
@@ -321,7 +321,13 @@ def _geo_citta():
     return _geo
 
 
-def _coordinate(citta: str | None, paese: str | None):
+def _coordinate(citta: str | None, paese: str | None, stato: str | None = None):
+    from .geonames import risolvi, snapshot_configurato
+    if snapshot_configurato():
+        risultato = risolvi(citta, country=paese, state=stato)
+        if risultato and risultato.lat is not None and risultato.lon is not None:
+            return risultato.lat, risultato.lon, risultato.state
+        return None
     if not citta or not paese:
         return None
     tab, piatto = _geo_citta()
@@ -374,13 +380,16 @@ def dettagli(riga) -> dict:
             lat = lon = None
     geo_da = "dichiarato" if lat is not None else None
     if lat is None:
-        c = _coordinate(citta, paese)
+        from .geonames import snapshot_configurato
+        c = _coordinate(citta, paese, stato or None)
         if c:
             lat, lon, adm = c
             geo_da = "geonames"
-            # il codice admin1 di GeoNames («DE.07») diventa un nome («North
-            # Rhine-Westphalia») con la tabella geo_admin1; senza nome, niente
-            stato = stato or (ADMIN1.get(f"{paese.upper()}.{adm}") if adm else None) or ""
+            if snapshot_configurato():
+                stato = adm or stato or ""
+            else:
+                # Legacy: il codice admin1 diventa un nome tramite geo_admin1.
+                stato = stato or (ADMIN1.get(f"{paese.upper()}.{adm}") if adm else None) or ""
     out["state"] = (stato or "")[:80] or None
     out["postal_code"] = (cap or "")[:20] or None
     out["latitude"], out["longitude"], out["geo_da"] = lat, lon, geo_da
@@ -462,9 +471,12 @@ def applica(dsn: str, limite: int = 200_000, lotto: int = 2000, dry: bool = Fals
                 valori.append(tuple(d[k] for k in COLONNE))
                 st["viste"] += 1
                 st["senza_testo"] += not (r[6] or "").strip()
-                st["urgenti"] += bool(d["is_urgently_hiring"]); st["turni"] += bool(d["shift_schedule"])
-                st["benefit"] += bool(d["benefits"]); st["salario_testo"] += bool(d["salary_text"])
-                st["scadenza"] += bool(d["valid_through"]); st["geo"] += d["latitude"] is not None
+                st["urgenti"] += bool(d["is_urgently_hiring"])
+                st["turni"] += bool(d["shift_schedule"])
+                st["benefit"] += bool(d["benefits"])
+                st["salario_testo"] += bool(d["salary_text"])
+                st["scadenza"] += bool(d["valid_through"])
+                st["geo"] += d["latitude"] is not None
             if not dry:
                 with c.cursor() as cur:
                     cur.executemany(SQL_SCRIVI, valori)
@@ -497,7 +509,8 @@ def main(argv=None) -> int:
     if not dsn:
         for f in ("/opt/nivult/.env", "/opt/nivult/engine/.env"):
             try:
-                m = re.search(r"^POSTGRES_PASSWORD=(.*)$", open(f).read(), re.M)
+                with open(f) as fh:
+                    m = re.search(r"^POSTGRES_PASSWORD=(.*)$", fh.read(), re.MULTILINE)
                 if m:
                     dsn = "postgresql://nivult:" + m.group(1).strip() + "@127.0.0.1:5432/nivult_ats"
                     break

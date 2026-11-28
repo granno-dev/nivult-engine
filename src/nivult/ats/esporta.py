@@ -40,6 +40,16 @@ from nivult.ats.export_quality import (
     scrivi_indice,
     stratifica,
 )
+from nivult.ats.normalizzazione import (
+    categoria_canonica,
+    geografia_pubblica,
+    normalizza_dominio,
+    normalizza_employment,
+    normalizza_seniority,
+    normalizza_source_type,
+    remote_da_localita,
+    titolo_pubblico,
+)
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
 from nivult.ats.testo import pulito
@@ -190,22 +200,27 @@ def _riga_attiva(r, bench: dict) -> dict:
      decisore, turni, ore, urgente, benefits, sal_testo,
      valid_through, state, cap, lat, lon, geo_da, candidati,
      easy, fonti) = r[23:49]
+    luogo = geografia_pubblica(r[8], r[6], state, r[7])
+    if lat is None and luogo["latitude"] is not None:
+        lat, lon, geo_da = luogo["latitude"], luogo["longitude"], "geonames"
     geo = ({"latitude": lat, "longitude": lon, "source": geo_da}
            if lat is not None else None)
     return {
-        "id": str(r[0]), "title": pulito(r[1]), "ats": r[2], "company_slug": r[3],
-        "company": pulito(r[4]), "url": r[5], "country": r[6], "city": r[7],
-        "location": r[8], "language": r[9], "seniority": r[10],
-        "remote": r[11], "skills": _skills_pulite(r[12]),
-        "company_domain": (str(r[51]).strip().lower()
-                           if len(r) > 51 and r[51] else None),
+        "id": str(r[0]), "title": titolo_pubblico(r[1], r[5]), "ats": r[2],
+        "company_slug": r[3],
+        "company": pulito(r[4]), "url": r[5],
+        "country": luogo["country"], "city": luogo["city"],
+        "location": r[8], "language": r[9],
+        "seniority": normalizza_seniority(r[10]),
+        "remote": remote_da_localita(r[8], r[11]), "skills": _skills_pulite(r[12]),
+        "company_domain": normalizza_dominio(r[51] if len(r) > 51 else None),
         "has_salary": r[13] is not None or r[14] is not None,
         "salary_min": float(r[13]) if r[13] is not None else None,
         "salary_max": float(r[14]) if r[14] is not None else None,
         "salary_currency": r[15], "posted_at": r[16],
         "first_seen": r[17], "last_seen": r[18],
-        "description": pulito(r[19]), "category": r[20],
-        "employment_type": r[21],
+        "description": pulito(r[19]), "category": categoria_canonica(r[20]),
+        "employment_type": normalizza_employment(r[21]),
         "languages_required": list(r[22] or []), **stima,
         "external_id": ext_id, "department": department,
         "hours_type": orario, "duration_type": durata,
@@ -219,12 +234,12 @@ def _riga_attiva(r, bench: dict) -> dict:
         "shift_schedule": turni, "work_hours": ore,
         "is_urgently_hiring": True if urgente else None,
         "benefits": list(benefits or []), "valid_through": valid_through,
-        "state": state, "postal_code": cap, "geo": geo,
+        "state": luogo["state"], "postal_code": cap, "geo": geo,
         "applicants_count": candidati,
         "is_easy_apply": True if easy else None,
         "job_sources": list(fonti or []),
         "updated_at": r[49] if len(r) > 49 else None,
-        "source_type": r[50] if len(r) > 50 else "direct",
+        "source_type": normalizza_source_type(r[50] if len(r) > 50 else None) or "direct",
     }
 
 
@@ -395,7 +410,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
                    ad.legal_form, ad.legal_form_code, ad.registration_id,
                    ad.founded, ad.hq_latitude, ad.hq_longitude,
                    ac.employees_reg, ac.employees_wd, ac.employees_site,
-                   ac.employees_self_n, ac.industry_mix_share, ad.founded_da,
+                   ac.employees_self, ac.industry_mix_share, ad.founded_da,
                    ac.pdl_size
               FROM ats_companies ac
               LEFT JOIN company_domains cd ON cd.domain = ac.logo_domain
@@ -427,7 +442,8 @@ def aziende(dsn: str, campione: int | None = None) -> int:
                "street": hq_via, "zipcode": hq_cap, "full_address": hq_indirizzo,
                "latitude": hq_lat, "longitude": hq_lon, "source": hq_da}
               if hq_da else None)
-        dominio = ((sito or "").lstrip("'") or r[4] or canon.get("domain"))
+        dominio = normalizza_dominio(
+            (sito or "").lstrip("'") or r[4] or canon.get("domain"))
         company = pulito(canon.get("company") or r[2])
         country = canon.get("country") or r[3]
         f.write(_riga(
@@ -441,7 +457,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
             legal_form=legal_form, legal_form_code=legal_form_code,
             registration_id=reg_id, founded=fondata,
             jobs_posted_30d=canon["jobs_posted_30d"],
-            languages=canon["languages"], top_skills=cime, website=sito, lei=lei,
+            languages=canon["languages"], top_skills=cime, website=dominio, lei=lei,
             company_name_source=nome_da, size_range=size_range,
             size_range_source=size_da, locations=list(sedi or []),
             n_locations=n_sedi, headquarters=hq, description=pulito(descr) or None,

@@ -6,12 +6,10 @@ filtrare. Le fonti europee il paese ce l'hanno; gli ATS globali
 «Studio City, CA» o «Delhi» o «Montreal, QC». Questo modulo lo mappa a
 un codice ISO2, per QUALSIASI paese, non solo l'Europa.
 
-Livelli, dal piu' sicuro al piu' largo:
-  1. gli STATI di USA («City, CA» -> US): un pattern inequivocabile;
-  2. un codice o nome di PAESE scritto nel testo («US», «Uruguay»);
-  3. la CITTA' nel database GeoNames (via geonamescache, offline): 4,8
-     milioni di localita' col loro paese, la piu' popolosa vince
-     l'omonimia (Paris -> FR, non Paris/Texas).
+Con ``NIVULT_GEONAMES_SNAPSHOT`` usa il resolver condiviso a tre livelli
+(country/state/city): gli omonimi fra paesi restano senza risposta e la
+popolazione decide solo dentro lo stesso paese. Senza snapshot conserva il
+percorso legacy geonamescache: stati USA, nome paese e citta' piu' popolosa.
 
 Due accorgimenti fanno la differenza sui dati veri:
   - si tolgono gli accenti prima di confrontare, perche' le offerte
@@ -77,23 +75,28 @@ _ALIAS = {
 _RUMORE = re.compile(
     r"\b(area|region|greater|metropolitan|metro|province|county|"
     r"office|hq|headquarters|campus|downtown|remote|hybrid|on[- ]?site|"
-    r"city of|zona|regione|provincia di|sede|dintorni|bay)\b", re.I)
+    r"city of|zona|regione|provincia di|sede|dintorni|bay)\b", re.IGNORECASE)
 
 # indizi di paese scritti in chiaro dentro la stringa
 _INDIZIO = re.compile(r"\b(U\.?S\.?A?|USA|UK|UAE)\b")
 
 
 def iso_da_nome_paese(nome: str | None) -> str | None:
-    """«united states» -> «US»: il nome inglese per esteso diventa ISO2.
-
-    Serve alle fonti che dichiarano il paese a parole (il dataset PDL lo
-    scrive cosi'): solo l'esatto nome GeoNames, niente indovinelli — un
-    nome che non torna e' un None, non un paese a caso (26/09/2026)."""
+    """Nome/codice paese -> ISO2; con snapshot vale solo il suo vocabolario."""
     if not nome:
         return None
+    from .geonames import risolvi_paese, snapshot_configurato
+    if snapshot_configurato():
+        risultato = risolvi_paese(nome)
+        return risultato.country if risultato and risultato.status == "resolved" else None
     n = _piatto(nome.strip())
     if len(n) == 2 and n.upper() in _CODICI:
         return n.upper()
+    iso3 = {"USA": "US", "GBR": "GB", "NLD": "NL", "DEU": "DE", "ITA": "IT"}
+    if len(n) == 3:
+        return iso3.get(n.upper())
+    if n == "el":
+        return "GR"
     # GeoNames registra «The Netherlands», le fonti scrivono «netherlands»
     return _PAESI.get(n) or _PAESI.get("the " + n) or _ALIAS.get(n)
 
@@ -102,6 +105,10 @@ def paese_da_localita(loc: str | None) -> str | None:
     """ISO2 del paese, o None se davvero non si capisce."""
     if not loc or not loc.strip():
         return None
+    from .geonames import risolvi, snapshot_configurato
+    if snapshot_configurato():
+        risultato = risolvi(loc)
+        return risultato.country if risultato and risultato.status == "resolved" else None
     t = loc.strip()
 
     piatto = _RUMORE.sub(" ", _piatto(t)).strip()
@@ -193,7 +200,8 @@ def paese_da_testo_libero(loc: str | None) -> str | None:
     libero qualsiasi darebbe falsi positivi: non e' per quello.
     """
     diretto = paese_da_localita(loc)
-    if diretto:
+    from .geonames import snapshot_configurato
+    if diretto or snapshot_configurato():
         return diretto
     piatto = _RUMORE.sub(" ", _piatto(loc or "")).strip()
     parole = [w for w in re.split(r"[\s,\-/()|:]+", piatto) if w]
@@ -226,8 +234,8 @@ def paese_da_testo_libero(loc: str | None) -> str | None:
         for cand in (parole[i],
                      parole[i] + " " + parole[i + 1] if i + 1 < len(parole)
                      else None):
-            if cand and len(cand) >= 3 and cand not in _STOP \
-                    and cand in _CITTA and _POP.get(cand, 0) >= _MIN_POP:
-                if migliore is None or _POP[cand] > migliore[1]:
-                    migliore = (_CITTA[cand], _POP[cand])
+            if (cand and len(cand) >= 3 and cand not in _STOP
+                    and cand in _CITTA and _POP.get(cand, 0) >= _MIN_POP
+                    and (migliore is None or _POP[cand] > migliore[1])):
+                migliore = (_CITTA[cand], _POP[cand])
     return migliore[0] if migliore else None

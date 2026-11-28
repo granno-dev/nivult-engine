@@ -133,7 +133,7 @@ def dipendenti(e_reg, e_site, e_self, e_wd, band, categoria=None, pdl_size=None)
 
 
 SQL_TENANT = """
-SELECT c.id, c.employees_reg, c.employees_site, c.employees_self_n, c.employees_wd, c.employees_reg_band, c.country,
+SELECT c.id, c.employees_reg, c.employees_site, c.employees_self, c.employees_wd, c.employees_reg_band, c.country,
        c.site_description
   FROM ats_companies c
  WHERE c.job_count > 0 AND (c.dettagli_at IS NULL OR c.dettagli_at < now() - interval '7 days')
@@ -234,7 +234,7 @@ _ABOUT_RX = re.compile(
     r"notre (mission|entreprise|société)|our (company|mission|team|story)|"
     r"we (\w+ly )?(are|believe|build|exist|serve|offer|provide|specialize|help|"
     r"make|deliver|develop|design|manufacture|empower|connect|enable|strive|"
-    r"founded|started|create)|nosotros|nous sommes)\b", re.I)
+    r"founded|started|create)|nosotros|nous sommes)\b", re.IGNORECASE)
 _RUOLO_RX = re.compile(
     r"\b(you will|your role|reports to|job type|position summary|job summary|"
     r"we are (currently )?(looking|recruiting|hiring|seeking)|"
@@ -252,11 +252,11 @@ _RUOLO_RX = re.compile(
     r"bewirb|bewerbung|deine unterlagen|gehaltsvorstellung|"
     r"karriereseite|vi s[öo]ker|kompetenskrav|s[öo]ker dig|"
     r"minimum of \d+ years|why this role|will not be considered)\b|"
-    r"\b(job type|sector|location|salary|experience|start date|contract|industry)\s*:", re.I)
+    r"\b(job type|sector|location|salary|experience|start date|contract|industry)\s*:", re.IGNORECASE)
 # la frase che parla al candidato non descrive l'azienda, in nessuna lingua
 _SECONDA_RX = re.compile(
     r"\b(you|your|yours|candidate|candidat|kandidat|vous|vos|votre|"
-    r"du|dein|deine|dich|uw|jouw|jij|je|haz|tienes)\b", re.I)
+    r"du|dein|deine|dich|uw|jouw|jij|je|haz|tienes)\b", re.IGNORECASE)
 # il nome dell'azienda conta solo da SOGGETTO: seguito entro poche parole
 # da un verbo alla terza persona (costruita in _boilerplate_azienda)
 _VERBI3P = (r"('s)?\b.{0,80}?\b(is|are|has|have|offers?|provides?|specializes?|"
@@ -271,9 +271,12 @@ _VERBI3P = (r"('s)?\b.{0,80}?\b(is|are|has|have|offers?|provides?|specializes?|"
 # Misura sulla coda senza paese: ~700 aziende su 11.969, coperte gratis
 # e dichiarate.
 _CCTLD = {c: c.upper() for c in (
-    "de fr nl it es se at ch be pl no dk fi ie pt ca au nz br za in jp "
-    "cz sk hu ro gr il ae sg hk my mx ar cl us tr kr tw th vn id ph sa eg "
-    "ng ke ma tn gh ua by kz bg hr rs si lt lv ee is lu mt cy").split()}
+    "de", "fr", "nl", "it", "es", "se", "at", "ch", "be", "pl", "no", "dk",
+    "fi", "ie", "pt", "ca", "au", "nz", "br", "za", "in", "jp", "cz", "sk",
+    "hu", "ro", "gr", "il", "ae", "sg", "hk", "my", "mx", "ar", "cl", "us",
+    "tr", "kr", "tw", "th", "vn", "id", "ph", "sa", "eg", "ng", "ke", "ma",
+    "tn", "gh", "ua", "by", "kz", "bg", "hr", "rs", "si", "lt", "lv", "ee",
+    "is", "lu", "mt", "cy")}
 _CCTLD["uk"] = "GB"
 
 
@@ -289,7 +292,7 @@ def _boilerplate_azienda(c, pid: str, slug: str, nome: str | None) -> str | None
     # nome di riserva: molti tenant non hanno company_name, ma lo slug
     # («aesseal») e' spesso il nome che compare nel testo
     n_norm = re.sub(r"[^a-z0-9]+", " ", (nome or (slug or "").replace("-", " ")).lower()).strip()
-    soggetto_rx = re.compile(re.escape(n_norm) + _VERBI3P, re.I) if n_norm else None
+    soggetto_rx = re.compile(re.escape(n_norm) + _VERBI3P, re.IGNORECASE) if n_norm else None
     for (descr,) in righe:
         if not descr:
             continue
@@ -366,7 +369,7 @@ def applica(dsn: str, limite: int = 20000) -> dict:
                             "city", "region", "country", "latitude", "longitude", "founded", "website", "categoria"),
                            registri[0])) if registri else {}
             categoria = next((r[14] for r in registri if r[14]), None)
-            best, dip_da, portata, size, size_da = dipendenti(e_reg, e_site, e_self, e_wd, band, categoria, pdl_size)
+            best, _dip_da, portata, size, size_da = dipendenti(e_reg, e_site, e_self, e_wd, band, categoria, pdl_size)
             # fondata: il registro (data vera) vince; PDL da' il solo anno e
             # la fonte lo dichiara (founded_da, export founded_source)
             if reg.get("founded"):
@@ -449,7 +452,8 @@ def main(argv=None) -> int:
     if not dsn:
         for f in ("/opt/nivult/.env", "/opt/nivult/engine/.env"):
             try:
-                m = re.search(r"^POSTGRES_PASSWORD=(.*)$", open(f).read(), re.M)
+                with open(f) as fh:
+                    m = re.search(r"^POSTGRES_PASSWORD=(.*)$", fh.read(), re.MULTILINE)
                 if m:
                     dsn = "postgresql://nivult:" + m.group(1).strip() + "@127.0.0.1:5432/nivult_ats"
                     break
