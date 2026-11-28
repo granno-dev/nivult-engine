@@ -277,7 +277,7 @@ def stratifica(righe, totale: int = 500) -> list[dict]:
         region_n[regione] += 1
         scelti.append(strato)
     while len(scelti) < min(totale, sum(conteggi.values())):
-        ammissibili = [s for s in conteggi if alloc[s] < conteggi[s]
+        ammissibili = [s for s in conteggi if alloc[s] < len(candidati[s])
                        and ats_n[s[0]] < ats_cap and country_n[s[1]] < country_cap
                        and region_n[_regione(s[1])] < region_cap]
         if not ammissibili:

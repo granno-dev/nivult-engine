@@ -121,11 +121,10 @@ def _crea_tabelle(con: duckdb.DuckDBPyConnection) -> None:
 # La via Python riga-per-riga (executemany a lotti) sul corpus reale e'
 # stata misurata il 23/09/2026: MAI finita in 2 ore (fsync su disco
 # lento, 60 GB scritti per un file da 8, e il kernel l'ha uccisa una
-# volta per memoria). read_json fa tutto nel motore: minuti, memoria
-# piatta. La riga resta in `raw` VERBATIM (lettura a due passate sul
-# file, unite per numero di riga): la ri-serializzazione con
-# to_json(struct_pack) la gonfiava quasi doppia (\uXXXX per l'unicode)
-# e la cambiava di forma (23/09/2026).
+# volta per memoria). Il caricamento tipizzato avviene nel motore: la
+# riga resta in `raw` VERBATIM e le colonne sono estratte dal suo JSON.
+# La ri-serializzazione con to_json(struct_pack) la gonfiava quasi
+# doppia (\uXXXX per l'unicode) e la cambiava di forma (23/09/2026).
 # 09/10/2026: un record-flusso con un testo gigante (33 MB: oltre il
 # tetto di default di read_json, 16 MB) ha ucciso la build a valle, dopo
 # offerte e aziende caricate. Il tetto si alza QUI, argomento della
@@ -134,9 +133,8 @@ def _crea_tabelle(con: duckdb.DuckDBPyConnection) -> None:
 _READ = ("SELECT row_number() OVER () AS rn, * "
          "FROM read_json(?, format='newline_delimited', compression='gzip', "
          "maximum_object_size=134217728)")
-# la riga com'e': read_csv con un delimitatore che il JSONL non puo'
-# contenere e quoting spento. Il gzip si legge solo in sequenza, quindi
-# l'ordine delle due passate e' identico e il join per rn e' esatto.
+# Una sola scansione read_csv: delimitatore assente dal JSONL e quoting
+# spento conservano ogni riga verbatim senza join posizionali.
 _READT = ("SELECT row_number() OVER () AS rn, linea FROM read_csv(?, "
           "delim='\\x01', header=false, columns={'linea': 'VARCHAR'}, "
           "quote='', escape='', "
@@ -390,10 +388,16 @@ def _controlla_invarianti(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
                 "TRY_CAST(t->>'active_jobs' AS BIGINT) n "
                 "FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t) "
                 "WHERE trim(t->>'technology')<>''")
-    conteggi["tech_count_mismatch"] = con.execute(
-        f"WITH a AS ({actual}), d AS ({declared}) "
-        "SELECT count(*) FROM d LEFT JOIN a USING(ats,company_slug,technology) "
-        "WHERE coalesce(a.n,0)<>d.n").fetchone()[0]
+    try:
+        con.execute(f"CREATE TEMP TABLE _dq_actual AS {actual}")
+        con.execute(f"CREATE TEMP TABLE _dq_declared AS {declared}")
+        conteggi["tech_count_mismatch"] = con.execute(
+            "SELECT count(*) FROM _dq_declared d LEFT JOIN _dq_actual a "
+            "USING(ats,company_slug,technology) "
+            "WHERE coalesce(a.n,0)<>d.n").fetchone()[0]
+    finally:
+        con.execute("DROP TABLE IF EXISTS _dq_declared")
+        con.execute("DROP TABLE IF EXISTS _dq_actual")
     return conteggi
 
 

@@ -94,6 +94,26 @@ def test_stratified_sample_is_deterministic_and_respects_caps():
     assert collections.Counter(r["ats"] for r in first)["mycareersfuture"] <= 75
 
 
+def test_stratified_sample_never_allocates_beyond_reservoir():
+    eu = ["AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR",
+          "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL"]
+    globale = ["CA", "IN", "BR", "JP", "AU", "SG", "ZA", "MX", "AE", "NZ"]
+    strata = ([(f"eu{i}", country) for i, country in enumerate(eu)]
+              + [(f"uk{i}", "GB") for i in range(10)]
+              + [(f"us{i}", "US") for i in range(10)]
+              + [(f"global{i}", country) for i, country in enumerate(globale)])
+    rows = []
+    for ats, country in strata:
+        for _ in range(20):
+            i = len(rows)
+            rows.append(job(i, ats=ats, slug=f"{ats}-{i}", company=f"Company {i}",
+                            country=country))
+    selected = stratifica(iter(rows), 500)
+    assert len(selected) == 500
+    assert max(collections.Counter(r["ats"] for r in selected).values()) <= 75
+    assert max(collections.Counter(r["country"] for r in selected).values()) <= 100
+
+
 def test_sample_rejects_pii_html_and_placeholder():
     bad = job(1)
     bad["description"] = "Email first.last@example.com"

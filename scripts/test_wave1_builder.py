@@ -69,6 +69,8 @@ def test_builder_end_to_end_and_invariants(tmp_path):
         }
         raw = con.execute("SELECT raw FROM offerte WHERE id='1'").fetchone()[0]
         assert json.loads(raw)["title"] == "Engineer"
+        assert con.execute("SELECT count(*) FROM information_schema.tables "
+                           "WHERE table_name IN ('_dq_actual','_dq_declared')").fetchone()[0] == 0
         assert not any(json.loads(con.execute(
             "SELECT valore FROM meta WHERE chiave='invarianti'").fetchone()[0]).values())
     finally:
