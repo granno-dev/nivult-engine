@@ -248,7 +248,7 @@ def prova_log_errori() -> None:
 def prova_digest_override() -> None:
     cursore = mock.MagicMock()
     cursore.__enter__.return_value = cursore
-    cursore.fetchone.side_effect = [(0,), (0,), (1,), (0,), (0,), (0,)]
+    cursore.fetchone.side_effect = [(0,), (0, 0), (1,), (0,), (0, 0), (0,)]
     connessione = mock.MagicMock()
     connessione.__enter__.return_value = connessione
     connessione.cursor.return_value = cursore
@@ -275,7 +275,7 @@ def prova_digest_override() -> None:
 def prova_digest_nessun_falso_dovuto() -> None:
     cursore = mock.MagicMock()
     cursore.__enter__.return_value = cursore
-    cursore.fetchone.side_effect = [(0,), (0,), (0,), (0,), (0,), (0,)]
+    cursore.fetchone.side_effect = [(0,), (0, 0), (0,), (0,), (0, 0), (0,)]
     connessione = mock.MagicMock()
     connessione.__enter__.return_value = connessione
     connessione.cursor.return_value = cursore
@@ -290,6 +290,24 @@ def prova_digest_nessun_falso_dovuto() -> None:
           all("0 consegnati in 30 ore" in testo for testo in canarino.NOTE))
 
 
+def prova_digest_budget_esaurito() -> None:
+    cursore = mock.MagicMock()
+    cursore.__enter__.return_value = cursore
+    cursore.fetchone.side_effect = [(0,), (2, 3), (1,), (0,), (0, 0), (0,)]
+    connessione = mock.MagicMock()
+    connessione.__enter__.return_value = connessione
+    connessione.cursor.return_value = cursore
+    with mock.patch.object(canarino.psycopg, "connect", return_value=connessione):
+        canarino.ALLARMI.clear()
+        canarino.NOTE.clear()
+        canarino.check_digest({"DATABASE_URL": "nivult-sintetico"},
+                              {"DATABASE_URL": "mavult-sintetico"})
+    check("budget esaurito non trasforma un utente dovuto in incidente",
+          not any("utenti dovuti" in testo for testo in canarino.ALLARMI))
+    check("budget esaurito resta visibile come nota",
+          any("3 non valutati per budget" in testo for testo in canarino.NOTE))
+
+
 def main() -> int:
     prova_telegram()
     prova_no_notify()
@@ -300,6 +318,7 @@ def main() -> int:
     prova_scrittore()
     prova_digest_override()
     prova_digest_nessun_falso_dovuto()
+    prova_digest_budget_esaurito()
     print(f"\n{len(PASSED)} ok, {len(FAILED)} falliti")
     return 1 if FAILED else 0
 

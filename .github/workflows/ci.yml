@@ -10,7 +10,7 @@ jobs:
     name: Scansione segreti
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           # Serve la storia completa: un segreto committato e poi rimosso
           # resta nella storia, ed è lì che va trovato.
@@ -38,8 +38,8 @@ jobs:
           --health-cmd "pg_isready -U nivult"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -e .

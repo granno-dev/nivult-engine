@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from email.mime.text import MIMEText
+from pathlib import Path
 
 ENV = "/opt/nivult/.env"
 DESTINATARIO = "g.ranno@outlook.com"
@@ -91,6 +92,40 @@ def _manda_mail(oggetto: str, corpo: str) -> bool:
         return True
     except Exception:                                # noqa: BLE001
         return False
+
+
+def _file_export_valido(cartella: Path, nome, oggi: str) -> Path | None:
+    if not isinstance(nome, str) or Path(nome).name != nome:
+        return None
+    legacy = f"offerte-attive-{oggi}.jsonl.gz"
+    if nome != legacy and not (nome.startswith(f"offerte-attive-{oggi}-")
+                               and nome.endswith(".jsonl.gz")):
+        return None
+    percorso = cartella / nome
+    try:
+        if percorso.is_file() and percorso.stat().st_size > 0:
+            return percorso
+    except OSError:
+        pass
+    return None
+
+
+def _export_del_giorno(cartella: Path, oggi: str) -> Path | None:
+    try:
+        manifest = json.loads((cartella / "manifest-ultimo.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        manifest = None
+    if isinstance(manifest, dict) and manifest.get("date") == oggi \
+            and manifest.get("state") == "ready" \
+            and isinstance(manifest.get("files"), dict):
+        trovato = _file_export_valido(cartella, manifest["files"].get("jobs"), oggi)
+        if trovato:
+            return trovato
+    for candidato in sorted(cartella.glob(f"offerte-attive-{oggi}-*.jsonl.gz"),
+                            reverse=True):
+        if _file_export_valido(cartella, candidato.name, oggi):
+            return candidato
+    return _file_export_valido(cartella, f"offerte-attive-{oggi}.jsonl.gz", oggi)
 
 
 # ── i controlli: ognuno risponde «e' rotto ADESSO?» ────────────────────
@@ -384,11 +419,11 @@ def _controlli() -> list[Condizione]:
         esporta_vivo = bool(subprocess.run(
             ["pgrep", "-f", "nivult.ats.esporta"], capture_output=True
         ).stdout.strip())
-        if _dt.now().hour >= 8 and not esporta_vivo and not os.path.exists(
-                f"/opt/nivult/exports/offerte-attive-{oggi}.jsonl.gz"):
+        if _dt.now().hour >= 8 and not esporta_vivo and not _export_del_giorno(
+                Path("/opt/nivult/exports"), oggi):
             c.append(Condizione(
                 "export mancante", "critica", "l'export del giorno non c'e'",
-                f"offerte-attive-{oggi}.jsonl.gz assente dopo le 08:00 e "
+                f"manifest e offerte-attive-{oggi}-*.jsonl.gz assenti dopo le 08:00; "
                 "nessun processo esporta in corso: "
                 "guardare /var/log/nivult-esporta.log"))
     except OSError:
