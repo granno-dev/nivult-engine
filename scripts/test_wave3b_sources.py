@@ -275,6 +275,43 @@ def test_cncf_solo_landscape_ed_esclusioni(tmp_path):
         ts.importa_cncf(source)
 
 
+def test_cncf_struttura_reale_sibling_name_e_audit():
+    landscape = """landscape:
+  - category:
+    name: App Definition and Development
+    subcategories:
+      - subcategory:
+        name: Database
+        items:
+          - item:
+            name: PostgreSQL
+            homepage_url: https://www.postgresql.org
+            second_path: broken
+          - item:
+            name: PostgreSQL
+            homepage_url: https://www.postgresql.org
+  - category:
+    name: CNCF Members
+    subcategories:
+      - subcategory:
+        name: CNCF Members
+        items:
+          - item:
+            name: Example Consulting
+            homepage_url: https://consulting.example
+"""
+    audit = {}
+    records = ts.import_cncf_landscape(landscape, audit=audit)
+    assert [record["name"] for record in records] == ["PostgreSQL"]
+    assert audit["included_categories"] == {"App Definition and Development"}
+    assert audit["excluded_categories"] == {"CNCF Members"}
+    assert audit["included_subcategories"] == {"Database"}
+    assert "PostgreSQL" in audit["imported"]
+    assert "PostgreSQL" in audit["discarded"]
+    assert "crunchbase" not in records[0]
+    assert "logo" not in records[0]
+
+
 def test_cncf_parser_yaml_offline_senza_pyyaml(monkeypatch):
     original_import = builtins.__import__
 

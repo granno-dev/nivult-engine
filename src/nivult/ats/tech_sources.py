@@ -734,7 +734,7 @@ def _cncf_excluded(value: Any) -> bool:
     )
 
 
-def import_cncf_landscape(source: Any) -> list[dict[str, Any]]:
+def import_cncf_landscape(source: Any, *, audit: dict | None = None) -> list[dict[str, Any]]:
     source_name = source if isinstance(source, (str, os.PathLike)) else getattr(source, "name", None)
     if source_name is not None and not isinstance(source, Mapping):
         if isinstance(source_name, str) and ("\n" in source_name or "\r" in source_name):
@@ -747,30 +747,69 @@ def import_cncf_landscape(source: Any) -> list[dict[str, Any]]:
     categories = document.get("landscape")
     if not isinstance(categories, list):
         raise TypeError("CNCF landscape.yml senza landscape")
+    if audit is not None:
+        audit.update({
+            "included_categories": set(), "excluded_categories": set(),
+            "included_subcategories": set(), "excluded_subcategories": set(),
+            "imported": [], "discarded": [],
+        })
+
+    def audit_value(field: str, value: str, included: bool) -> None:
+        if audit is not None and value:
+            audit[field].add(value)
+
+    def audit_items(nodes, included: bool) -> None:
+        if audit is None:
+            return
+        for node in nodes or []:
+            if isinstance(node, Mapping):
+                if node.get("items"):
+                    audit_items(node["items"], included)
+                    continue
+                item = node.get("item") or node
+                if isinstance(item, Mapping) and item.get("name"):
+                    audit["imported" if included else "discarded"].append(str(item["name"]))
+
     records = []
+    seen = set()
     for category_node in categories:
         if not isinstance(category_node, Mapping):
             continue
-        category = str(category_node.get("category") or "").strip()
-        if not category or _cncf_excluded(category):
+        category = str(category_node.get("category") or category_node.get("name") or "").strip()
+        category_ok = bool(category) and not _cncf_excluded(category)
+        audit_value("included_categories" if category_ok else "excluded_categories", category, category_ok)
+        if not category_ok:
+            audit_items(category_node.get("subcategories"), False)
             continue
         for subcategory_node in category_node.get("subcategories") or []:
             if not isinstance(subcategory_node, Mapping):
                 continue
-            subcategory = str(subcategory_node.get("subcategory") or "").strip()
-            if _cncf_excluded(subcategory):
+            subcategory = str(
+                subcategory_node.get("subcategory") or subcategory_node.get("name") or "").strip()
+            subcategory_ok = not _cncf_excluded(subcategory)
+            audit_value(
+                "included_subcategories" if subcategory_ok else "excluded_subcategories",
+                subcategory, subcategory_ok)
+            if not subcategory_ok:
+                audit_items(subcategory_node.get("items"), False)
                 continue
             for wrapper in subcategory_node.get("items") or []:
                 if not isinstance(wrapper, Mapping):
                     continue
-                item = wrapper.get("item", wrapper)
+                item = wrapper.get("item") or wrapper
                 if not isinstance(item, Mapping):
                     continue
                 name = str(item.get("name") or "").strip()
                 homepage = str(item.get("homepage_url") or "").strip() or None
                 repository = str(item.get("repo_url") or "").strip() or None
-                if not name or (not homepage and not repository):
+                key = name.casefold()
+                if not name or (not homepage and not repository) or key in seen:
+                    if audit is not None and name:
+                        audit["discarded"].append(name)
                     continue
+                seen.add(key)
+                if audit is not None:
+                    audit["imported"].append(name)
                 records.append({
                     "name": name,
                     "category": category,
