@@ -70,6 +70,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 import psycopg
 from psycopg.types.json import Json
@@ -172,12 +173,29 @@ def _idonee(cur_ats: psycopg.Cursor, coppie: list[tuple[str, str]],
         """
         SELECT j.id::text, j.title, j.url, j.country, j.city,
                COALESCE(j.posted_at, j.fetched_at) AS posted_at,
-               j.salary_min, j.salary_max, j.salary_currency, j.raw,
+               (j.posted_at IS NOT NULL
+                AND NOT COALESCE(j.posted_at_estimated, false)) AS date_posted_declared,
+               j.salary_min, j.salary_max, j.salary_currency, j.salary_period, j.salary_da, j.raw,
                j.seniority, j.remote, j.skills, j.lang,
                c.family,
-               COALESCE(co.company_name,
-                        j.raw->'company'->>'name',
-                        j.raw->>'Company_Name')
+               CASE WHEN co.source_type = 'aggregator'
+                    THEN NULLIF(btrim(j.raw->'company'->>'name'), '')
+                    ELSE COALESCE(NULLIF(btrim(co.company_name), ''),
+                                  NULLIF(btrim(j.raw->'company'->>'name'), ''),
+                                  NULLIF(btrim(j.raw->'hiringOrganization'->>'name'), ''),
+                                  NULLIF(btrim(j.raw->'_jobposting'->'hiringOrganization'->>'name'), ''),
+                                  NULLIF(btrim(j.raw->'employer'->>'name'), ''),
+                                  NULLIF(btrim(j.raw->'entreprise'->>'nom'), ''),
+                                  NULLIF(btrim(j.raw->>'firma'), ''),
+                                  NULLIF(btrim(j.raw->>'company_name'), ''),
+                                  NULLIF(btrim(j.raw->>'Company_Name'), '')) END,
+               -- Il dominio VERO dell'azienda e il suo logo curato: senza,
+               -- domain_derived puntava alla lavagnetta ATS (helplavoro.it)
+               -- e le card mostravano il favicon della piattaforma, non il
+               -- marchio del datore. brandfetch e' morto (CDN 403): mai.
+               co.site_domain,
+               CASE WHEN co.logo_url LIKE '%%cdn.brandfetch.io%%' THEN NULL
+                    ELSE co.logo_url END
         FROM ats_jobs j
         JOIN job_classifications c ON c.job_id = j.id
                                   AND coalesce(c.confidence, 0) >= 0.5
@@ -202,9 +220,10 @@ def _idonee(cur_ats: psycopg.Cursor, coppie: list[tuple[str, str]],
         (famiglie, paesi, soglia),
     )
     campi = ["id", "title", "url", "country", "city", "posted_at",
-             "salary_min", "salary_max", "salary_currency", "raw",
+             "date_posted_declared",
+             "salary_min", "salary_max", "salary_currency", "salary_period", "salary_da", "raw",
              "seniority", "remote", "skills", "lang",
-             "family", "company_name"]
+             "family", "company_name", "site_domain", "company_logo"]
     return [dict(zip(campi, r)) for r in cur_ats.fetchall()]
 
 
@@ -257,21 +276,27 @@ def _come_rawjob(o: dict) -> RawJob:
             "senior": "5-10", "lead": "5-10", "head": "10+"}
     _REM = {"remote": "Remote Solely", "hybrid": "Hybrid",
             "onsite": "On-site"}
-    salario = None
-    if o["salary_min"] is not None or o["salary_max"] is not None:
-        # Le colonne numeric arrivano come Decimal, che Json non serializza:
-        # senza il float() il ponte INTERO moriva a ogni giro (visto il
-        # 04/09 appena i salari si sono popolati).
-        salario = {"min_value": float(o["salary_min"])
-                   if o["salary_min"] is not None else None,
-                   "max_value": float(o["salary_max"])
-                   if o["salary_max"] is not None else None,
-                   "currency": o["salary_currency"]}
+    paese = o["country"]
+    raw = o.get("raw") if isinstance(o.get("raw"), dict) else {}
+    if raw.get("description"):
+        from nivult.ats.arricchisci import _paese_dal_testo
+        paese = _paese_dal_testo(raw["description"].lower()) or paese
+    canonica = canonicalize(o["url"])
     return RawJob(
         source=SORGENTE,
         source_job_id=o["id"],
         url=o["url"],
-        canonical_url=canonicalize(o["url"]),
+        canonical_url=canonica,
+        # Il dominio del datore: prima quello vero dell'azienda (scheda ATS),
+        # poi l'HOST COMPLETO dell'URL — non il dominio registrabile: sui
+        # tenant ATS (spacework.intervieweb.it) il sottodominio E' l'azienda,
+        # e spogliarlo farebbe collidere i loghi di aziende diverse.
+        domain_derived=(o.get("site_domain")
+                        or (urlparse(canonica).hostname
+                            if canonica else None)),
+        # Il logo curato nell'archivio aziende: primo anello della catena
+        # di /logo, qualita' vera invece del favicon di ripiego.
+        organization_logo=o.get("company_logo") or None,
         link_kind=LINK_KIND,
         title=o["title"],
         title_normalized=normalize_title(o["title"]),
@@ -280,9 +305,13 @@ def _come_rawjob(o: dict) -> RawJob:
         # un segnaposto spacciato per azienda è una bugia all'utente.
         organization=o["company_name"] or None,
         date_posted=o["posted_at"],
+        date_posted_declared=o.get("date_posted_declared"),
+        date_valid_through=(datetime.combine(o["valid_through"], datetime.min.time(),
+                                            tzinfo=timezone.utc)
+                            if o.get("valid_through") else None),
         raw={"ats": o["raw"]} if o["raw"] is not None else {},
         cities=[o["city"]] if o["city"] else [],
-        countries=[o["country"]],
+        countries=[paese],
         # La famiglia viaggia con l'offerta, come su Fantastic: è ciò che
         # il funnel legge per sapere di quale scaffale fa parte.
         ai_taxonomies_a=[o["family"]],
@@ -293,7 +322,13 @@ def _come_rawjob(o: dict) -> RawJob:
         ai_job_language=o.get("lang"),
         ai_work_arrangement=_REM.get(o.get("remote") or ""),
         ai_key_skills=list(o.get("skills") or []),
-        salary=salario,
+        # Le colonne numeric arrivano come Decimal; il contratto comune crea
+        # il MonetaryAmount canonico una sola volta, insieme a questi campi.
+        salary_min=float(o["salary_min"]) if o["salary_min"] is not None else None,
+        salary_max=float(o["salary_max"]) if o["salary_max"] is not None else None,
+        salary_currency=o["salary_currency"],
+        salary_period=o["salary_period"],
+        salary_da=o["salary_da"],
     )
 
 

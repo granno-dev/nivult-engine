@@ -92,7 +92,11 @@ def aggiorna(dsn: str) -> dict:
               JOIN job_classifications x ON x.job_id = j.id
              GROUP BY 1, 2, 3, 4
             HAVING count(*) >= {{min_n}}"""
-        c.execute("TRUNCATE stipendi_benchmark")
+        c.execute("SET lock_timeout = '2s'")
+        try:
+            c.execute("TRUNCATE stipendi_benchmark")
+        finally:
+            c.execute("RESET lock_timeout")
         n_tot = 0
         # due livelli: con seniority (quando c'e') e senza (ripiego '')
         # PRIMA il pool ('' = tutte le seniority insieme), POI le celle

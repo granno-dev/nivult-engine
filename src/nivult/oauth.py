@@ -1,14 +1,15 @@
-"""Accesso con Google, Microsoft e LinkedIn, sopra lo stesso impianto senza password.
+"""Accesso OAuth web e nativo, sopra lo stesso impianto senza password.
 
 Non è un secondo sistema di autenticazione: è una seconda porta sullo stesso.
-Il giro finisce esattamente dove finisce il magic link — un token monouso di
-`login_tokens` che il sito riscambia su /verify — quindi il token di SESSIONE
-non viaggia mai dentro una URL, e il sito non guadagna nemmeno una rotta.
+Il giro web finisce come il magic link, con un token monouso di `login_tokens`
+riscattato su /verify; quello nativo usa il solo deep link configurato in
+`NATIVE_CALLBACK`. Il token di SESSIONE non viaggia mai dentro una URL.
+Un giro nato con `link_user_id` collega soltanto il provider e non emette token.
 
 Il flusso è authorization code con PKCE:
 
     /auth/oauth/google/start     ->  302 al provider, con state + nonce + PKCE
-    /auth/oauth/google/callback  ->  scambio del code, poi 302 al sito
+    /auth/oauth/google/callback  ->  scambio del code, poi 302 al sito o all'app
 
 Sulla validazione dell'id_token: si controllano `iss`, `aud`, `exp` e `nonce`,
 e per l'integrità ci si fida del TLS. È una scelta, non una svista: il token
@@ -23,17 +24,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import logging
+import math
 import os
 import re
 import secrets
+import time
 from datetime import timedelta
 from urllib.parse import urlsplit
 
 import httpx
+import logging
 import psycopg
 
-from nivult.config import VERSIONE_TERMINI
+from nivult.config import VERSIONE_TERMINI, default_delivery_channels
 
 log = logging.getLogger("nivult.oauth")
 
@@ -260,8 +263,21 @@ def _decodifica_payload(id_token: str) -> dict:
         raise OAuthError("token_malformato", "Risposta del provider illeggibile.") from e
 
 
+def _verifica_exp(claim: dict) -> None:
+    exp = claim.get("exp")
+    if type(exp) not in (int, float) or isinstance(exp, bool):
+        raise OAuthError("exp_malformato", "Risposta del provider non attendibile.")
+    if isinstance(exp, float) and not math.isfinite(exp):
+        raise OAuthError("exp_malformato", "Risposta del provider non attendibile.")
+    # Piccola tolleranza per lo sfasamento degli orologi: un token scaduto da
+    # meno di 30 secondi resta accettato, uno oltre quella finestra no.
+    if time.time() >= exp + 30:
+        raise OAuthError("exp_scaduto", "Accesso scaduto. Riprova ad accedere.")
+
+
 def _verifica_claim(provider: str, claim: dict, client_id: str, nonce_hash: str) -> None:
-    """iss, aud, nonce. La scadenza la controlla il provider, noi ricontrolliamo."""
+    """Verifica emittente, audience, scadenza OIDC e nonce del flusso."""
+    _verifica_exp(claim)
     iss = claim.get("iss", "")
     if provider == "google":
         if iss not in ("https://accounts.google.com", "accounts.google.com"):
@@ -410,71 +426,6 @@ def _forse_nome(cur, uid: str, nome: str | None) -> None:
                 "WHERE id = %s", (nome.strip()[:120], uid))
 
 
-def _collega_o_crea(cur, provider: str, subject: str,
-                    email: str | None, email_fidata: bool,
-                    nome: str | None = None) -> str:
-    """L'identità del provider -> user_id, secondo la politica decisa.
-
-    1. identità già nota            -> quell'utente
-    2. email fidata e utente esiste -> collega
-    3. utente esiste ma email non fidata -> RIFIUTA
-    4. nessun utente                -> crea
-    """
-    cur.execute(
-        "UPDATE oauth_identities SET last_login_at = now() "
-        "WHERE provider = %s AND subject = %s RETURNING user_id::text",
-        (provider, subject))
-    r = cur.fetchone()
-    if r:
-        _forse_nome(cur, r[0], nome)
-        return r[0]
-
-    if not email:
-        raise OAuthError(
-            "email_assente",
-            "Il provider non ci ha dato un indirizzo email: non possiamo creare l'account.")
-
-    cur.execute("SELECT id::text FROM users WHERE email = %s", (email,))
-    esistente = cur.fetchone()
-
-    if esistente and not email_fidata:
-        # Il caso che protegge dal takeover: c'è già un account con questo
-        # indirizzo, ma chi bussa non ha provato di possederlo. Non si collega
-        # e non si crea: si manda a passare dalla porta che la prova sa darla.
-        raise OAuthError(
-            "collegamento_non_provato",
-            "Esiste già un account con questo indirizzo. Entra con il link via email, "
-            "poi collega questo provider dalle impostazioni.")
-
-    if esistente:
-        uid = esistente[0]
-        cur.execute("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) "
-                    "WHERE id = %s", (uid,))
-        _forse_nome(cur, uid, nome)
-    else:
-        # L'account nasce con l'email NON verificata, e la si promuove solo se
-        # il provider ha dato una prova che ci convince. Un account creato da
-        # un tenant aziendale resta con l'indirizzo non verificato: è vero, ed
-        # è ciò che impedirà a quell'identità di raccoglierne i frutti dopo.
-        cur.execute(
-            "INSERT INTO users (email, plan, subscription_status, delivery_channels, "
-            "  frequency, send_weekday, timezone, terms_accepted_at, "
-            "  terms_version) VALUES "
-            "(%s, 'basic', 'trialing', '{email}', 'weekly', 1, 'UTC', now(), %s) "
-            "RETURNING id::text",
-            (email, VERSIONE_TERMINI))
-        uid = cur.fetchone()[0]
-        if email_fidata:
-            cur.execute("UPDATE users SET email_verified_at = now() WHERE id = %s", (uid,))
-
-    cur.execute(
-        "INSERT INTO oauth_identities (provider, subject, user_id, email_at_link, "
-        "  last_login_at) VALUES (%s, %s, %s, %s, now())",
-        (provider, subject, uid, email))
-    _forse_nome(cur, uid, nome)
-    return uid
-
-
 def _utente_attivo(cur, uid: str) -> None:
     cur.execute("SELECT status FROM users WHERE id = %s FOR UPDATE", (uid,))
     r = cur.fetchone()
@@ -493,6 +444,104 @@ def _revoca_credenziali_microsoft(cur, uid: str) -> None:
         "WHERE user_id = %s AND origin = 'microsoft' AND consumed_at IS NULL",
         (uid,),
     )
+
+
+def _revoca_enterprise_legacy(cur, subject: str, tenant_id: str) -> str | None:
+    """Revoca un'identità enterprise non provata e le credenziali che ha emesso."""
+    cur.execute(
+        "UPDATE oauth_identities "
+        "SET revoked_at = COALESCE(revoked_at, now()), "
+        "    tenant_id = COALESCE(tenant_id, %s) "
+        "WHERE provider = 'microsoft' AND subject = %s "
+        "  AND (link_method <> 'authenticated' OR revoked_at IS NOT NULL "
+        "       OR tenant_id IS DISTINCT FROM %s) "
+        "RETURNING user_id::text",
+        (tenant_id, subject, tenant_id),
+    )
+    r = cur.fetchone()
+    if r:
+        _revoca_credenziali_microsoft(cur, r[0])
+        return r[0]
+    return None
+
+
+def _collega_o_crea(cur, provider: str, subject: str,
+                    email: str | None, email_fidata: bool,
+                    nome: str | None = None,
+                    tenant_id: str | None = None) -> str:
+    """Risolve un login; enterprise richiede un'identità già autenticata."""
+    cur.execute(
+        "SELECT o.user_id::text, o.link_method, o.tenant_id, o.revoked_at, u.status "
+        "FROM oauth_identities o JOIN users u ON u.id = o.user_id "
+        "WHERE o.provider = %s AND o.subject = %s FOR UPDATE OF o, u",
+        (provider, subject),
+    )
+    r = cur.fetchone()
+    if r:
+        uid, metodo, tenant_salvato, revocata, stato = r
+        if stato == "deleted":
+            raise OAuthError("utente_non_valido", "Account non più disponibile.")
+        if revocata is not None:
+            raise OAuthError("identita_revocata", "Identità da ricollegare.")
+        if (provider == "microsoft" and tenant_id != MSA_TENANT
+                and (metodo != "authenticated" or tenant_salvato != tenant_id)):
+            raise OAuthError("identita_enterprise_revocata",
+                             "Identità Microsoft da ricollegare dalle impostazioni.")
+        cur.execute(
+            "UPDATE oauth_identities SET last_login_at = now(), "
+            "tenant_id = COALESCE(tenant_id, %s) "
+            "WHERE provider = %s AND subject = %s",
+            (tenant_id, provider, subject),
+        )
+        _forse_nome(cur, uid, nome)
+        return uid
+
+    if provider == "microsoft" and tenant_id != MSA_TENANT:
+        raise OAuthError(
+            "collegamento_autenticato_richiesto",
+            "Prima entra con un metodo già collegato, poi collega Microsoft "
+            "dalle impostazioni dell'account.")
+
+    if not email:
+        raise OAuthError(
+            "email_assente",
+            "Il provider non ci ha dato un indirizzo email: non possiamo creare l'account.")
+
+    cur.execute("SELECT id::text, status FROM users WHERE email = %s FOR UPDATE",
+                (email,))
+    esistente = cur.fetchone()
+
+    if esistente and esistente[1] == "deleted":
+        raise OAuthError("utente_non_valido", "Account non più disponibile.")
+    if esistente and not email_fidata:
+        raise OAuthError(
+            "collegamento_non_provato",
+            "Esiste già un account con questo indirizzo. Entra con il link via email, "
+            "poi collega questo provider dalle impostazioni.")
+
+    if esistente:
+        uid = esistente[0]
+        cur.execute("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) "
+                    "WHERE id = %s", (uid,))
+    else:
+        cur.execute(
+            "INSERT INTO users (email, plan, subscription_status, delivery_channels, "
+            "  frequency, send_weekday, timezone, terms_accepted_at, "
+            "  terms_version) VALUES "
+            "(%s, 'basic', 'trialing', %s, 'weekly', 1, 'UTC', now(), %s) "
+            "RETURNING id::text",
+            (email, default_delivery_channels(), VERSIONE_TERMINI))
+        uid = cur.fetchone()[0]
+        if email_fidata:
+            cur.execute("UPDATE users SET email_verified_at = now() WHERE id = %s", (uid,))
+
+    cur.execute(
+        "INSERT INTO oauth_identities (provider, subject, user_id, email_at_link, "
+        "  link_method, tenant_id, last_login_at) "
+        "VALUES (%s, %s, %s, %s, 'email', %s, now())",
+        (provider, subject, uid, email, tenant_id))
+    _forse_nome(cur, uid, nome)
+    return uid
 
 
 def _collega_autenticato(cur, provider: str, subject: str,
@@ -715,6 +764,16 @@ def concludi(conn: psycopg.Connection, provider: str, code: str, state: str,
                                     claim.get("family_name")) if x)
             or None)
 
+    if provider == "microsoft" and tenant_id != MSA_TENANT and link_user_id is None:
+        with conn.cursor() as cur:
+            revocato = _revoca_enterprise_legacy(cur, subject, tenant_id)
+        if revocato:
+            # La revoca deve sopravvivere al rifiuto del callback.
+            conn.commit()
+            raise OAuthError("identita_enterprise_revocata",
+                             "Identità Microsoft da ricollegare dalle impostazioni.")
+        conn.rollback()
+
     gettone = None
     try:
         with conn.cursor() as cur:
@@ -722,7 +781,8 @@ def concludi(conn: psycopg.Connection, provider: str, code: str, state: str,
                 _collega_autenticato(cur, provider, subject, email, nome,
                                      tenant_id, link_user_id)
             else:
-                uid = _collega_o_crea(cur, provider, subject, email, email_fidata, nome)
+                uid = _collega_o_crea(cur, provider, subject, email, email_fidata,
+                                      nome, tenant_id)
                 gettone = secrets.token_urlsafe(32)
                 cur.execute(
                     "INSERT INTO login_tokens (user_id, token_hash, expires_at, origin, "

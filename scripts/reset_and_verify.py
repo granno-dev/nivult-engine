@@ -128,6 +128,22 @@ def main() -> int:
             print("\nFALLITO: i privilegi del ruolo applicativo non sono corretti")
             return 1
 
+        print()
+        import check_oauth
+
+        if check_oauth.main() != 0:
+            print("\nFALLITO: OAuth e collegamento account non sono sicuri")
+            return 1
+
+        print()
+        os.environ["DATABASE_URL"] = dsn
+        os.environ["MIGRATOR_DATABASE_URL"] = dsn
+        import check_ingestion
+
+        if check_ingestion.main() != 0:
+            print("\nFALLITO: ingestione o migrazioni non sono corrette")
+            return 1
+
     elapsed = time.monotonic() - started
     banner(f"OK — schema ricostruito e verificato in {elapsed:.1f}s")
     return 0

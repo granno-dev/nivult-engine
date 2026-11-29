@@ -35,3 +35,11 @@ regexes = [
   # il segnaposto della chiave API nella vetrina: nv_your_key
   '''nv_your_key''',
 ]
+
+# Chiave pubblica client-side dell'app Indeed, distribuita anche in python-jobspy.
+[[rules]]
+id = "generic-api-key"
+[rules.allowlist]
+description = "Solo la chiave pubblica Indeed nel suo client di ingestione"
+paths = ['''^src/nivult/ingestion/sources/indeed\.py$''']
+regexes = ['''161092c2017b5bbab13edb12461a62d5a833871e7cad6d9d475304573de67ac8''']

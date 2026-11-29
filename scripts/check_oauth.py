@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -53,6 +54,7 @@ def _b64(d: dict) -> str:
 
 def id_token(claim: dict) -> str:
     """Un id_token con firma finta: non la verifichiamo, per scelta motivata."""
+    claim = {"exp": time.time() + 300, **claim}
     return f"{_b64({'alg': 'RS256'})}.{_b64(claim)}.firma-non-verificata"
 
 
@@ -221,7 +223,7 @@ def main() -> int:
         check("tenant aziendale NON collega un account esistente",
               esito(conn, "microsoft", "c", state,
                     claim_microsoft("m-3", emails[4], tid=TENANT_AZIENDALE, nonce=nonce)),
-              "errore:collegamento_non_provato")
+              "errore:collegamento_autenticato_richiesto")
 
         # Account personale Microsoft: lì l'email è l'identificativo, e vale.
         auth.richiedi_magic_link(conn, emails[5], invia=lambda *a: None)
@@ -242,24 +244,19 @@ def main() -> int:
         check("il gettone vale una volta sola", auth.consuma(conn, gettone), None)
 
         print("\n— l'email verificata non si regala —")
-        # Un indirizzo NUOVO da tenant aziendale: si crea (non collega), e
-        # l'email resta non verificata perché nessuno ne ha provato il possesso.
+        # Un tenant enterprise non crea né collega account fuori da una
+        # sessione autenticata: nessun gettone viene emesso per l'email nuova.
         nuovo = "oauth-check-aziendale@esempio.test"
         pulisci(conn, [nuovo])
         state, nonce = avvia(conn, "microsoft")
-        gettone = esito(conn, "microsoft", "c", state,
-                        claim_microsoft("m-9", nuovo, tid=TENANT_AZIENDALE, nonce=nonce))
-        check("account da tenant aziendale nasce con email NON verificata",
-              non_verificata(conn, nuovo), True)
+        check("tenant aziendale senza collegamento autenticato rifiutato",
+              esito(conn, "microsoft", "c", state,
+                    claim_microsoft("m-9", nuovo, tid=TENANT_AZIENDALE, nonce=nonce)),
+              "errore:collegamento_autenticato_richiesto")
+        check("nessun account creato per l'email enterprise non provata",
+              utente_di(conn, nuovo), None)
 
-        # Il punto vero: consumare il gettone apre la sessione ma NON deve
-        # promuovere l'email. Prima della correzione in auth.consuma, qui
-        # l'indirizzo risultava verificato senza che nessuno l'avesse provato.
-        check("il gettone aziendale apre comunque la sessione",
-              bool(auth.consuma(conn, gettone)), True)
-        check("ma il consumo NON promuove l'email", non_verificata(conn, nuovo), True)
-
-        # Contro-prova: sullo stesso account il magic link, quello sì, la promuove.
+        # Contro-prova: il magic link crea l'account e ne prova l'email.
         link = auth.richiedi_magic_link(conn, nuovo, invia=lambda *a: None)
         auth.consuma(conn, link)
         check("il magic link invece la promuove", non_verificata(conn, nuovo), False)

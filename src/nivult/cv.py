@@ -2,7 +2,7 @@
 
 Due stadi, entrambi qui:
 
-  estrai_testo    il file (PDF o testo) diventa testo. È l'unica parte che
+  estrai_testo    il file (PDF, DOCX o testo) diventa testo. È l'unica parte che
                   guarda il contenuto oltre a GLM: il testo non si logga MAI,
                   è un dato personale come tutto il resto del CV
   estrai_profilo  GLM legge il testo e propone famiglie, seniority, competenze,
@@ -14,28 +14,76 @@ Due stadi, entrambi qui:
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import re
+import unicodedata
 
 from nivult.matching.llm import ChatModel
 from nivult.pseudonimizza import benda
 
-MAX_BYTES = 5 * 1024 * 1024
+# Anche i warning di pypdf possono citare byte del CV: non devono finire nei log.
+logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
+
+MAX_BYTES = 20 * 1024 * 1024
 MAX_CARATTERI = 25_000   # il CV intero di rado li supera; tagliare protegge
                          # il contesto e il conto, non la qualità del giudizio
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _formato(nome: str, mime: str) -> str:
+    nome = (nome or "").strip().lower()
+    mime = (mime or "").split(";", 1)[0].strip().lower()
+    if nome.endswith(".doc") or mime == "application/msword":
+        raise ValueError("il formato .doc non e' supportato: usa PDF, DOCX o TXT")
+    if mime == DOCX_MIME or nome.endswith(".docx"):
+        return "docx"
+    if mime == "application/pdf" or nome.endswith(".pdf"):
+        return "pdf"
+    return "testo"
+
+
+def _testo_docx(dati: bytes) -> str:
+    from docx import Document
+
+    documento = Document(io.BytesIO(dati))
+    parti = [p.text for p in documento.paragraphs]
+    for tabella in documento.tables:
+        for riga in tabella.rows:
+            parti.append("\t".join(cella.text for cella in riga.cells))
+    return "\n".join(p for p in parti if p.strip())
+
+
+def _normalizza(testo: str) -> str:
+    senza_controlli = "".join(
+        c for c in testo if c != "\x00" and not 0xD800 <= ord(c) <= 0xDFFF)
+    return unicodedata.normalize("NFC", senza_controlli)
 
 
 def estrai_testo(nome: str, mime: str, dati: bytes) -> str:
     if len(dati) > MAX_BYTES:
-        raise ValueError("il file supera 5 MB")
-    if (mime or "").lower() == "application/pdf" or nome.lower().endswith(".pdf"):
-        from pypdf import PdfReader
-        import io
-        lettore = PdfReader(io.BytesIO(dati))
-        testo = "\n".join((p.extract_text() or "") for p in lettore.pages)
+        raise ValueError("il file supera i 20 MB")
+    formato = _formato(nome, mime)
+    if formato == "pdf":
+        try:
+            from pypdf import PdfReader
+            lettore = PdfReader(io.BytesIO(dati))
+            testo = "\n".join((p.extract_text() or "") for p in lettore.pages)
+        except ImportError:
+            raise
+        except Exception:
+            raise ValueError("PDF non valido o non leggibile") from None
+    elif formato == "docx":
+        try:
+            testo = _testo_docx(dati)
+        except ImportError:
+            raise
+        except Exception:
+            raise ValueError("DOCX non valido o non leggibile") from None
     else:
         testo = dati.decode("utf-8", errors="replace")
-    testo = testo.strip()
+    testo = _normalizza(testo).strip()
     if len(testo) < 30:
         raise ValueError("dal file non si riesce a leggere testo sufficiente")
     return testo[:MAX_CARATTERI]

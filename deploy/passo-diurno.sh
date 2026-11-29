@@ -14,4 +14,4 @@ fi
 # choom +500: se la memoria finisce, il kernel uccida un passo diurno
 # (riprendibile) e mai Postgres o l'API (che stanno a -900)
 exec choom -n 500 -- flock -n /tmp/nivult-$NOME.lock \
-  "$BASE/.venv/bin/python" -m "$@" >> "$BASE/logs/$NOME.log" 2>&1
+  "$BASE/deploy/sotto-limite.sh" 6G 400% "$BASE/.venv/bin/python" -m "$@" >> "$BASE/logs/$NOME.log" 2>&1

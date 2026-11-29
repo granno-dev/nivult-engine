@@ -21,10 +21,12 @@ DISTRUTTIVO: committa e poi ripulisce. Solo su database _test/_dev.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -34,11 +36,15 @@ import psycopg  # noqa: E402
 from nivult import auth  # noqa: E402
 from nivult import crypto  # noqa: E402
 from nivult.config import database_name, database_url, safe_dsn  # noqa: E402
+from nivult.delivery import push as push_mod  # noqa: E402
 from nivult.gdpr import execute_deletion, request_deletion  # noqa: E402
+from nivult.matching import funnel as funnel_mod  # noqa: E402
+from nivult.matching import llm as llm_mod  # noqa: E402
 from nivult.matching import worker  # noqa: E402
+from nivult.matching.funnel import candidati  # noqa: E402
 from nivult.retention import purge  # noqa: E402
 
-from datetime import datetime, timezone  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 import hashlib  # noqa: E402
 import os as _os  # noqa: E402
 import secrets as _secrets  # noqa: E402
@@ -146,8 +152,11 @@ def seed(conn: psycopg.Connection) -> dict:
         ids["job_sent"] = mkjob("sent", "expired", 90, 150)     # morta, ma inviata
         ids["job_live"] = mkjob("live", "active", None, 900)    # viva e vecchissima
 
-        cur.execute("INSERT INTO matches (user_id,job_id,score,reason,threshold_used,model) "
-                    "VALUES (%s,%s,93,'Profilo allineato',80,'glm-5.2') RETURNING id",
+        cur.execute("INSERT INTO matches (user_id,job_id,score,reason,threshold_used,model,"
+                    "saved_at,application_status,applied_at,action_version,user_action_at) "
+                    "VALUES (%s,%s,93,'Profilo allineato',80,'glm-5.2',"
+                    "now() - interval '10 days','applied',now() - interval '9 days',"
+                    "1,now()) RETURNING id",
                     (ids["user"], ids["job_sent"]))
         ids["match"] = cur.fetchone()[0]
 
@@ -189,8 +198,11 @@ def seed_digest(conn: psycopg.Connection) -> dict[str, str]:
             ids["cv_" + email] = cur.fetchone()[0]
             cur.execute(
                 "INSERT INTO user_clusters (user_id, cluster_id, languages, min_seniority, "
-                "  max_seniority, employment_types) VALUES "
-                "(%s,%s, ARRAY['Italian'], '2-5', '10+', ARRAY['FULL_TIME'])",
+                "  max_seniority, employment_types, wants, target_role, "
+                "  desired_technologies) VALUES "
+                "(%s,%s, ARRAY['Italian'], '2-5', '10+', ARRAY['FULL_TIME'], "
+                " 'Voglio crescere nel recruiting', 'HR Business Partner', "
+                " ARRAY['Python'])",
                 (uid, ids["cluster"]))
             return uid
 
@@ -203,10 +215,13 @@ def seed_digest(conn: psycopg.Connection) -> dict[str, str]:
                 "INSERT INTO jobs (source, source_job_id, url, canonical_url, "
                 "  domain_derived, title, title_normalized, organization, date_posted, "
                 "  countries, ai_job_language, ai_experience_level, ai_employment_type, "
-                "  ai_key_skills, raw, link_kind, org_headcount) VALUES "
+                "  ai_key_skills, ai_requirements_summary, ai_core_responsibilities, "
+                "  ai_working_hours, raw, link_kind, org_headcount) VALUES "
                 "('fantastic', %s, %s, %s, 'acme.example', %s, %s, 'Acme SpA', "
                 "  now() - make_interval(days => %s::int), ARRAY['IT'], %s, %s, %s, "
-                "  ARRAY['recruiting'], '{}'::jsonb, %s, 500) RETURNING id",
+                "  ARRAY['recruiting'], 'requisiti finti', 'responsabilità finte', "
+                "  'orario finto', jsonb_build_object('ai_benefits', 'benefit finti'), "
+                "  %s, 500) RETURNING id",
                 (sid, f"https://acme.example/{sid}", f"https://acme.example/{sid}",
                  f"Offerta {sid}", f"offerta {sid}", giorni, lingua, esp, tipo, link))
             jid = cur.fetchone()[0]
@@ -234,23 +249,923 @@ class ValutatoreFinto:
     def __init__(self, punteggi: dict[str, int]):
         self.punteggi = punteggi
         self.totale = {"input": 0, "cached": 0, "output": 0, "chiamate": 0}
+        self.motivazioni_viste = []
 
     def valuta(self, profilo_testo, offerta, lingua="English"):
         sid = offerta["source_job_id"]
         self.totale["chiamate"] += 1
         self.totale["input"] += 100
         self.totale["output"] += 10
-        return self.punteggi.get(sid, 10), f"motivo breve {sid}", {"input": 100, "output": 10}
+        return self.punteggi.get(sid, 10), f"motivo breve {sid}", {
+            "input": 100, "output": 10,
+            "model": "groq-finto", "provider": "groq"}
 
     def motiva(self, profilo_testo, offerta, lingua="English",
                locale: str = "en", evita=None):
         sid = offerta["source_job_id"]
         self.totale["chiamate"] += 1
-        # come il vero ValutatoreGLM.motiva: (motivazione, analisi, uso).
-        # `locale` ed `evita` entrano nel contratto il 14/10/2026 (verifica
-        # anti-invenzione + anti-ripetizione): il fake li accetta e basta.
+        self.motivazioni_viste.append(dict(offerta))
         return (f"motivazione piena {sid}", {},
-                {"input": 80, "output": 20})
+                {"input": 80, "output": 20, "model": "scrittore-finto",
+                 "provider": "scrittore-locale"})
+
+
+class ModelloFinto:
+    def __init__(self, provider, model, risposte, *, usage=None):
+        self.source = provider
+        self.model = model
+        self.risposte = list(risposte)
+        self.chiamate = []
+        self.last_usage = {}
+        self.usage = usage or {"input": 100, "cached": 20,
+                               "output": 10, "complete": True}
+        self.chiuso = False
+
+    def chat(self, messages, **kw):
+        self.chiamate.append(messages)
+        self.last_usage = dict(self.usage)
+        risposta = self.risposte.pop(0)
+        if isinstance(risposta, Exception):
+            raise risposta
+        return risposta if isinstance(risposta, str) else json.dumps(risposta)
+
+    def close(self):
+        self.chiuso = True
+
+
+def valutatore_da(modelli, scrittore=None):
+    valutatore = object.__new__(worker.ValutatoreGLM)
+    valutatore.model = modelli[0]
+    valutatore._ripieghi = list(modelli[1:])
+    valutatore.scrittore = scrittore
+    valutatore.totale = {"input": 0, "cached": 0, "output": 0, "chiamate": 0}
+    valutatore.totali = {}
+    return valutatore
+
+
+def check_modelli_e_analisi() -> None:
+    section("modelli, score e anti-invenzione (solo mock)")
+    variabili = {nome: "" for nome in (
+        "MAESTRO_URL", "SCRITTORE_URL", "GLM_API_KEY", "GROQ_API_KEY",
+        "NVIDIA_API_KEY", "MISTRAL_API_KEY")}
+    with mock.patch.dict(os.environ, variabili):
+        try:
+            worker.ValutatoreGLM()
+        except RuntimeError as exc:
+            check("nessun modello configurato è un errore esplicito",
+                  "nessun modello" in str(exc), True)
+        else:
+            bad("nessun modello configurato è un errore esplicito", "nessun errore")
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "finto"}):
+            try:
+                valutatore = worker.ValutatoreGLM()
+            except SystemExit as exc:
+                bad("senza GLM_API_KEY si arriva al fallback", str(exc))
+            else:
+                check("senza GLM_API_KEY il primo endpoint è Groq",
+                      isinstance(valutatore.model, worker.Groq), True)
+                valutatore.__exit__()
+
+    profilo = "[1] Competenza: recruiting"
+    offerta = {"id": "job-1", "title": "HR Manager",
+               "_wants": "Voglio crescere nel recruiting"}
+    for indice, payload in enumerate(({}, {"score": None}, {"score": True},
+                                      {"score": "non-numero"}, {"score": "NaN"})):
+        modello = ModelloFinto("groq", "rotto", [payload])
+        try:
+            llm_mod.valuta_offerta(modello, profilo, offerta)
+        except llm_mod.RispostaModelloNonValida:
+            ok(f"score malformato {indice + 1} rifiutato", "fallback possibile")
+        else:
+            bad(f"score malformato {indice + 1} rifiutato", "accettato")
+
+    modello = ModelloFinto("groq", "zero-valido", [{"score": 0, "reason": "no"}])
+    score, _, _ = llm_mod.valuta_offerta(modello, profilo, offerta)
+    check("score zero esplicito resta valido", score, 0)
+    check("il formatter di valutazione include `_wants`",
+          "Voglio crescere" in modello.chiamate[0][-1]["content"], True)
+
+    primo = ModelloFinto("groq", "groq-malformato", [{"reason": "manca"}])
+    secondo = ModelloFinto("maestro-locale", "locale-zero",
+                           [{"score": 0, "reason": "no"}])
+    valutatore = valutatore_da([primo, secondo])
+    score, _, _ = valutatore.valuta(profilo, offerta)
+    check("score malformato passa davvero al modello successivo",
+          (score, secondo.chiuso, primo.chiuso), (0, False, True))
+    check("entrambe le chiamate hanno provider e modello reali",
+          sorted((provider, model, op, uso["chiamate"])
+                 for (provider, model, op), uso in valutatore.totali.items()),
+          [("groq", "groq-malformato", "score", 1),
+           ("maestro-locale", "locale-zero", "score", 1)])
+
+    cattiva = {"reason": "Parli cinese", "prova": [1],
+               "perche": "Inventato", "pros": ["Parli cinese"],
+               "cons": ["Nessuna"], "responsabilita": "Volare",
+               "requisiti": "Patente inesistente", "benefit": "Jet privato"}
+    buona = {"reason": "Il recruiting combacia", "prova": [1],
+             "perche": "Hai recruiting", "pros": ["Recruiting"],
+             "cons": ["Da approfondire"], "responsabilita": "Selezione",
+             "requisiti": "HR", "benefit": None}
+    modello = ModelloFinto("groq", "verifica-analisi", [
+        cattiva, {"inventato": True}, buona, {"inventato": False}])
+    reason, analisi, _ = llm_mod.motiva_verificata(
+        modello, profilo, offerta, None, "Italian", "ripiego")
+    check("la seconda risposta sostituisce tutta l'analisi rifiutata",
+          (reason, analisi["pros"], analisi["requisiti"]),
+          ("Il recruiting combacia", ["Recruiting"], "HR"))
+    prompt_verifica = modello.chiamate[1][-1]["content"]
+    check("il verificatore legge tutti i campi mostrati e l'offerta",
+          all(testo in prompt_verifica for testo in (
+              "Parli cinese", "Volare", "Patente inesistente", "OFFERTA COMPLETA")),
+          True)
+    check("anche la seconda passata riceve `_wants`",
+          "Voglio crescere" in modello.chiamate[0][-1]["content"], True)
+
+    modello = ModelloFinto("groq", "rifiuto-finale", [
+        cattiva, {"inventato": True}, cattiva, {"inventato": True}])
+    reason, analisi, _ = llm_mod.motiva_verificata(
+        modello, profilo, offerta, None, "Italian", "ripiego sicuro")
+    check("dopo due rifiuti resta solo il ripiego, non l'analisi inventata",
+          (reason, analisi), ("ripiego sicuro", {}))
+
+    modello = ModelloFinto("groq", "dettaglio-rifiutato", [
+        cattiva, {"inventato": True}])
+    try:
+        llm_mod.analizza_allineamento(modello, profilo, offerta)
+    except llm_mod.RispostaModelloNonValida:
+        ok("il dettaglio non restituisce analisi rifiutata", "nessun JSON da conservare")
+    else:
+        bad("il dettaglio non restituisce analisi rifiutata", "analisi accettata")
+
+    conn = mock.MagicMock()
+    conn.__enter__.return_value = conn
+    with (mock.patch.object(worker.psycopg, "connect", return_value=conn),
+          mock.patch.object(worker, "load_dotenv"),
+          mock.patch.object(worker, "database_url", return_value="postgresql:///dry-test"),
+          mock.patch.object(worker, "safe_dsn", side_effect=lambda dsn: dsn),
+          mock.patch.object(worker, "utenti_dovuti",
+                            return_value=[mock.Mock(email="dry@example.test",
+                                                    next_digest_at=None,
+                                                    ricerche_dovute=[])]),
+          mock.patch.object(worker, "digest_utente",
+                            side_effect=RuntimeError("modello finto assente")),
+          mock.patch.object(worker, "_segna_fallito") as segna):
+        worker.main(["--dry-run"])
+        check("un errore nel main dry-run non marca il digest né lo slot",
+              segna.call_count, 0)
+        worker.main([])
+        check("lo stesso errore nel giro normale resta registrato e riprendibile",
+              segna.call_count, 1)
+
+
+def check_frequenza_per_ricerca(work, seen_by_other) -> None:
+    """I dodici confini dello scheduling per ricerca, senza provider reali."""
+    section("frequenza per ricerca: eredita', override, slot e retry")
+    wipe(work)
+    ids: dict[str, str] = {}
+    sids: list[str] = []
+    with work.cursor() as cur:
+        for chiave, paese in (("a", "IT"), ("b", "DE"), ("c", "FR"),
+                              ("legacy", "ES"), ("paused", "PT"),
+                              ("dormant", "SE")):
+            cur.execute("INSERT INTO clusters (family, country) "
+                        "VALUES ('Human Resources', %s) RETURNING id", (paese,))
+            ids[chiave] = str(cur.fetchone()[0])
+        cur.execute("UPDATE clusters SET status = 'paused' WHERE id = %s",
+                    (ids["dormant"],))
+        cur.execute(
+            "INSERT INTO users (email, plan, subscription_status, delivery_channels, "
+            "frequency, send_weekday, send_hour_local, timezone, next_digest_at) "
+            "VALUES ('frequency-search@example.test', 'pro', 'active', '{email}', "
+            "'weekly', 1, 8, 'Europe/Rome', now() + interval '10 days') RETURNING id")
+        uid = str(cur.fetchone()[0])
+        ids["user"] = uid
+        cur.execute(
+            "INSERT INTO user_cvs (user_id, storage_key, families, seniority, skills, "
+            "languages, years_experience, encryption_algo, encrypted_dek, nonce, "
+            "auth_tag, kek_version) VALUES (%s, 'cv/frequency-search.pdf', "
+            "ARRAY['Human Resources'], '5-10', ARRAY['recruiting'], "
+            "'[\"Italian\"]'::jsonb, 8, 'aes-256-gcm', decode(repeat('ab',32),'hex'), "
+            "decode(repeat('cd',12),'hex'), decode(repeat('ef',16),'hex'), 1)", (uid,))
+        for chiave, ruolo, frequency, weekday, monthday in (
+                ("a", "HR Daily", "daily", None, None),
+                ("b", "HR Weekly", "weekly", 2, None),
+                ("c", "HR Monthly", "monthly", None, 15),
+                ("legacy", "HR Inherited", None, None, None),
+                ("paused", "HR Paused", "daily", None, None),
+                ("dormant", "HR Dormant", "daily", None, None)):
+            cur.execute(
+                "INSERT INTO user_clusters (user_id, cluster_id, target_role, frequency, "
+                "send_weekday, send_monthday, next_digest_at) VALUES "
+                "(%s, %s, %s, %s, %s, %s, CASE WHEN %s::text IS NULL THEN NULL "
+                "ELSE now() + interval '20 days' END) RETURNING id",
+                (uid, ids[chiave], ruolo, frequency, weekday, monthday, frequency))
+            ids[chiave + "_search"] = str(cur.fetchone()[0])
+        cur.execute("UPDATE user_clusters SET is_paused = true, "
+                    "next_digest_at = TIMESTAMPTZ '2020-01-01 00:00+00' "
+                    "WHERE id = %s", (ids["paused_search"],))
+        cur.execute("UPDATE user_clusters SET "
+                    "next_digest_at = TIMESTAMPTZ '2020-01-01 00:00+00' "
+                    "WHERE id = %s", (ids["dormant_search"],))
+
+        def offerta(chiave, cluster):
+            sid = "frequency-" + chiave
+            sids.append(sid)
+            cur.execute(
+                "INSERT INTO jobs (source, source_job_id, url, canonical_url, "
+                "domain_derived, title, title_normalized, organization, date_posted, "
+                "countries, ai_job_language, ai_experience_level, ai_key_skills, "
+                "ai_requirements_summary, ai_core_responsibilities, raw, link_kind) "
+                "VALUES ('fantastic', %s, %s, %s, 'acme.example', %s, %s, 'Acme', "
+                "now(), ARRAY['IT'], 'Italian', '5-10', ARRAY['recruiting'], "
+                "'requisiti', 'responsabilita', '{}'::jsonb, 'career_site') RETURNING id",
+                (sid, "https://acme.example/" + sid, "https://acme.example/" + sid,
+                 chiave, chiave.lower()))
+            jid = str(cur.fetchone()[0])
+            ids[chiave] = jid
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) VALUES (%s, %s)",
+                        (jid, ids[cluster]))
+            return jid
+
+        offerta("daily-job", "a")
+        offerta("weekly-job", "b")
+        offerta("inherited-job", "legacy")
+        cur.execute("UPDATE user_clusters SET next_digest_at = now() - interval '2 hours' "
+                    "WHERE id = %s", (ids["a_search"],))
+        cur.execute("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                    (ids["a_search"],))
+        slot_a = cur.fetchone()[0]
+        cur.execute("SELECT next_digest_at FROM users WHERE id = %s", (uid,))
+        slot_globale_iniziale = cur.fetchone()[0]
+    work.commit()
+
+    from psycopg.rows import dict_row
+
+    def carica():
+        with work.cursor(row_factory=dict_row) as cur:
+            return next(u for u in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
+                        if u.id == uid)
+
+    def valutatore():
+        return ValutatoreFinto({sid: 90 for sid in sids})
+
+    invii: list[str] = []
+    originale_invia = worker.email_mod.invia
+    originale_anteprima = worker.email_mod.anteprima
+    originale_prescore = worker.prescore_mod.disponibile
+    originale_push = worker.push_mod.invia_digest_pronto
+    worker.email_mod.invia = lambda dest, items, locale: (
+        invii.append(dest) or "<frequency@test>")
+    worker.email_mod.anteprima = lambda *a, **kw: "<frequency-dry>"
+    worker.prescore_mod.disponibile = lambda: False
+    worker.push_mod.invia_digest_pronto = lambda *a, **kw: 0
+    try:
+        u = carica()
+        check("override giornaliero dovuto anche con scadenza globale futura",
+              ([r.id for r in u.ricerche_dovute], worker._slot_digest(
+                  u, datetime.now(timezone.utc))),
+              ([ids["a_search"]], slot_a))
+        with work.cursor(row_factory=dict_row) as cur:
+            check("nessuna scadenza: nessun filtro valutabile",
+                  funnel_mod._filtri(cur, uid, [], False), [])
+            check("solo l'override dovuto entra nel funnel",
+                  {f["ricerca_id"] for f in funnel_mod._filtri(
+                      cur, uid, [ids["a_search"]], False)}, {ids["a_search"]})
+        candidati_a = funnel_mod.candidati(work, uid, [ids["a_search"]], False)
+        check("ricerche non dovute non vengono valutate",
+              [j["source_job_id"] for j in candidati_a], ["frequency-daily-job"])
+        check("righe legacy senza override conservano tutti i campi NULL",
+              seen_by_other(
+                  "SELECT frequency IS NULL AND send_weekday IS NULL "
+                  "AND send_monthday IS NULL AND send_hour_local IS NULL "
+                  "AND timezone IS NULL AND last_digest_at IS NULL "
+                  "FROM user_clusters WHERE id = %s", (ids["legacy_search"],)), True)
+
+        e = worker.digest_utente(work, u, dry_run=True, evaluatore=valutatore())
+        check("dry-run override compila lo slot senza consegnare",
+              (e["stato"], e["slot"], e["valutate"], e["inviate"]),
+              ("dry_run", slot_a, 1, 1))
+        check("dry-run override non lascia digest o match",
+              (seen_by_other("SELECT count(*) FROM digests WHERE user_id = %s", (uid,)),
+               seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s", (uid,))),
+              (0, 0))
+        check("dry-run override non muove scadenze globali o specifiche",
+              (seen_by_other("SELECT next_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              (slot_globale_iniziale, slot_a))
+
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("primo override inviato nello slot specifico",
+              (e["stato"], e["slot"], e["inviate"]), ("sent", slot_a, 1))
+        check("override consegnato non anticipa la scadenza globale non dovuta",
+              seen_by_other("SELECT next_digest_at FROM users WHERE id = %s", (uid,)),
+              slot_globale_iniziale)
+        check("solo la ricerca daily ha prodotto una valutazione",
+              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s", (uid,)), 1)
+        check("last_digest_at attribuito all'UUID daily davvero incluso",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["a_search"],)), slot_a)
+        check("la ricerca weekly non dovuta non e' stata marcata consegnata",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["b_search"],)), None)
+        check("scadenza globale futura non attiva eredita_dovuta",
+              u.eredita_dovuta, False)
+        check("override in pausa con next vecchio non selezionato né rischedulato",
+              (ids["paused_search"] not in [r.id for r in u.ricerche_dovute],
+               seen_by_other(
+                   "SELECT next_digest_at = TIMESTAMPTZ '2020-01-01 00:00+00' "
+                   "AND last_digest_at IS NULL FROM user_clusters WHERE id = %s",
+                   (ids["paused_search"],))), (True, True))
+        check("override con cluster inattivo non selezionato né rischedulato",
+              (ids["dormant_search"] not in [r.id for r in u.ricerche_dovute],
+               seen_by_other(
+                   "SELECT next_digest_at = TIMESTAMPTZ '2020-01-01 00:00+00' "
+                   "AND last_digest_at IS NULL FROM user_clusters WHERE id = %s",
+                   (ids["dormant_search"],))), (True, True))
+        e_retry = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("retry dello stesso slot override e' idempotente",
+              (e_retry["stato"], len(invii),
+               seen_by_other("SELECT count(*) FROM digest_items di "
+                             "JOIN digests d ON d.id = di.digest_id WHERE d.user_id = %s",
+                             (uid,))), ("già consegnato", 1, 1))
+        u.next_digest_at = datetime.now(timezone.utc) + timedelta(days=2)
+        u.ricerche_dovute = []
+        check("senza scadenze effettive non parte alcuna valutazione",
+              worker.digest_utente(work, u, evaluatore=valutatore())["stato"],
+              "non_dovuto")
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() - interval '90 minutes' "
+                        "WHERE id = %s", (ids["b_search"],))
+            cur.execute("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                        (ids["b_search"],))
+            slot_b = cur.fetchone()[0]
+        work.commit()
+        u = carica()
+        started_b = datetime.now(timezone.utc)
+        digest_b = worker._digest_row(work, u, started_b, slot_b)
+        worker._segna_fallito(work, u, "errore sintetico override", slot_b)
+        check("_digest_row e _segna_fallito usano lo slot override, non quello globale",
+              seen_by_other("SELECT status FROM digests WHERE id = %s", (digest_b,)),
+              "failed")
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("weekly entra in uno slot diverso e il retry riprende il failed",
+              (e["stato"], e["slot"],
+               seen_by_other("SELECT attempt_count FROM digests WHERE id = %s",
+                             (digest_b,))), ("sent", slot_b, 2))
+        check("daily e weekly hanno digest e item distinti, senza doppie consegne",
+              (seen_by_other("SELECT count(*) FROM digests WHERE user_id = %s", (uid,)),
+               seen_by_other("SELECT count(*) FROM digest_items di "
+                             "JOIN digests d ON d.id = di.digest_id WHERE d.user_id = %s",
+                             (uid,))), (2, 2))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = true WHERE id = %s",
+                        (ids["legacy_search"],))
+            cur.execute("UPDATE users SET next_digest_at = now() - interval '30 days' "
+                        "WHERE id = %s", (uid,))
+        work.commit()
+        with work.cursor(row_factory=dict_row) as cur:
+            check("globale vecchio senza ereditata attiva non produce uno slot vuoto",
+                  [u.id for u in worker.utenti_dovuti(
+                      cur, datetime.now(timezone.utc))], [])
+        with work.cursor() as cur:
+            cur.execute("SELECT next_digest_at FROM users WHERE id = %s", (uid,))
+            globale_senza_ereditata = cur.fetchone()[0]
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() - interval '30 minutes' "
+                        "WHERE id = %s", (ids["c_search"],))
+            cur.execute("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                        (ids["c_search"],))
+            slot_c = cur.fetchone()[0]
+        work.commit()
+        u = carica()
+        check("solo override attivo: lo slot specifico precede il globale vecchio ignorato",
+              (u.eredita_dovuta, worker._slot_digest(u, datetime.now(timezone.utc))),
+              (False, slot_c))
+        prima_vuoto = datetime.now(timezone.utc)
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        prossimo_c = seen_by_other(
+            "SELECT next_digest_at FROM user_clusters WHERE id = %s", (ids["c_search"],))
+        check("monthly senza elementi e' skipped_empty",
+              (e["stato"], e["inviate"]), ("skipped_empty", 0))
+        check("rischedula override non avanza il globale senza ereditata attiva",
+              seen_by_other("SELECT next_digest_at FROM users WHERE id = %s", (uid,)),
+              globale_senza_ereditata)
+        check("primo vuoto monthly riprova il giorno dopo, non fra un mese",
+              prima_vuoto + timedelta(hours=23, minutes=55) <= prossimo_c
+              <= prima_vuoto + timedelta(days=1, minutes=5), True)
+        check("ricerca senza elementi propri non viene marcata consegnata",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["c_search"],)), None)
+        check("le ricerche con elementi conservano elementi e cronologia",
+              (seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],)),
+               seen_by_other("SELECT count(*) FROM digest_items di "
+                             "JOIN digests d ON d.id = di.digest_id WHERE d.user_id = %s",
+                             (uid,))), (slot_a, slot_b, 2))
+
+        with work.cursor() as cur:
+            offerta("shared-job", "a")
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) VALUES (%s, %s)",
+                        (ids["shared-job"], ids["b"]))
+            slot_combo = datetime.now(timezone.utc) - timedelta(minutes=37)
+            for chiave in ("a_search", "b_search"):
+                cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                            (slot_combo, ids[chiave]))
+        work.commit()
+        u = carica()
+        candidati_combo = funnel_mod.candidati(
+            work, uid, [ids["a_search"], ids["b_search"]], False)
+        check("slot combinato deduplica il candidato e conserva entrambi gli UUID",
+              ([j["source_job_id"] for j in candidati_combo],
+               set(candidati_combo[0]["_ricerca_ids"])),
+              (["frequency-shared-job"], {ids["a_search"], ids["b_search"]}))
+        finto_combo = valutatore()
+        e = worker.digest_utente(work, u, evaluatore=finto_combo)
+        check("slot combinato invia una sola offerta con una sola valutazione",
+              (e["stato"], e["valutate"], e["inviate"],
+               finto_combo.totale["chiamate"]), ("sent", 1, 1, 2))
+        check("slot combinato crea un solo digest_item per la stessa offerta",
+              seen_by_other("SELECT count(*) FROM digest_items di "
+                            "JOIN digests d ON d.id = di.digest_id "
+                            "WHERE d.user_id = %s AND di.job_id = %s",
+                            (uid, ids["shared-job"])), 1)
+        check("offerta condivisa attribuita a entrambe le ricerche incluse",
+              (seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],))), (slot_combo, slot_combo))
+        check("monthly senza item resta fuori dal conteggio delle consegne",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["c_search"],)), None)
+        check("retry dello slot combinato non duplica consegne o valutazioni",
+              (worker.digest_utente(work, u, evaluatore=valutatore())["stato"],
+               len(invii), seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                                         (uid,))), ("già consegnato", 3, 3))
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = true, min_score = 95 "
+                        "WHERE id = %s", (ids["b_search"],))
+        work.commit()
+        check("pausa e cambio soglia non cancellano last o storico dello slot",
+              (seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],)),
+               seen_by_other("SELECT count(*) FROM digest_items di "
+                             "JOIN digests d ON d.id = di.digest_id WHERE d.user_id = %s",
+                             (uid,))), (slot_combo, 3))
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = false, min_score = NULL "
+                        "WHERE id = %s", (ids["b_search"],))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = false WHERE id = %s",
+                        (ids["legacy_search"],))
+            slot_globale = datetime.now(timezone.utc) - timedelta(minutes=20)
+            slot_a_extra = datetime.now(timezone.utc) - timedelta(minutes=25)
+            cur.execute("UPDATE users SET next_digest_at = %s WHERE id = %s",
+                        (slot_globale, uid))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                        (slot_a_extra, ids["a_search"]))
+        work.commit()
+        u = carica()
+        check("eredita_dovuta attiva solo con ereditata attiva e globale dovuta",
+              u.eredita_dovuta, True)
+        with work.cursor(row_factory=dict_row) as cur:
+            check("slot globale include ereditate e override dovuti, mai i non dovuti",
+                  {f["ricerca_id"] for f in funnel_mod._filtri(
+                      cur, uid, [ids["a_search"]], True)},
+                  {ids["legacy_search"], ids["a_search"]})
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("prima scadenza effettiva scelta fra globale e override",
+              (e["stato"], e["slot"]), ("sent", slot_a_extra))
+        check("contenuto ereditato aggiorna last globale e della ricerca legacy",
+              (seen_by_other("SELECT last_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["legacy_search"],))), (slot_a_extra, slot_a_extra))
+        check("override senza elementi nello slot globale conserva il proprio last",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["a_search"],)), slot_combo)
+
+        prima_dst = datetime(2026, 3, 28, 23, 30, tzinfo=timezone.utc)
+        check("calcola_slot resta la fonte unica per DST primavera",
+              worker.calcola_slot("daily", 7, None, None, "Europe/Rome", prima_dst),
+              datetime(2026, 3, 29, 5, 0, tzinfo=timezone.utc))
+        autunno_dst = datetime(2026, 10, 24, 23, 30, tzinfo=timezone.utc)
+        check("calcola_slot resta la fonte unica per DST autunno",
+              worker.calcola_slot("daily", 7, None, None, "Europe/Rome", autunno_dst),
+              datetime(2026, 10, 25, 6, 0, tzinfo=timezone.utc))
+    finally:
+        worker.email_mod.invia = originale_invia
+        worker.email_mod.anteprima = originale_anteprima
+        worker.prescore_mod.disponibile = originale_prescore
+        worker.push_mod.invia_digest_pronto = originale_push
+
+
+def check_recupero_e_race(work, seen_by_other) -> None:
+    section("crash, recupero consegne e race di scheduling")
+    wipe(work)
+    ids: dict[str, str] = {}
+    sids: list[str] = []
+    with work.cursor() as cur:
+        for chiave, paese in (("a", "IT"), ("b", "DE"), ("legacy", "FR")):
+            cur.execute("INSERT INTO clusters (family, country) "
+                        "VALUES ('Human Resources', %s) RETURNING id", (paese,))
+            ids[chiave] = str(cur.fetchone()[0])
+        cur.execute(
+            "INSERT INTO users (email, plan, subscription_status, delivery_channels, "
+            "frequency, send_hour_local, timezone) VALUES "
+            "('recovery@example.test', 'pro', 'active', '{email}', 'daily', 8, 'UTC') "
+            "RETURNING id")
+        uid = str(cur.fetchone()[0])
+        cur.execute(
+            "INSERT INTO user_cvs (user_id, storage_key, families, seniority, skills, "
+            "encryption_algo, encrypted_dek, nonce, auth_tag, kek_version) VALUES "
+            "(%s, 'cv/recovery.pdf', ARRAY['Human Resources'], '5-10', "
+            "ARRAY['recruiting'], 'aes-256-gcm', decode(repeat('ab',32),'hex'), "
+            "decode(repeat('cd',12),'hex'), decode(repeat('ef',16),'hex'), 1)", (uid,))
+        for chiave, ruolo, frequency, monthday in (
+                ("a", "Recovery A", "daily", None),
+                ("b", "Recovery B", "monthly", 15),
+                ("legacy", "Recovery inherited", None, None)):
+            cur.execute(
+                "INSERT INTO user_clusters (user_id, cluster_id, target_role, frequency, "
+                "send_monthday) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                (uid, ids[chiave], ruolo, frequency, monthday))
+            ids[chiave + "_search"] = str(cur.fetchone()[0])
+
+        def offerta(chiave, cluster):
+            sid = "recovery-" + chiave
+            sids.append(sid)
+            cur.execute(
+                "INSERT INTO jobs (source, source_job_id, url, canonical_url, "
+                "domain_derived, title, title_normalized, organization, date_posted, "
+                "countries, ai_job_language, ai_experience_level, raw, link_kind) "
+                "VALUES ('fantastic', %s, %s, %s, 'acme.example', %s, %s, 'Acme', "
+                "now(), ARRAY['IT'], 'Italian', '5-10', '{}'::jsonb, 'career_site') "
+                "RETURNING id",
+                (sid, "https://acme.example/" + sid, "https://acme.example/" + sid,
+                 chiave, chiave.lower()))
+            jid = str(cur.fetchone()[0])
+            ids[chiave] = jid
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) VALUES (%s, %s)",
+                        (jid, ids[cluster]))
+
+        offerta("a1", "a")
+        slot_a = datetime.now(timezone.utc) - timedelta(hours=2)
+        slot_b = datetime.now(timezone.utc) - timedelta(minutes=90)
+        cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                    (slot_a, ids["a_search"]))
+        cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                    (slot_b, ids["b_search"]))
+    work.commit()
+
+    from psycopg.rows import dict_row
+
+    def carica():
+        with work.cursor(row_factory=dict_row) as cur:
+            return next(u for u in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
+                        if u.id == uid)
+
+    def valutatore():
+        return ValutatoreFinto({sid: 90 for sid in sids})
+
+    def digest_id(slot):
+        return seen_by_other(
+            "SELECT id::text FROM digests WHERE user_id = %s AND scheduled_for = %s",
+            (uid, slot))
+
+    invii: list[str] = []
+    originale_invia = worker.email_mod.invia
+    originale_anteprima = worker.email_mod.anteprima
+    originale_prescore = worker.prescore_mod.disponibile
+    originale_push = worker.push_mod.invia_digest_pronto
+    originale_rischedula = worker._rischedula
+    worker.email_mod.invia = lambda dest, items, locale: invii.append(dest) or "<recovery@test>"
+    worker.email_mod.anteprima = lambda *a, **kw: "<recovery-dry>"
+    worker.prescore_mod.disponibile = lambda: False
+    worker.push_mod.invia_digest_pronto = lambda *a, **kw: 0
+    try:
+        u = carica()
+
+        def crash_dopo_chiusura(*args, **kwargs):
+            raise RuntimeError("crash sintetico dopo chiusura")
+
+        worker._rischedula = crash_dopo_chiusura
+        try:
+            worker.digest_utente(work, u, evaluatore=valutatore())
+            bad("crash dopo chiusura deve sollevare", "non ha sollevato")
+        except RuntimeError as exc:
+            check("crash fra chiusura e rischedulazione intercettato",
+                  str(exc), "crash sintetico dopo chiusura")
+        finally:
+            worker._rischedula = originale_rischedula
+            work.rollback()
+
+        did_a = digest_id(slot_a)
+        check("chiusura e rischedulazione non lasciano sent senza slot: rollback atomico",
+              (seen_by_other("SELECT status FROM digests WHERE id = %s", (did_a,)),
+               seen_by_other("SELECT count(*) FROM digest_items WHERE digest_id = %s",
+                             (did_a,)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              ("pending", 1, slot_a))
+        check("crash prima della chiusura lascia anche last e next dell'altra ricerca invariati",
+              seen_by_other(
+                  "SELECT last_digest_at IS NULL AND next_digest_at = %s "
+                  "FROM user_clusters WHERE id = %s", (slot_b, ids["b_search"])), True)
+
+        e = worker.digest_utente(work, u, dry_run=True, evaluatore=valutatore())
+        check("recovery con item in dry-run non consegna e non committa",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT status FROM digests WHERE id = %s", (did_a,)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              ("già consegnato", 1, "pending", slot_a))
+
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("pending con item e zero extra: chiude sent senza rispedire",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT status || ':' || jobs_evaluated_count || ':' || "
+                             "jobs_sent_count FROM digests WHERE id = %s", (did_a,))),
+              ("già consegnato", 1, "sent:1:1"))
+        check("recovery conserva un solo item e il rank originale",
+              seen_by_other("SELECT count(*) || ':' || min(rank) || ':' || max(rank) "
+                            "FROM digest_items WHERE digest_id = %s", (did_a,)),
+              "1:1:1")
+        check("attribuzione recovery: A consegnata, B senza elementi non marcata",
+              (seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],))), (slot_a, None))
+        next_a = seen_by_other(
+            "SELECT next_digest_at FROM user_clusters WHERE id = %s", (ids["a_search"],))
+        next_b = seen_by_other(
+            "SELECT next_digest_at FROM user_clusters WHERE id = %s", (ids["b_search"],))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id IN (%s, %s)",
+                        (slot_a, ids["a_search"], ids["b_search"]))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("terminale sent dopo chiusura riprende lo slot senza duplicare",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT count(*) FROM digest_items WHERE digest_id = %s",
+                             (did_a,))), ("già consegnato", 1, 1))
+        next_a_terminal = seen_by_other(
+            "SELECT next_digest_at FROM user_clusters WHERE id = %s", (ids["a_search"],))
+        next_b_terminal = seen_by_other(
+            "SELECT next_digest_at FROM user_clusters WHERE id = %s", (ids["b_search"],))
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("retry stale non sposta di nuovo next già avanzato",
+              (e["stato"],
+               seen_by_other("SELECT next_digest_at = %s FROM user_clusters WHERE id = %s",
+                             (next_a_terminal, ids["a_search"])),
+               seen_by_other("SELECT next_digest_at = %s FROM user_clusters WHERE id = %s",
+                             (next_b_terminal, ids["b_search"]))),
+              ("già consegnato", True, True))
+        check("next calcolati nel recovery restano coerenti",
+              (next_a != slot_a, next_b != slot_a), (True, True))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = true, next_digest_at = %s "
+                        "WHERE id IN (%s, %s)", (slot_a, ids["a_search"], ids["b_search"]))
+        work.commit()
+        with work.cursor(row_factory=dict_row) as cur:
+            check("ricerche in pausa sullo slot chiuso non entrano nel worker",
+                  [x.id for x in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
+                   if x.id == uid], [])
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = false WHERE id IN (%s, %s)",
+                        (ids["a_search"], ids["b_search"]))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("riattivazione su slot chiuso: avanza senza rispedire",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT count(*) FROM digest_items WHERE digest_id = %s",
+                             (did_a,))), ("già consegnato", 1, 1))
+        check("riattivazione conserva last di A e non inventa quello di B",
+              (seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],))), (slot_a, None))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE digests SET status = 'skipped_empty', sent_at = NULL, "
+                        "jobs_sent_count = 0 WHERE id = %s", (did_a,))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id IN (%s, %s)",
+                        (slot_a, ids["a_search"], ids["b_search"]))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("skipped_empty con item legacy ripara in sent senza errore UNIQUE o rinvio",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT status || ':' || jobs_sent_count FROM digests "
+                             "WHERE id = %s", (did_a,)),
+               seen_by_other("SELECT count(*) FROM digest_items WHERE digest_id = %s",
+                             (did_a,))), ("già consegnato", 1, "sent:1", 1))
+
+        with work.cursor() as cur:
+            offerta("extra", "a")
+            cur.execute("UPDATE digests SET status = 'pending', sent_at = NULL WHERE id = %s",
+                        (did_a,))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id IN (%s, %s)",
+                        (slot_a, ids["a_search"], ids["b_search"]))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("pending con item e offerta extra: l'extra resta al prossimo slot",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT count(*) FROM matches m JOIN jobs j ON j.id = m.job_id "
+                             "WHERE m.user_id = %s AND j.source_job_id = 'recovery-extra'",
+                             (uid,)),
+               seen_by_other("SELECT count(*) FROM digest_items WHERE digest_id = %s",
+                             (did_a,))), ("già consegnato", 1, 0, 1))
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() - interval '1 minute' "
+                        "WHERE id = %s", (ids["a_search"],))
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() + interval '10 days' "
+                        "WHERE id = %s", (ids["b_search"],))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("allo slot successivo parte soltanto l'extra, con un nuovo rank 1",
+              (e["stato"], e["inviate"], len(invii),
+               seen_by_other("SELECT di.rank FROM digest_items di "
+                             "JOIN jobs j ON j.id = di.job_id "
+                             "WHERE di.user_id = %s AND j.source_job_id = 'recovery-extra'",
+                             (uid,))), ("sent", 1, 2, 1))
+        check("l'item originario non e' stato duplicato in nessun digest",
+              seen_by_other("SELECT count(*) FROM digest_items di "
+                            "JOIN jobs j ON j.id = di.job_id "
+                            "WHERE di.user_id = %s AND j.source_job_id = 'recovery-a1'",
+                            (uid,)), 1)
+
+        slot_empty = datetime.now(timezone.utc) - timedelta(minutes=5)
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() + interval '10 days' "
+                        "WHERE id = %s", (ids["a_search"],))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                        (slot_empty, ids["b_search"]))
+        work.commit()
+        u = carica()
+        worker._rischedula = crash_dopo_chiusura
+        try:
+            worker.digest_utente(work, u, evaluatore=valutatore())
+            bad("crash skipped_empty deve sollevare", "non ha sollevato")
+        except RuntimeError:
+            ok("crash dopo chiusura skipped_empty", "eccezione simulata")
+        finally:
+            worker._rischedula = originale_rischedula
+            work.rollback()
+        did_empty = digest_id(slot_empty)
+        check("skipped_empty e rischedulazione rollback insieme",
+              (seen_by_other("SELECT status FROM digests WHERE id = %s", (did_empty,)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["b_search"],))), ("pending", slot_empty))
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("retry senza item segue il percorso normale skipped_empty",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT status FROM digests WHERE id = %s", (did_empty,))),
+              ("skipped_empty", 2, "skipped_empty"))
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                        (slot_empty, ids["b_search"]))
+        work.commit()
+        u = carica()
+        e = worker.digest_utente(work, u, evaluatore=valutatore())
+        check("terminale skipped_empty riprende next senza marcare la ricerca",
+              (e["stato"], len(invii),
+               seen_by_other("SELECT next_digest_at <> %s AND last_digest_at IS NULL "
+                             "FROM user_clusters WHERE id = %s",
+                             (slot_empty, ids["b_search"]))),
+              ("già consegnato", 2, True))
+
+        slot_globale = datetime.now(timezone.utc) - timedelta(minutes=30)
+        nuovo_globale = datetime.now(timezone.utc) + timedelta(days=3)
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET next_digest_at = %s, last_digest_at = NULL "
+                        "WHERE id = %s", (slot_globale, uid))
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() + interval '20 days' "
+                        "WHERE user_id = %s AND frequency IS NOT NULL", (uid,))
+        work.commit()
+        u = carica()
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET send_hour_local = 23, next_digest_at = %s "
+                        "WHERE id = %s", (nuovo_globale, uid))
+        work.commit()
+        worker._rischedula(work, u, datetime.now(timezone.utc), consegnato=True,
+                           scheduled_for=slot_globale,
+                           ricerche_consegnate={ids["legacy_search"]})
+        check("race globale: last registrata ma il next dell'API non viene sovrascritto",
+              (seen_by_other("SELECT last_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT next_digest_at FROM users WHERE id = %s", (uid,))),
+              (slot_globale, nuovo_globale))
+        last_piu_recente = slot_globale + timedelta(days=1)
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET last_digest_at = %s WHERE id = %s",
+                        (last_piu_recente, uid))
+            cur.execute("UPDATE user_clusters SET last_digest_at = %s WHERE id = %s",
+                        (last_piu_recente, ids["legacy_search"]))
+        work.commit()
+        worker._rischedula(work, u, datetime.now(timezone.utc), consegnato=True,
+                           scheduled_for=slot_globale,
+                           ricerche_consegnate={ids["legacy_search"]})
+        check("last globale e per ricerca non tornano mai indietro",
+              (seen_by_other("SELECT last_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["legacy_search"],))),
+              (last_piu_recente, last_piu_recente))
+
+        slot_override = datetime.now(timezone.utc) - timedelta(minutes=25)
+        nuovo_override = datetime.now(timezone.utc) + timedelta(days=4)
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET next_digest_at = now() + interval '20 days' "
+                        "WHERE id = %s", (uid,))
+            cur.execute("UPDATE user_clusters SET frequency = 'daily', send_weekday = NULL, "
+                        "send_hour_local = NULL, timezone = NULL, next_digest_at = %s, "
+                        "last_digest_at = NULL WHERE id = %s",
+                        (slot_override, ids["a_search"]))
+        work.commit()
+        u = carica()
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET frequency = 'weekly', send_weekday = 5, "
+                        "next_digest_at = %s WHERE id = %s",
+                        (nuovo_override, ids["a_search"]))
+        work.commit()
+        worker._rischedula(work, u, datetime.now(timezone.utc), consegnato=True,
+                           scheduled_for=slot_override,
+                           ricerche_consegnate={ids["a_search"]})
+        check("race override: nuova frequenza e next API conservati, last registrata",
+              (seen_by_other("SELECT frequency || ':' || send_weekday FROM user_clusters "
+                             "WHERE id = %s", (ids["a_search"],)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              ("weekly:5", nuovo_override, slot_override))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET frequency = 'daily', send_weekday = NULL, "
+                        "send_hour_local = NULL, timezone = NULL, next_digest_at = %s, "
+                        "last_digest_at = NULL WHERE id = %s",
+                        (slot_override, ids["a_search"]))
+        work.commit()
+        u = carica()
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET send_hour_local = 22 WHERE id = %s", (uid,))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                        (nuovo_override, ids["a_search"]))
+        work.commit()
+        worker._rischedula(work, u, datetime.now(timezone.utc), consegnato=True,
+                           scheduled_for=slot_override,
+                           ricerche_consegnate={ids["a_search"]})
+        check("race sul fallback COALESCE: next nuovo preservato e last monotona",
+              (seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              (nuovo_override, slot_override))
+
+        slot_pausa_race = datetime.now(timezone.utc) - timedelta(minutes=10)
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET next_digest_at = %s, last_digest_at = NULL "
+                        "WHERE id = %s", (slot_pausa_race, uid))
+            cur.execute("UPDATE user_clusters SET is_paused = false, last_digest_at = NULL "
+                        "WHERE id IN (%s, %s)", (ids["a_search"], ids["legacy_search"]))
+            cur.execute("UPDATE user_clusters SET next_digest_at = %s WHERE id = %s",
+                        (slot_pausa_race, ids["a_search"]))
+            cur.execute("UPDATE user_clusters SET next_digest_at = now() + interval '20 days' "
+                        "WHERE id = %s", (ids["b_search"],))
+        work.commit()
+        u = carica()
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = true WHERE id IN (%s, %s)",
+                        (ids["a_search"], ids["legacy_search"]))
+        work.commit()
+        worker._rischedula(work, u, datetime.now(timezone.utc), consegnato=True,
+                           scheduled_for=slot_pausa_race,
+                           ricerche_consegnate={ids["a_search"], ids["legacy_search"]})
+        check("pausa durante il worker: next non avanza ma la consegna resta nello storico",
+              (seen_by_other("SELECT next_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT last_digest_at FROM users WHERE id = %s", (uid,)),
+               seen_by_other("SELECT next_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],)),
+               seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                             (ids["a_search"],))),
+              (slot_pausa_race, slot_pausa_race, slot_pausa_race, slot_pausa_race))
+        check("anche l'ereditata in pausa conserva last senza essere rischedulata",
+              seen_by_other("SELECT last_digest_at FROM user_clusters WHERE id = %s",
+                            (ids["legacy_search"],)), slot_pausa_race)
+    finally:
+        worker._rischedula = originale_rischedula
+        worker.email_mod.invia = originale_invia
+        worker.email_mod.anteprima = originale_anteprima
+        worker.prescore_mod.disponibile = originale_prescore
+        worker.push_mod.invia_digest_pronto = originale_push
 
 
 def main() -> int:
@@ -275,8 +1190,35 @@ def main() -> int:
             return cur.fetchone()[0]
 
     try:
+        check_modelli_e_analisi()
         wipe(work)
         ids = seed(work)
+
+        with work.cursor() as cur:
+            cur.execute(
+                "INSERT INTO jobs (source, source_job_id, url, canonical_url, "
+                "  title, title_normalized, date_posted, raw, link_kind, "
+                "  salary_min, salary_currency, salary_period, salary_da) "
+                "VALUES ('fantastic', 'low-salary', 'https://acme.example/low', "
+                "  'https://acme.example/low', 'Low salary', 'Low salary', now(), "
+                "  '{}'::jsonb, 'career_site', 40000, 'EUR', 'year', 'dichiarato') "
+                "RETURNING id")
+            low_id = cur.fetchone()[0]
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) VALUES (%s, %s)",
+                        (low_id, ids["cluster"]))
+            cur.execute(
+                "UPDATE user_clusters SET min_salary_annual = 50000, "
+                "  salary_currency = 'EUR', desired_technologies = ARRAY['Python']")
+        work.commit()
+        candidates = candidati(work, ids["user"])
+        ids_candidati = {row["source_job_id"] for row in candidates}
+        check("salario dichiarato sotto il minimo viene escluso",
+              "low-salary" not in ids_candidati, True)
+        check("offerta senza salario resta valutabile",
+              "live" in ids_candidati, True)
+        check("tecnologie desiderate viaggiano solo come preferenza",
+              all("Python" in (row.get("_wants") or "") for row in candidates), True)
+        work.rollback()
 
         section("guard sulle transazioni (il caso che mi aveva ingannato)")
         dirty = psycopg.connect(database_url())
@@ -300,7 +1242,7 @@ def main() -> int:
         check("dry-run conta senza toccare: 1 da svuotare",
               dry["da_svuotare"], 1)
         check("dry-run non ha modificato nulla",
-              seen_by_other("SELECT count(*) FROM jobs"), 3)
+              seen_by_other("SELECT count(*) FROM jobs"), 4)
 
         totals = purge(work, older_than_days=60, batch_size=100)
         check("purge: 1 cancellata", totals["cancellate"], 1)
@@ -336,6 +1278,10 @@ def main() -> int:
         check("la lapide ha però perso il peso: niente embedding",
               seen_by_other("SELECT count(*) FROM job_embeddings WHERE job_id = %s",
                             (ids["job_sent"],)), 0)
+        check("la retention tecnica non cancella feedback o tracker personale",
+              seen_by_other("SELECT saved_at IS NOT NULL AND application_status = 'applied' "
+                            "AND applied_at IS NOT NULL AND action_version = 1 "
+                            "FROM matches WHERE id = %s", (ids["match"],)), True)
 
         section("GDPR end-to-end")
         req = request_deletion(work, ids["user"])
@@ -380,7 +1326,6 @@ def main() -> int:
         section("digest end-to-end (valutatore finto)")
         wipe(work)
         dg = seed_digest(work)
-        finto = ValutatoreFinto({"ok1": 90, "ok2": 85, "nulli": 85, "bassa": 40})
         adesso = datetime.now(timezone.utc)
 
         from psycopg.rows import dict_row
@@ -390,14 +1335,76 @@ def main() -> int:
         check("due utenti dovuti trovati", sorted(per_email), [
             "digest-a@example.test", "digest-b@example.test"])
 
-        e = worker.digest_utente(work, per_email["digest-a@example.test"],
-                                 dry_run=True, evaluatore=finto)
-        check("digest A inviato (dry run)", e["stato"], "sent")
+        def digest_normale(utente, valutatore):
+            originale = worker.email_mod.invia
+            worker.email_mod.invia = lambda *a, **kw: "<msgid@test>"
+            try:
+                return worker.digest_utente(work, utente, dry_run=False,
+                                            evaluatore=valutatore)
+            finally:
+                worker.email_mod.invia = originale
+
+        slot_iniziale = seen_by_other(
+            "SELECT next_digest_at FROM users WHERE id = %s", (dg["a"],))
+        coppie_prescore = []
+        originale_disponibile = worker.prescore_mod.disponibile
+        originale_prescore = worker.prescore_mod.prescore_batch
+        originale_anteprima = worker.email_mod.anteprima
+
+        def prescore_finto(profilo, testi):
+            coppie_prescore.extend((profilo, testo) for testo in testi)
+            return [100.0] * len(testi)
+
+        worker.prescore_mod.disponibile = lambda: True
+        worker.prescore_mod.prescore_batch = prescore_finto
+        worker.email_mod.anteprima = lambda *a, **kw: "<anteprima-finta>"
+        try:
+            e_dry = worker.digest_utente(
+                work, per_email["digest-a@example.test"], dry_run=True,
+                evaluatore=ValutatoreFinto(
+                    {"ok1": 90, "ok2": 85, "nulli": 85, "bassa": 40}))
+        finally:
+            worker.prescore_mod.disponibile = originale_disponibile
+            worker.prescore_mod.prescore_batch = originale_prescore
+            worker.email_mod.anteprima = originale_anteprima
+        check("dry-run compila ma non dichiara un invio", e_dry["stato"], "dry_run")
+        check("dry-run valuta gli stessi 4 candidati e prepara 3 voci",
+              (e_dry["valutate"], e_dry["inviate"]), (4, 3))
+        check("dry-run non lascia alcun digest",
+              seen_by_other("SELECT count(*) FROM digests WHERE user_id = %s",
+                            (dg["a"],)), 0)
+        check("dry-run non lascia match né anti-ripetizione",
+              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                            (dg["a"],)), 0)
+        check("dry-run non consuma il budget",
+              seen_by_other("SELECT count(*) FROM user_evaluation_budget "
+                            "WHERE user_id = %s", (dg["a"],)), 0)
+        check("dry-run non brucia lo slot",
+              seen_by_other("SELECT next_digest_at FROM users WHERE id = %s",
+                            (dg["a"],)), slot_iniziale)
+        check("dry-run non scrive usage",
+              seen_by_other("SELECT count(*) FROM api_usage WHERE user_id = %s",
+                            (dg["a"],)), 0)
+        check("prescore usa il formatter condiviso con `_wants`",
+              len(coppie_prescore) == 4 and all(
+                  "Voglio crescere nel recruiting" in testo
+                  for _, testo in coppie_prescore), True)
+
+        finto = ValutatoreFinto({"ok1": 90, "ok2": 85, "nulli": 85, "bassa": 40})
+        slot_atteso = worker.prossimo_slot(per_email["digest-a@example.test"],
+                                           datetime.now(timezone.utc))
+        e = digest_normale(per_email["digest-a@example.test"], finto)
+        check("digest A inviato", e["stato"], "sent")
         check("digest A: 4 valutate, 3 inviate", (e["valutate"], e["inviate"]), (4, 3))
         check("COMMITTATO: digest sent visibile da fuori",
-              seen_by_other("SELECT status FROM digests WHERE user_id = %s", (dg["a"],)), "sent")
+              seen_by_other("SELECT status FROM digests WHERE user_id = %s",
+                            (dg["a"],)), "sent")
         check("COMMITTATO: 4 match scritti, scarti compresi",
-              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s", (dg["a"],)), 4)
+              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                            (dg["a"],)), 4)
+        check("la valutazione consuma 4 quote, non le motivazioni",
+              seen_by_other("SELECT evaluations_used FROM user_evaluation_budget "
+                            "WHERE user_id = %s", (dg["a"],)), 4)
         check("l'offerta sotto soglia è registrata come non passata",
               seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s AND NOT passed",
                             (dg["a"],)), 1)
@@ -417,22 +1424,20 @@ def main() -> int:
               "motivazione piena ok1")
         check("il costo è quello calcolato: 4 valutazioni + 3 motivazioni",
               finto.totale["chiamate"], 4 + 3)
-        check("rischedulato all'orario locale dell'utente, anche nel cambio DST",
-              seen_by_other("SELECT (next_digest_at AT TIME ZONE 'Europe/Rome')::time = '08:00' "
-                            " AND next_digest_at > now() FROM users WHERE id = %s",
-                            (dg["a"],)), True)
-        for giorno, ora_utc in ((23, 6), (24, 7)):
-            check(f"8 Roma del {giorno + 1} ottobre = {ora_utc} UTC",
-                  worker.calcola_slot("daily", 8, None, None, "Europe/Rome",
-                                      datetime(2026, 10, giorno, 12, tzinfo=timezone.utc)),
-                  datetime(2026, 10, giorno + 1, ora_utc, tzinfo=timezone.utc))
+        check("la seconda passata recupera desiderio e blocchi completi",
+              all("Voglio crescere" in (item.get("_wants") or "")
+                  and item.get("ai_core_responsibilities") == "responsabilità finte"
+                  and item.get("ai_requirements_summary") == "requisiti finti"
+                  and item.get("ai_benefits") == "benefit finti"
+                  for item in finto.motivazioni_viste[-3:]), True)
+        check("rischedulato all'orario locale, incluso il cambio DST",
+              seen_by_other("SELECT next_digest_at FROM users WHERE id = %s",
+                            (dg["a"],)), slot_atteso)
 
-        # Idempotenza dello slot: rilanciare sullo stesso slot non fa nulla.
         di_nuovo = worker.digest_utente(work, per_email["digest-a@example.test"],
                                         dry_run=True, evaluatore=finto)
         check("lo slot già consegnato non si ripete", di_nuovo["stato"], "già consegnato")
 
-        # Slot successivo: niente offerte nuove -> skipped_empty, non un fallimento.
         with work.cursor() as cur:
             cur.execute("UPDATE users SET next_digest_at = now() - interval '30 min' "
                         "WHERE id = %s", (dg["a"],))
@@ -440,38 +1445,172 @@ def main() -> int:
         with work.cursor(row_factory=dict_row) as cur:
             u2 = next(u for u in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
                       if u.email == "digest-a@example.test")
-        e2 = worker.digest_utente(work, u2, dry_run=True, evaluatore=finto)
+        e2 = digest_normale(u2, finto)
         check("senza offerte nuove il digest è skipped_empty", e2["stato"], "skipped_empty")
         check("l'anti-ripetizione non ha rivalutato nulla",
-              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s", (dg["a"],)), 4)
+              seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                            (dg["a"],)), 4)
         check("un digest vuoto è un esito legittimo, distinto dal fallimento",
               seen_by_other("SELECT count(*) FROM digests WHERE user_id = %s "
                             "  AND status = 'skipped_empty'", (dg["a"],)), 1)
 
-        # Budget esaurito: il breaker per utente, non un costo fuori controllo.
         eb = worker.digest_utente(work, per_email["digest-b@example.test"],
-                                  dry_run=True, evaluatore=finto)
-        check("budget esaurito: digest fallito con motivo esplicito", eb["stato"], "failed_budget")
+                                  dry_run=False, evaluatore=finto)
+        check("budget esaurito: digest fallito con motivo esplicito",
+              eb["stato"], "failed_budget")
         check("il messaggio dice piano e consumato",
               seen_by_other("SELECT error_message FROM digests WHERE user_id = %s "
                             "  AND status = 'failed'", (dg["b"],)),
-              # 0061: le quote Creem hanno portato il pro a 4000 valutazioni
               "budget di valutazione esaurito (4000/4000, piano pro)")
 
-        # Regressione: un match rimasto indietro (worker morto prima della
-        # consegna) va recuperato dal digest successivo SENZA rivalutarlo.
         with work.cursor() as cur:
             cur.execute(
                 "INSERT INTO matches (user_id, job_id, score, reason, threshold_used, model) "
-                "SELECT %s, id, 88, 'rimasta indietro', 80, 'test' "
-                "FROM jobs WHERE source_job_id = 'francese'", (dg["a"],))
+                "SELECT %s, id, 88, 'rimasta indietro', 95, 'test' "
+                "FROM jobs WHERE source_job_id = 'francese' RETURNING id", (dg["a"],))
+            match_recupero = cur.fetchone()[0]
             cur.execute("UPDATE users SET next_digest_at = now() - interval '20 min' "
                         "WHERE id = %s", (dg["a"],))
+            cur.execute("UPDATE user_clusters SET min_score = 90 "
+                        "WHERE user_id = %s AND cluster_id = %s",
+                        (dg["a"], dg["cluster"]))
         work.commit()
+        predicato = funnel_mod.match_attivo_sql()
+        check("match passed=false storico escluso dalla soglia corrente 90",
+              seen_by_other("SELECT count(*) FROM matches m WHERE m.id = %s AND "
+                            + predicato, (match_recupero,)), 0)
+        check("digest vuoto se la soglia corrente è più alta dello score",
+              len(worker._items_del_digest(work, dg["a"])), 0)
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET min_score = 80 "
+                        "WHERE user_id = %s AND cluster_id = %s",
+                        (dg["a"], dg["cluster"]))
+        work.commit()
+        recuperi = worker._items_del_digest(work, dg["a"])
+        check("abbassare la soglia recupera il match senza ripagare il modello",
+              [(item["match_id"], item["score"]) for item in recuperi],
+              [(str(match_recupero), 88)])
+        check("il recupero ha `_wants` e annuncio completo",
+              bool(recuperi) and "Voglio crescere" in recuperi[0]["_wants"]
+              and recuperi[0]["ai_working_hours"] == "orario finto", True)
+        with work.cursor() as cur:
+            cur.execute("INSERT INTO clusters (family, country) "
+                        "VALUES ('Human Resources', 'DE') RETURNING id")
+            secondo_cluster = cur.fetchone()[0]
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) "
+                        "SELECT job_id, %s FROM matches WHERE id = %s",
+                        (secondo_cluster, match_recupero))
+            cur.execute("INSERT INTO user_clusters (user_id, cluster_id, min_score) "
+                        "VALUES (%s, %s, 95)", (dg["a"], secondo_cluster))
+        work.commit()
+        check("una seconda ricerca più restrittiva non alza il minimo",
+              seen_by_other("SELECT count(*) FROM matches m WHERE m.id = %s AND "
+                            + predicato, (match_recupero,)), 1)
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = true "
+                        "WHERE user_id = %s AND cluster_id = %s",
+                        (dg["a"], dg["cluster"]))
+        work.commit()
+        check("pausa della ricerca che rende eleggibile il match lo nasconde",
+              seen_by_other("SELECT count(*) FROM matches m WHERE m.id = %s AND "
+                            + predicato, (match_recupero,)), 0)
+        check("lo storico già consegnato non viene cancellato dai filtri correnti",
+              seen_by_other("SELECT count(*) FROM digest_items WHERE user_id = %s",
+                            (dg["a"],)), 3)
+        with work.cursor() as cur:
+            cur.execute("UPDATE user_clusters SET is_paused = false "
+                        "WHERE user_id = %s AND cluster_id = %s",
+                        (dg["a"], dg["cluster"]))
+        work.commit()
+
+        section("azioni personali, digest e date oneste")
+        dichiarato = dict(recuperi[0], date_posted_declared=True)
+        _, testo_dichiarato, _ = worker.email_mod.compila([dichiarato], "it")
+        testi_dichiarati = [testo_dichiarato,
+                            *worker.telegram_mod.compila([dichiarato], "it"),
+                            *worker.whatsapp_mod._compila([dichiarato], "it", None)]
+        check("i tre delivery mostrano 'pubblicata' solo con prova della fonte",
+              all("pubblicata il" in testo for testo in testi_dichiarati), True)
+        for provenienza in (False, None):
+            stimato = dict(recuperi[0], date_posted_declared=provenienza)
+            _, testo_stimato, _ = worker.email_mod.compila([stimato], "it")
+            testi_stimati = [testo_stimato,
+                             *worker.telegram_mod.compila([stimato], "it"),
+                             *worker.whatsapp_mod._compila([stimato], "it", None)]
+            check(f"nessuna etichetta 'pubblicata' con provenienza {provenienza!r}",
+                  any("pubblicata il" in testo for testo in testi_stimati), False)
+
+        def cambia_azione(sql):
+            with work.cursor() as cur:
+                cur.execute(sql, (match_recupero,))
+            work.commit()
+
+        cambia_azione(
+            "UPDATE matches SET saved_at = NULL, dismissed_at = now(), "
+            "dismiss_reason = 'target', archived_at = NULL, "
+            "application_status = 'not_started', applied_at = NULL, "
+            "action_version = 1, user_action_at = now() WHERE id = %s")
+        check("uno scartato non rientra in un digest nuovo",
+              worker._items_del_digest(work, dg["a"]), [])
+        cambia_azione(
+            "UPDATE matches SET dismissed_at = NULL, dismiss_reason = NULL, "
+            "archived_at = now(), action_version = 2, user_action_at = now() "
+            "WHERE id = %s")
+        check("un archiviato non rientra in un digest nuovo",
+              worker._items_del_digest(work, dg["a"]), [])
+        cambia_azione(
+            "UPDATE matches SET archived_at = NULL, application_status = 'applied', "
+            "applied_at = now(), action_version = 3, user_action_at = now() "
+            "WHERE id = %s")
+        check("una candidatura avviata non rientra in un digest nuovo",
+              worker._items_del_digest(work, dg["a"]), [])
+        cambia_azione(
+            "UPDATE matches SET saved_at = now() - interval '2 days', "
+            "application_status = 'not_started', applied_at = NULL, "
+            "action_version = 4, user_action_at = now() WHERE id = %s")
+        check("il salvataggio non viene confuso con scarto o archivio",
+              [item["match_id"] for item in worker._items_del_digest(work, dg["a"])],
+              [str(match_recupero)])
+
+        with work.cursor() as cur:
+            cur.execute(
+                "INSERT INTO users (email,plan,subscription_status,delivery_channels,"
+                "frequency,timezone) VALUES ('cv-reopen@example.test','pro','active',"
+                "'{email}','daily','UTC') RETURNING id")
+            cv_uid = cur.fetchone()[0]
+            for sid, salvato in (("saved", True), ("pristine", False)):
+                cur.execute(
+                    "INSERT INTO jobs (source,source_job_id,url,canonical_url,title,"
+                    "title_normalized,organization,date_posted,raw,link_kind) VALUES "
+                    "('fantastic',%s,%s,%s,'CV reopen','cv reopen','Acme',now(),"
+                    "'{}'::jsonb,'career_site') RETURNING id",
+                    (f"cv-reopen-{sid}", f"https://acme.example/cv-reopen-{sid}",
+                     f"https://acme.example/cv-reopen-{sid}"))
+                cv_job = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO matches (user_id,job_id,score,reason,threshold_used,model,"
+                    "saved_at,action_version,user_action_at) VALUES "
+                    "(%s,%s,88,'cv',70,'test',CASE WHEN %s THEN now() ELSE NULL END,"
+                    "%s,CASE WHEN %s THEN now() ELSE NULL END) RETURNING id",
+                    (cv_uid, cv_job, salvato, 1 if salvato else 0, salvato))
+                if salvato:
+                    cv_match_salvato = cur.fetchone()[0]
+        work.commit()
+        with work.cursor() as cur:
+            riaperti = funnel_mod.elimina_match_da_rivalutare(cur, cv_uid)
+        work.commit()
+        check("nuovo CV/profilo: solo il match vergine viene riaperto", riaperti, 1)
+        check("nuovo CV/profilo: salvataggio e versione non spariscono",
+              seen_by_other("SELECT saved_at IS NOT NULL AND action_version = 1 "
+                            "FROM matches WHERE id = %s", (cv_match_salvato,)), True)
+        check("nuovo CV/profilo: il match senza azioni e' eliminato",
+              seen_by_other("SELECT count(*) FROM matches m JOIN jobs j ON j.id = m.job_id "
+                            "WHERE j.source_job_id = 'cv-reopen-pristine'"), 0)
+
         with work.cursor(row_factory=dict_row) as cur:
             u3 = next(u for u in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
                       if u.email == "digest-a@example.test")
-        e3 = worker.digest_utente(work, u3, dry_run=True, evaluatore=finto)
+        e3 = digest_normale(u3, finto)
         check("il match rimasto indietro viene consegnato", e3["stato"], "sent")
         check("senza rivalutarlo: zero chiamate nuove",
               (e3["valutate"], e3["inviate"]), (0, 1))
@@ -480,10 +1619,6 @@ def main() -> int:
                             "FROM digests WHERE user_id = %s AND status = 'sent' "
                             "  AND jobs_sent_count = 1", (dg["a"],)), "1/1")
 
-        # Regressione: un invio fallito non deve lasciare il digest "mezzo
-        # registrato". Se le voci di digest_items venissero scritte prima
-        # dell'invio, il retry le considererebbe già consegnate e quelle
-        # offerte non partirebbero mai più.
         with work.cursor() as cur:
             cur.execute(
                 "INSERT INTO users (email, plan, subscription_status, delivery_channels, "
@@ -491,9 +1626,6 @@ def main() -> int:
                 "('digest-c@example.test','pro','active','{email}','daily','Europe/Rome', "
                 " now() - interval '15 min') RETURNING id")
             uc_id = cur.fetchone()[0]
-            # Il CV serve: senza, il worker ora chiude il digest come
-            # failed_senza_cv PRIMA di arrivare all'invio — che e' giusto in
-            # produzione, ma questo test vuole proprio arrivare all'invio.
             cur.execute(
                 "INSERT INTO user_cvs (user_id, storage_key, families, seniority, "
                 "  skills, encryption_algo, encrypted_dek, nonce, auth_tag, kek_version) "
@@ -530,7 +1662,15 @@ def main() -> int:
                   seen_by_other("SELECT d.status FROM digests d "
                                 "JOIN users u ON u.id = d.user_id "
                                 "WHERE u.email = 'digest-c@example.test'"), "pending")
+            check("il guasto email ha un contatore proprio",
+                  seen_by_other("SELECT delivery_failures_by_channel->>'email' "
+                                "FROM users WHERE id = %s", (uc_id,)), "1")
 
+            with work.cursor() as cur:
+                cur.execute("UPDATE users SET delivery_failures_by_channel = "
+                            "'{\"email\": 1, \"telegram\": 2}'::jsonb WHERE id = %s",
+                            (uc_id,))
+            work.commit()
             worker.email_mod.invia = lambda *a, **kw: "<msgid@test>"
             with work.cursor(row_factory=dict_row) as cur:
                 uc2 = next(u for u in worker.utenti_dovuti(cur, datetime.now(timezone.utc))
@@ -542,8 +1682,253 @@ def main() -> int:
                   seen_by_other("SELECT count(*) FROM digest_items di "
                                 "JOIN users u ON u.id = di.user_id "
                                 "WHERE u.email = 'digest-c@example.test'"), 3)
+            check("il successo email azzera solo email, non gli altri canali",
+                  seen_by_other("SELECT (delivery_failures_by_channel->>'email') || ':' || "
+                                "(delivery_failures_by_channel->>'telegram') "
+                                "FROM users WHERE id = %s", (uc_id,)), "0:2")
         finally:
             worker.email_mod.invia = invia_originale
+
+        check_frequenza_per_ricerca(work, seen_by_other)
+        check_recupero_e_race(work, seen_by_other)
+
+        section("usage reale, risposte invalide e push (solo mock)")
+        wipe(work)
+        with work.cursor() as cur:
+            cur.execute("INSERT INTO api_usage (provider, operation, model, requests) "
+                        "VALUES ('groq', 'score', 'costo-sconosciuto', 1) "
+                        "RETURNING cost_micros")
+            costo_omesso = cur.fetchone()[0]
+            cur.execute("DELETE FROM api_usage WHERE model = 'costo-sconosciuto'")
+        work.commit()
+        check("il default del ledger per un costo ignoto è NULL",
+              costo_omesso, None)
+        with work.cursor() as cur:
+            cur.execute("INSERT INTO clusters (family, country) "
+                        "VALUES ('Human Resources', 'IT') RETURNING id")
+            cluster_uso = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO jobs (source, source_job_id, url, canonical_url, "
+                "  domain_derived, title, title_normalized, organization, date_posted, "
+                "  countries, ai_job_language, ai_experience_level, ai_key_skills, "
+                "  ai_requirements_summary, ai_core_responsibilities, "
+                "  ai_working_hours, raw, link_kind) VALUES "
+                "('fantastic', 'usage-job', 'https://acme.example/usage', "
+                " 'https://acme.example/usage', 'acme.example', 'HR Manager', "
+                " 'hr manager', 'Acme', now(), ARRAY['IT'], 'Italian', '5-10', "
+                " ARRAY['recruiting'], 'requisiti veri', 'responsabilità vere', "
+                " 'orario vero', jsonb_build_object('ai_benefits', 'benefit veri'), "
+                " 'career_site') RETURNING id")
+            job_uso = cur.fetchone()[0]
+            cur.execute("INSERT INTO job_clusters (job_id, cluster_id) VALUES (%s, %s)",
+                        (job_uso, cluster_uso))
+
+            def utente_uso(email, canali):
+                cur.execute(
+                    "INSERT INTO users (email, plan, subscription_status, "
+                    "  delivery_channels, frequency, timezone, next_digest_at) "
+                    "VALUES (%s, 'pro', 'active', %s, 'daily', 'Europe/Rome', "
+                    " now() - interval '10 min') RETURNING id", (email, canali))
+                uid = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO user_cvs (user_id, storage_key, families, seniority, "
+                    "  skills, languages, years_experience, encryption_algo, encrypted_dek, "
+                    "  nonce, auth_tag, kek_version) VALUES "
+                    "(%s, 'cv/usage.pdf', ARRAY['Human Resources'], '5-10', "
+                    " ARRAY['recruiting'], '[\"Italian\"]'::jsonb, 8, 'aes-256-gcm', "
+                    " decode(repeat('ab',32),'hex'), decode(repeat('cd',12),'hex'), "
+                    " decode(repeat('ef',16),'hex'), 1)", (uid,))
+                cur.execute("INSERT INTO user_clusters (user_id, cluster_id, wants) "
+                            "VALUES (%s, %s, 'Voglio il recruiting')", (uid, cluster_uso))
+                return uid
+
+            uid_uso = utente_uso("usage-app@example.test", ["app"])
+            uid_invalido = utente_uso("usage-invalid@example.test", ["email"])
+            cur.execute("INSERT INTO model_pricing (model, input_per_mtok, "
+                        "  cached_per_mtok, output_per_mtok) "
+                        "VALUES ('locale-reale-finto', 1.0, 0.5, 2.0) "
+                        "ON CONFLICT (model) DO UPDATE SET input_per_mtok = 1.0, "
+                        " cached_per_mtok = 0.5, output_per_mtok = 2.0")
+        work.commit()
+
+        motivazione_ok = {
+            "reason": "Recruiting allineato", "prova": [1],
+            "perche": "Hai recruiting", "pros": ["Recruiting"],
+            "cons": ["Da verificare"], "responsabilita": "responsabilità vere",
+            "requisiti": "requisiti veri", "benefit": "benefit veri"}
+
+        def evaluatori_uso():
+            primo = ModelloFinto("groq", "groq-malformato-db", [{"reason": "manca"}])
+            secondo = ModelloFinto("maestro-locale", "locale-reale-finto", [
+                {"score": 90, "reason": "allineato"}, motivazione_ok,
+                {"inventato": False}])
+            return valutatore_da([primo, secondo])
+
+        with work.cursor(row_factory=dict_row) as cur:
+            utenti_uso = {u.email: u for u in worker.utenti_dovuti(
+                cur, datetime.now(timezone.utc))}
+        anteprima_originale = worker.email_mod.anteprima
+        worker.email_mod.anteprima = lambda *a, **kw: "<dry-run>"
+        try:
+            esito_dry_uso = worker.digest_utente(
+                work, utenti_uso["usage-app@example.test"], dry_run=True,
+                evaluatore=evaluatori_uso())
+        finally:
+            worker.email_mod.anteprima = anteprima_originale
+        check("dry-run con valutatore reale non scrive nemmeno il ledger",
+              (esito_dry_uso["stato"],
+               seen_by_other("SELECT count(*) FROM api_usage WHERE user_id = %s",
+                             (uid_uso,)),
+               seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                             (uid_uso,))), ("dry_run", 0, 0))
+
+        def push_che_falla(*a, **kw):
+            raise RuntimeError("Expo finto irraggiungibile")
+
+        push_originale_worker = worker.push_mod.invia_digest_pronto
+        worker.push_mod.invia_digest_pronto = push_che_falla
+        try:
+            esito_uso = worker.digest_utente(
+                work, utenti_uso["usage-app@example.test"], dry_run=False,
+                evaluatore=evaluatori_uso())
+        finally:
+            worker.push_mod.invia_digest_pronto = push_originale_worker
+        check("un'eccezione push non invalida il digest appena consegnato",
+              (esito_uso["stato"],
+               seen_by_other("SELECT status FROM digests WHERE user_id = %s",
+                             (uid_uso,))), ("sent", "sent"))
+        check("fallback: solo una quota consumata, niente quota per la risposta rotta",
+              seen_by_other("SELECT evaluations_used FROM user_evaluation_budget "
+                            "WHERE user_id = %s", (uid_uso,)), 1)
+        check("match e seconda passata registrano il modello/provider davvero usati",
+              seen_by_other("SELECT model || ':' || provider || ':' || analysis_model "
+                            "|| ':' || analysis_provider FROM matches WHERE user_id = %s",
+                            (uid_uso,)),
+              "locale-reale-finto:maestro-locale:locale-reale-finto:maestro-locale")
+        check("seconda passata aggrega generazione e verificatore",
+              seen_by_other("SELECT analysis_input_tokens || '/' || analysis_output_tokens "
+                            "FROM matches WHERE user_id = %s", (uid_uso,)), "200/20")
+        check("usage distingue score e motivation per modello",
+              seen_by_other("SELECT string_agg(operation || ':' || model || ':' || requests, "
+                            " ',' ORDER BY operation) FROM api_usage WHERE user_id = %s",
+                            (uid_uso,)),
+              "motivation:locale-reale-finto:2,score:groq-malformato-db:1,"
+              "score:locale-reale-finto:1")
+        check("costo ignoto del modello malformato è NULL, non zero",
+              seen_by_other("SELECT cost_micros IS NULL FROM api_usage "
+                            "WHERE user_id = %s AND model = 'groq-malformato-db'",
+                            (uid_uso,)), True)
+        check("costo noto usa il pricing del modello davvero usato",
+              seen_by_other("SELECT bool_and(cost_micros > 0) FROM api_usage "
+                            "WHERE user_id = %s AND model = 'locale-reale-finto'",
+                            (uid_uso,)), True)
+
+        valutatore_invalido = valutatore_da([
+            ModelloFinto("groq", "groq-malformato-db", [{"score": None}])])
+        try:
+            worker.digest_utente(work, utenti_uso["usage-invalid@example.test"],
+                                 dry_run=False, evaluatore=valutatore_invalido)
+        except RuntimeError as exc:
+            worker._segna_fallito(work, utenti_uso["usage-invalid@example.test"],
+                                  str(exc))
+            ok("score invalido senza fallback arriva all'errore del digest", str(exc)[:80])
+        else:
+            bad("score invalido senza fallback arriva all'errore del digest",
+                "digest accettato")
+        check("risposta invalida: nessun match definitivo e nessun budget bruciato",
+              (seen_by_other("SELECT count(*) FROM matches WHERE user_id = %s",
+                             (uid_invalido,)),
+               seen_by_other("SELECT count(*) FROM user_evaluation_budget "
+                             "WHERE user_id = %s", (uid_invalido,)),
+               seen_by_other("SELECT status FROM digests WHERE user_id = %s",
+                             (uid_invalido,))), (0, 0, "failed"))
+        check("usage della risposta invalida conserva costo NULL",
+              seen_by_other("SELECT cost_micros IS NULL FROM api_usage "
+                            "WHERE user_id = %s", (uid_invalido,)), True)
+
+        token_validi = [f"ExponentPushToken[t{i:04d}]" for i in range(205)]
+        morti_attesi = {token_validi[100], token_validi[204]}
+        with work.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO user_push_tokens (user_id, token, platform) "
+                "VALUES (%s, %s, 'ios')",
+                [(uid_uso, token) for token in token_validi + ["token-non-expo"]])
+        work.commit()
+        payload_expo = []
+
+        class RispostaExpo:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"data": [
+                    {"status": "error",
+                     "details": {"error": "DeviceNotRegistered"}}
+                    if messaggio["to"] in morti_attesi else {"status": "ok"}
+                    for messaggio in self.payload]}
+
+        def post_expo(url, *, json, timeout, headers):
+            payload_expo.append(json)
+            return RispostaExpo(json)
+
+        post_originale = push_mod.httpx.post
+        push_mod.httpx.post = post_expo
+        try:
+            notificati = push_mod.invia_digest_pronto(work, uid_uso)
+        finally:
+            push_mod.httpx.post = post_originale
+        check("Expo invia chunk da al massimo 100 e associa i ticket al chunk giusto",
+              (notificati, [len(payload) for payload in payload_expo]),
+              (205, [100, 100, 5]))
+        check("i token Expo morti nei chunk 2 e 3 sono cancellati",
+              seen_by_other("SELECT count(*) FROM user_push_tokens "
+                            "WHERE user_id = %s AND token = ANY(%s)",
+                            (uid_uso, list(morti_attesi))), 0)
+        check("i ticket morti non cancellano il token con lo stesso indice nel chunk 1",
+              seen_by_other("SELECT count(*) FROM user_push_tokens "
+                            "WHERE user_id = %s AND token = %s",
+                            (uid_uso, token_validi[0])), 1)
+        check("un token non Expo non viene mai inviato",
+              any(messaggio["to"] == "token-non-expo"
+                  for payload in payload_expo for messaggio in payload), False)
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET delivery_channels = '{email}' WHERE id = %s",
+                        (uid_uso,))
+        work.commit()
+        chiamate_inattese = []
+        push_mod.httpx.post = lambda *a, **kw: chiamate_inattese.append(1)
+        try:
+            inattivi = push_mod.invia_digest_pronto(work, uid_uso)
+        finally:
+            push_mod.httpx.post = post_originale
+        check("nessuna push se il canale app non è attivo",
+              (inattivi, chiamate_inattese), (0, []))
+
+        with work.cursor() as cur:
+            cur.execute("UPDATE users SET delivery_channels = '{app}' WHERE id = %s",
+                        (uid_uso,))
+        work.commit()
+
+        def post_errore(*a, **kw):
+            raise RuntimeError("Expo HTTP finto")
+
+        push_mod.httpx.post = post_errore
+        try:
+            errori_push = push_mod.invia_digest_pronto(work, uid_uso)
+        finally:
+            push_mod.httpx.post = post_originale
+            with work.cursor() as cur:
+                cur.execute("DELETE FROM model_pricing WHERE model IN "
+                            "('locale-reale-finto')")
+            work.commit()
+        check("errori HTTP Expo ritornano zero senza toccare il digest",
+              (errori_push,
+               seen_by_other("SELECT status FROM digests WHERE user_id = %s",
+                             (uid_uso,))), (0, "sent"))
 
         section("autenticazione senza password")
         wipe(work)

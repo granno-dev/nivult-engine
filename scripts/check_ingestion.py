@@ -248,7 +248,7 @@ def test_migrations():
     INSERT INTO migration_retry_probe VALUES (2,0) ON CONFLICT (id) DO NOTHING;
     """
     m = migrate.Migration(9000, "retry_probe", Path("retry_probe.sql"), sql,
-                          "probe", transactional=False)
+                          "probe", transactional=False, required_table=None)
     with psycopg.connect(DSN, autocommit=True) as conn:
         migrate._execute_no_transaction(conn, m)
         require(conn.execute("SELECT attempts FROM migration_retry_probe WHERE id=1")

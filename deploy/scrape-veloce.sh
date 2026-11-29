@@ -6,7 +6,7 @@
 # vuoto): qui la priorita' e' la freschezza degli ATS gia' vivi.
 # Il rate-limiter per-piattaforma nel runner protegge gli endpoint
 # condivisi (greenhouse/lever/smartrecruiters/ashby/recruitee) anche con
-# 30 thread: gli altri ATS hanno host per-tenant e parallelizzano liberi.
+# 6 thread: gli altri ATS hanno host per-tenant e parallelizzano liberi.
 set -uo pipefail
 BASE=/opt/nivult/engine
 PY="$BASE/.venv/bin/python"
@@ -29,7 +29,7 @@ while true; do
     continue
   fi
   fallimenti_db=0
-  timeout -k 30 60m "$PY" -m nivult.ats.runner --solo-attivi --limite 2000 --thread 30 \
+  timeout -k 30 60m "$PY" -m nivult.ats.runner --solo-attivi --limite 2000 --thread 6 \
     --piattaforma "greenhouse,lever,smartrecruiters,ashby,recruitee,workable,ukg" 2>&1 \
     | grep -E "scrape:|Traceback|Error|error" || true
   sleep 5

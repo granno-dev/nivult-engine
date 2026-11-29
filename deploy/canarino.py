@@ -15,7 +15,7 @@ canarino muto):
   - disco < 80%, RAM disponibile > 2 GB, load < core * 2
   - digest consegnati/falliti su entrambi i DB
   - backup di stanotte completato
-  - pre-scorer sull'N5: salute e inferenza sintetica
+  - pre-scorer, retrieval E5 v3 e scrittore sull'N5: salute e inferenza sintetica
   - errori gravi nei soli log delle ultime 24 ore (soglia, non singola riga)
 """
 from __future__ import annotations
@@ -39,6 +39,7 @@ import psycopg
 API_NIVULT = "http://127.0.0.1:8000"
 API_MAVULT = "http://127.0.0.1:8001"
 PRESCORE_URL = "http://100.119.200.7:8092"
+PRESCORE_V3_URL = "http://100.119.200.7:8095"
 LOG_FILES = ("/var/log/nivult-digests.log", "/var/log/mavult-digests.log",
              "/var/log/nivult-nightly.log")
 ALLARMI: list[str] = []
@@ -133,7 +134,8 @@ def check_campione(adesso: datetime | None = None) -> None:
                 continue
             try:
                 grezzo = gzip.decompress(r.content)
-                righe = [riga for riga in grezzo.decode("utf-8").splitlines() if riga.strip()]
+                # JSONL separa solo con LF; gli altri separatori Unicode sono contenuto.
+                righe = [riga for riga in grezzo.decode("utf-8").split("\n") if riga.strip()]
                 if not righe:
                     raise ValueError("vuoto")
                 for riga in righe:
@@ -193,18 +195,44 @@ def check_digest(env_niv: dict, env_mav: dict) -> None:
                            WHERE sent_at > %s AND status = 'sent'""",
                         (adesso - timedelta(hours=30),))
             inviati = cur.fetchone()[0]
-            cur.execute("""SELECT count(*) FROM digests
+            cur.execute("""SELECT
+                             count(*) FILTER (
+                               WHERE coalesce(error_message, '') NOT LIKE %s),
+                             count(*) FILTER (
+                               WHERE coalesce(error_message, '') LIKE %s)
+                           FROM digests
                            WHERE started_at > %s AND status = 'failed'""",
-                        (adesso - timedelta(hours=24),))
-            falliti = cur.fetchone()[0]
-            cur.execute("""SELECT count(*) FROM users
-                           WHERE status = 'active' AND next_digest_at < %s""",
-                        (adesso - timedelta(hours=6),))
+                        ("budget di valutazione esaurito%",
+                         "budget di valutazione esaurito%",
+                         adesso - timedelta(hours=24),))
+            falliti, budget_esaurito = cur.fetchone()
+            cur.execute("""SELECT count(*) FROM users u
+                           WHERE u.status = 'active'
+                             AND ((u.next_digest_at < %s AND EXISTS (
+                               SELECT 1 FROM user_clusters uc_e
+                               JOIN clusters c_e ON c_e.id = uc_e.cluster_id
+                               WHERE uc_e.user_id = u.id
+                                 AND uc_e.frequency IS NULL
+                                 AND NOT uc_e.is_paused
+                                 AND c_e.status = 'active'))
+                               OR EXISTS (
+                               SELECT 1 FROM user_clusters uc_o
+                               JOIN clusters c_o ON c_o.id = uc_o.cluster_id
+                               WHERE uc_o.user_id = u.id
+                                 AND uc_o.frequency IS NOT NULL
+                                 AND NOT uc_o.is_paused
+                                 AND c_o.status = 'active'
+                                 AND uc_o.next_digest_at < %s))""",
+                        (adesso - timedelta(hours=6),
+                         adesso - timedelta(hours=6)))
             dovuti = cur.fetchone()[0]
-            if inviati == 0 and dovuti > 0:
+            if inviati == 0 and dovuti > 0 and not budget_esaurito:
                 allarme(f"digest {nome}: {dovuti} utenti dovuti, 0 consegnati in 30 ore")
             else:
                 nota(f"digest {nome}: {inviati} consegnati in 30 ore")
+            if budget_esaurito:
+                nota(f"digest {nome}: {budget_esaurito} non valutati per budget "
+                     "mensile esaurito, non un guasto del motore")
             if falliti:
                 allarme(f"digest {nome}: {falliti} falliti in 24 ore")
 
@@ -246,6 +274,70 @@ def check_prescore(env_mav: dict | None = None) -> None:
         allarme("pre-scorer N5: salute o inferenza irraggiungibile/invalida")
 
 
+def check_retrieval_v3() -> None:
+    base = (env_di("/opt/nivult/engine/.env").get("PRESCORE_V3_URL")
+            or PRESCORE_V3_URL).rstrip("/")
+    try:
+        _, salute = _json_get(base + "/salute", timeout=15)
+        if salute.get("ok") is not True:
+            allarme("retrieval E5 v3: risponde ma non ok")
+            return
+        r = httpx.post(base + "/rank", timeout=30, json={
+            "profile": "[1] Ruolo cercato: HR Business Partner\n[2] Seniority: 5-10",
+            "jobs": [{"title": "HR Business Partner"}, {"title": "Carpenter"}],
+        })
+        if r.status_code != 200:
+            allarme(f"retrieval E5 v3: inferenza HTTP {r.status_code}")
+            return
+        punteggi = r.json().get("scores")
+        if (not isinstance(punteggi, list) or len(punteggi) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                       or not math.isfinite(v) or not -1 <= v <= 1 for v in punteggi)):
+            allarme("retrieval E5 v3: inferenza con scores invalido")
+        elif punteggi[0] <= punteggi[1]:
+            allarme("retrieval E5 v3: non distingue un ruolo pertinente da uno estraneo")
+        else:
+            nota("retrieval E5 v3: salute e inferenza ok")
+    except Exception:
+        allarme("retrieval E5 v3: salute o inferenza irraggiungibile/invalida")
+
+
+def check_scrittore() -> None:
+    base = env_di("/opt/nivult/engine/.env").get("SCRITTORE_URL", "").rstrip("/")
+    if not base:
+        nota("scrittore N5 non configurato")
+        return
+    try:
+        _, salute = _json_get(base + "/health", timeout=15)
+        if salute.get("ok") is not True and salute.get("status") != "ok":
+            allarme("scrittore N5: risponde ma non e' sano")
+            return
+        r = httpx.post(base + "/chat/completions", timeout=60,
+                       headers={"Authorization": "Bearer locale"},
+                       json={
+                           "model": "qwen3.6-35b-locale",
+                           "messages": [
+                               {"role": "system", "content": "Return only a JSON object, without markdown."},
+                               {"role": "user", "content": "Return exactly this JSON: {\"ok\": true}"},
+                           ],
+                           "temperature": 0,
+                           "max_tokens": 32,
+                           "chat_template_kwargs": {"enable_thinking": False},
+                       })
+        if r.status_code != 200:
+            allarme(f"scrittore N5: inferenza HTTP {r.status_code}")
+            return
+        scelte = r.json().get("choices")
+        if not isinstance(scelte, list) or not scelte:
+            raise ValueError("choices assente")
+        contenuto = scelte[0].get("message", {}).get("content")
+        if not isinstance(contenuto, str) or json.loads(contenuto).get("ok") is not True:
+            raise ValueError("risposta non valida")
+        nota("scrittore N5: salute e inferenza ok")
+    except Exception:
+        allarme("scrittore N5: salute o inferenza irraggiungibile/invalida")
+
+
 def _data_log(riga: str) -> datetime | None:
     match = re.match(
         r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?"
@@ -263,13 +355,13 @@ def _data_log(riga: str) -> datetime | None:
 def check_log_errori(adesso: datetime | None = None,
                      percorsi=LOG_FILES) -> None:
     ieri = (adesso or datetime.now(timezone.utc)) - timedelta(hours=24)
-    pattern = ("error", "traceback", "insufficient balance", "401",
-               "invalid_client")
     for log in percorsi:
         p = Path(log)
         if not p.exists():
             continue
         conta = 0
+        autenticazione = 0
+        avvisi_rete = 0
         non_datati = 0
         quando_riga = None
         with p.open(encoding="utf-8", errors="replace") as f:
@@ -278,16 +370,34 @@ def check_log_errori(adesso: datetime | None = None,
                 if quando is not None:
                     quando_riga = quando.astimezone(timezone.utc)
                 bassa = riga.lower()
-                if not any(x in bassa for x in pattern):
+                avviso_rete = re.search(r"(?:^|\s)warning\s", bassa) and "errore di rete" in bassa
+                livello = re.search(r"(?:^|\s)(?:error|critical)\b", bassa)
+                http_401 = re.search(r'"http/\d(?:\.\d)? 401\b', bassa)
+                errore_auth = (
+                    http_401 or "invalid_client" in bassa
+                    or "insufficient balance" in bassa
+                    or (livello and re.search(r"\b401\b", bassa)))
+                grave = livello or "traceback" in bassa or errore_auth
+                if not grave and not avviso_rete:
                     continue
                 if quando_riga is None:
-                    non_datati += 1
+                    if grave:
+                        non_datati += 1
                 elif quando_riga >= ieri:
-                    conta += 1
+                    if grave:
+                        conta += 1
+                    else:
+                        avvisi_rete += 1
+                    if errore_auth:
+                        autenticazione += 1
+        if autenticazione:
+            allarme(f"{p.name}: {autenticazione} errori di autenticazione provider in 24 ore")
         if conta > 20:
             allarme(f"{p.name}: {conta} errori in 24 ore (soglia 20)")
         elif conta:
             nota(f"{p.name}: {conta} errori in 24 ore")
+        if avvisi_rete:
+            nota(f"{p.name}: {avvisi_rete} avvisi di rete in 24 ore")
         if non_datati:
             nota(f"{p.name}: {non_datati} errori senza data esclusi dalla finestra")
 
@@ -320,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
     prova("digest", lambda: check_digest(env_niv, env_mav))
     prova("backup", check_backup)
     prova("pre-scorer", lambda: check_prescore(env_mav))
+    prova("retrieval v3", check_retrieval_v3)
+    prova("scrittore", check_scrittore)
     prova("log", check_log_errori)
 
     if args.no_notify:
