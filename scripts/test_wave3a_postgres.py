@@ -94,6 +94,7 @@ def test_backfill_idempotente_delta_trigger_e_check_post_backfill(db, tmp_path, 
     expected = db.execute(
         "SELECT content_updated_at FROM ats_jobs WHERE id=%s", (job_id,)).fetchone()[0]
     db.execute("INSERT INTO ats_delta_state (chiave, valore) VALUES ('flusso', now())")
+    db.execute("TRUNCATE ats_jobs_search_outbox")
 
     dry = backfill_wave3a.esegui(DSN, min_free_gb=0)
     assert dry["dry_run"] is True

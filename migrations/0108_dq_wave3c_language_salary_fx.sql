@@ -17,7 +17,7 @@ DO $$ BEGIN
 END $$;
 
 CREATE TABLE IF NOT EXISTS ats_jobs_search_outbox (
-  job_id UUID PRIMARY KEY REFERENCES ats_jobs(id) ON DELETE CASCADE,
-  op TEXT NOT NULL,
+  job_id UUID PRIMARY KEY,
+  op TEXT NOT NULL CHECK (op IN ('upsert', 'delete')),
   queued_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -1,11 +1,13 @@
 import argparse
+import json
 import os
+from contextlib import nullcontext
 
 import psycopg
 import pytest
 
 from nivult import migrate
-from nivult.api_clienti.opensearch_sync import OpenSearchProducer
+from nivult.api_clienti import opensearch_sync, vivo
 from nivult.ats import backfill_wave3c
 
 DSN = os.environ.get("NIVULT_TEST_ATS_DSN")
@@ -46,7 +48,7 @@ def _job(conn, index, company, amount=50000, currency="USD", title="Senior Softw
     return job_id
 
 
-def test_backfill_benchmark_e_opensearch():
+def test_backfill_benchmark_e_opensearch(monkeypatch):
     with psycopg.connect(DSN, autocommit=True) as conn:
         assert _migra(DSN, 109) == 0
         assert _migra(DSN, 109) == 0
@@ -83,20 +85,41 @@ def test_backfill_benchmark_e_opensearch():
         assert conn.execute(
             "SELECT count(*) FROM stipendi_benchmark WHERE currency NOT IN ('USD','EUR')").fetchone()[0] == 0
 
+        conn.execute("DELETE FROM ats_jobs_search_outbox")
         conn.execute(
             "INSERT INTO ats_jobs_search_outbox (job_id,op) VALUES (%s,'upsert')", (first,))
 
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"errors": False}
+
         class Client:
             def __init__(self):
-                self.documents = []
+                self.actions = []
+                self.paths = []
 
-            def index(self, *, index, id, document):
-                self.documents.append((index, id, document))
+            def post(self, path, *, content, headers):
+                self.paths.append(path)
+                lines = content.decode().splitlines()
+                for index in range(0, len(lines), 2):
+                    operation, meta = next(iter(json.loads(lines[index]).items()))
+                    document = json.loads(lines[index + 1]) if operation == "index" else None
+                    self.actions.append((operation, meta["_index"], meta["_id"], document))
+                return Response()
 
         client = Client()
-        result = OpenSearchProducer(DSN, client).sync([str(first)])
-        assert result == {"indexed": 1, "deleted_from_outbox": 1}
-        document = client.documents[0][2]
+        monkeypatch.setattr(opensearch_sync, "client", lambda: nullcontext(client))
+        monkeypatch.setattr(vivo, "_DSN", DSN)
+        monkeypatch.setattr(vivo, "_pool", None)
+        monkeypatch.setattr(vivo, "_con", None)
+        result = opensearch_sync._sync_batch()
+        assert result == 1
+        assert client.paths == ["/_bulk"]
+        operation, target, job_id, document = client.actions[0]
+        assert (operation, target, job_id) == ("index", "nivult_jobs_active", str(first))
         assert document["language"] == "en"
         assert document["salary_currency"] == "USD"
         assert "Reggio Emilia" not in document.get("technologies", [])

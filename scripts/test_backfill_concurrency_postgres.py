@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import uuid
@@ -5,6 +6,7 @@ import uuid
 import psycopg
 import pytest
 
+from nivult import migrate
 from nivult.ats import backfill_wave3a, backfill_wave3b, backfill_wave3c
 from nivult.ats.backfill_concurrency import (
     connect,
@@ -28,6 +30,13 @@ class Capture:
 
 @pytest.fixture(scope="module")
 def seeded_db():
+    original = migrate.discover
+    migrate.discover = lambda: [m for m in original() if m.version >= 101]
+    migrate.migrator_database_url = lambda: DSN
+    try:
+        assert migrate.cmd_up(argparse.Namespace(target=109, dry_run=False)) == 0
+    finally:
+        migrate.discover = original
     with psycopg.connect(DSN, autocommit=True) as conn:
         conn.execute("TRUNCATE ats_jobs, ats_companies, ats_platforms CASCADE")
         conn.execute(

@@ -7,6 +7,75 @@ ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_version TEXT;
 ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_normalized_at TIMESTAMPTZ;
 ALTER TABLE ats_companies ALTER COLUMN source_type SET DEFAULT 'direct';
 
+CREATE OR REPLACE FUNCTION ats_jobs_search_cambia() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    job UUID;
+    operazione TEXT;
+    vecchia_chiave TEXT := NULL;
+    nuova_chiave TEXT := NULL;
+BEGIN
+    IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF NOT (ROW(OLD.platform_id, OLD.slug, OLD.external_id, OLD.title, OLD.url,
+                    OLD.location, OLD.country, OLD.city, OLD.posted_at, OLD.department,
+                    OLD.expired_at, OLD.salary_min, OLD.salary_max, OLD.salary_currency,
+                    OLD.salary_period, OLD.seniority, OLD.remote, OLD.skills, OLD.lang,
+                    OLD.languages_required, OLD.employment_type, OLD.orario, OLD.durata,
+                    OLD.salary_da, OLD.posted_at_estimated, OLD.duplicate_key, OLD.created_at)
+                IS DISTINCT FROM
+                ROW(NEW.platform_id, NEW.slug, NEW.external_id, NEW.title, NEW.url,
+                    NEW.location, NEW.country, NEW.city, NEW.posted_at, NEW.department,
+                    NEW.expired_at, NEW.salary_min, NEW.salary_max, NEW.salary_currency,
+                    NEW.salary_period, NEW.seniority, NEW.remote, NEW.skills, NEW.lang,
+                    NEW.languages_required, NEW.employment_type, NEW.orario, NEW.durata,
+                    NEW.salary_da, NEW.posted_at_estimated, NEW.duplicate_key, NEW.created_at)
+                OR ats_jobs_search_raw(OLD.raw) IS DISTINCT FROM ats_jobs_search_raw(NEW.raw)) THEN
+            RETURN NEW;
+        END IF;
+        vecchia_chiave := OLD.duplicate_key;
+        nuova_chiave := NEW.duplicate_key;
+        job := NEW.id;
+        operazione := CASE WHEN NEW.expired_at IS NULL THEN 'upsert' ELSE 'delete' END;
+    ELSIF TG_OP = 'INSERT' THEN
+        job := NEW.id;
+        nuova_chiave := NEW.duplicate_key;
+        operazione := CASE WHEN NEW.expired_at IS NULL THEN 'upsert' ELSE 'delete' END;
+    ELSE
+        job := OLD.id;
+        vecchia_chiave := OLD.duplicate_key;
+        operazione := 'delete';
+    END IF;
+    PERFORM ats_jobs_search_enqueue_job(job, operazione);
+    WITH chiavi AS (
+        SELECT DISTINCT k FROM unnest(ARRAY[vecchia_chiave, nuova_chiave]) AS k
+        WHERE k IS NOT NULL
+    )
+    INSERT INTO ats_jobs_search_outbox (job_id, op)
+    SELECT j.id, 'upsert' FROM ats_jobs j JOIN chiavi c ON j.duplicate_key=c.k
+    ON CONFLICT (job_id) DO UPDATE SET op='upsert', queued_at=now();
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION ats_jobs_search_collegato() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE job UUID := COALESCE(NEW.job_id, OLD.job_id);
+BEGIN
+    IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM ats_jobs WHERE id=job) THEN
+        PERFORM ats_jobs_search_enqueue_job(job, 'delete');
+        RETURN OLD;
+    END IF;
+    PERFORM ats_jobs_search_enqueue_job(job, 'upsert');
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
 ALTER TABLE ats_jobs SET (
   autovacuum_vacuum_threshold = 1000,
   autovacuum_vacuum_scale_factor = 0.02
