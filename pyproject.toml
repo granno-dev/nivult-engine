@@ -26,6 +26,9 @@ dependencies = [
   "ftfy==6.3.1",
   "tldextract==5.3.0",
   "pyahocorasick>=2.3.1",
+  # Rust 2.x: 2.1.1 su Python 3.11; FST a bassa RAM da 2.2.0 su >= 3.12.
+  "lingua-language-detector>=2.2.0; python_version >= '3.12'",
+  "lingua-language-detector==2.1.1; python_version < '3.12'",
 ]
 
 [project.optional-dependencies]

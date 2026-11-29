@@ -31,6 +31,7 @@ import psycopg_pool
 from psycopg.rows import dict_row
 
 from nivult.ats.esporta import _skills_pulite
+from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
     geografia_pubblica,
@@ -121,7 +122,7 @@ def _ricarica_bench(adesso: float) -> None:
             "SELECT country, currency, family, seniority,"
             " p25, p50, p75, n, aggiornato FROM stipendi_benchmark").fetchall()
     for r in righe_bench:
-        b[(r["country"], r["family"], r["seniority"])] = (
+        b[(r["country"], r["currency"], r["family"], r["seniority"])] = (
             r["currency"], r["p25"], r["p50"], r["p75"], r["n"])
         if r["aggiornato"] is not None and (
                 aggiornato is None or r["aggiornato"] > aggiornato):
@@ -378,13 +379,14 @@ def cerca_portale(filtri: dict, cursore: str | None,
 def _riga_export(j: dict) -> dict:
     """La riga JSON dell'export, ricostruita identica dalle colonne."""
     stima: dict = {}
-    if j["salary_min"] is None and j.get("country") and j.get("category"):
+    if j["salary_min"] is None and j["salary_max"] is None and j.get("country") and j.get("category"):
         bench = _bench_stipendi()
-        cella = bench.get((j["country"], j["category"], j["seniority"] or ""))
-        livello = f"{j['country']} x {j['category']} x {j['seniority']}"
+        valuta = valuta_benchmark(j["country"], j["salary_currency"])
+        cella = bench.get((j["country"], valuta, j["category"], j["seniority"] or ""))
+        livello = f"{j['country']} x {valuta} x {j['category']} x {j['seniority']}"
         if not cella:
-            cella = bench.get((j["country"], j["category"], ""))
-            livello = f"{j['country']} x {j['category']}, all seniorities"
+            cella = bench.get((j["country"], valuta, j["category"], ""))
+            livello = f"{j['country']} x {valuta} x {j['category']}, all seniorities"
         if cella:
             val, p25, p50, p75, camp = cella
             stima = {"salary_is_estimate": True, "salary_estimate_min": p25,

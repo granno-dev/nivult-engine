@@ -40,6 +40,7 @@ from nivult.ats.export_quality import (
     scrivi_indice,
     stratifica,
 )
+from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
     geografia_pubblica,
@@ -167,18 +168,19 @@ def _benchmark(conn) -> dict:
                               p25, p50, p75, n
                          FROM stipendi_benchmark""")
         for r in cur:
-            bench[(r[0], r[2], r[3])] = (r[1], r[4], r[5], r[6], r[7])
+            bench[(r[0], r[1], r[2], r[3])] = (r[1], r[4], r[5], r[6], r[7])
     return bench
 
 
 def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
     stima = {}
-    if r[13] is None and r[6] and r[20]:
-        cella = bench.get((r[6], r[20], r[10] or ""))
-        livello = f"{r[6]} x {r[20]} x {r[10]}"
+    if r[13] is None and r[14] is None and r[6] and r[20]:
+        valuta = valuta_benchmark(r[6], r[15])
+        cella = bench.get((r[6], valuta, r[20], r[10] or ""))
+        livello = f"{r[6]} x {valuta} x {r[20]} x {r[10]}"
         if not cella:
-            cella = bench.get((r[6], r[20], ""))
-            livello = f"{r[6]} x {r[20]}, all seniorities"
+            cella = bench.get((r[6], valuta, r[20], ""))
+            livello = f"{r[6]} x {valuta} x {r[20]}, all seniorities"
         if cella:
             val, p25, p50, p75, camp = cella
             stima = {

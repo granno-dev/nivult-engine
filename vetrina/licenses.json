@@ -1,0 +1,63 @@
+{
+  "manifest_version": 1,
+  "updated_at": "2026-11-29",
+  "sources": [
+    {
+      "name": "GeoNames cities1000, admin1CodesASCII, countryInfo, alternateNamesV2",
+      "license": "CC BY 4.0",
+      "provenance": "https://download.geonames.org/export/dump/",
+      "changes": "Filtered, normalized and versioned local SQLite snapshots"
+    },
+    {
+      "name": "O*NET 31.0 Software Skills",
+      "license": "CC BY 4.0",
+      "provenance": "https://www.onetcenter.org/database.html",
+      "changes": "Leaf examples only; generic categories excluded"
+    },
+    {
+      "name": "ESCO v1.2.1",
+      "license": "CC BY 4.0",
+      "provenance": "https://esco.ec.europa.eu/en/about-esco/escopedia/escopedia/esco-v121",
+      "changes": "Only occupation-specific, sector-specific and cross-sector labels; transversal and CC BY-SA material excluded"
+    },
+    {
+      "name": "Wikidata",
+      "license": "CC0 1.0",
+      "provenance": "Direct P31 classes and direct labels via Wikidata Query Service",
+      "changes": "Filtered software entities and aliases"
+    },
+    {
+      "name": "CNCF landscape.yml",
+      "license": "CC BY 4.0 or Apache-2.0",
+      "provenance": "https://github.com/cncf/landscape",
+      "changes": "Technical software entries only; Crunchbase, logos and non-software categories excluded"
+    },
+    {
+      "name": "European Central Bank (ECB) euro foreign exchange reference rates",
+      "license": "Source attribution required; informational reference rates",
+      "provenance": "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
+      "changes": "Weekly offline snapshot with explicit source date and fallback; unsupported currencies produce NULL"
+    },
+    {
+      "name": "lingua-language-detector 2.2.0 (Python >=3.12), 2.1.1 (Python 3.11)",
+      "license": "Apache-2.0",
+      "provenance": "https://github.com/pemistahl/lingua-py",
+      "changes": "Offline subset of 33 languages with confidence and abstention"
+    },
+    {
+      "name": "pyahocorasick",
+      "license": "BSD-3-Clause and Public Domain",
+      "provenance": "https://github.com/WojciechMula/pyahocorasick"
+    },
+    {
+      "name": "ftfy",
+      "license": "Apache-2.0",
+      "provenance": "https://github.com/rspeer/ftfy"
+    },
+    {
+      "name": "tldextract and Public Suffix List",
+      "license": "BSD-3-Clause; PSL MPL-2.0",
+      "provenance": "https://github.com/john-kurkowski/tldextract; https://publicsuffix.org/"
+    }
+  ]
+}
