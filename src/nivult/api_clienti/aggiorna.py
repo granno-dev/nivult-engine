@@ -367,13 +367,24 @@ def _prepara_tech_actual(con: duckdb.DuckDBPyConnection, *,
 
 
 def _prepara_tech_declared(con: duckdb.DuckDBPyConnection, *,
-                           persistente: bool = False) -> None:
+                           persistente: bool = False,
+                           percorso: str | None = None) -> None:
     con.execute("DROP TABLE IF EXISTS _dq_declared")
-    con.execute(f"""CREATE {'TABLE' if persistente else 'TEMP TABLE'} _dq_declared AS
-        SELECT ats,company_slug,trim(t->>'technology') technology,
-               TRY_CAST(t->>'active_jobs' AS BIGINT) n
-        FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t)
-        WHERE trim(t->>'technology')<>''""")
+    tabella = "TABLE" if persistente else "TEMP TABLE"
+    if percorso:
+        con.execute(f"""CREATE {tabella} _dq_declared AS
+            SELECT ats,company_slug,trim(t.technology) technology,t.active_jobs n
+            FROM read_json(?,format='newline_delimited',compression='gzip',columns={{
+                'ats':'VARCHAR','company_slug':'VARCHAR',
+                'technologies':'STRUCT(technology VARCHAR,active_jobs BIGINT)[]'}},
+                union_by_name=true),UNNEST(technologies) u(t)
+            WHERE trim(t.technology)<>''""", [percorso])
+    else:
+        con.execute(f"""CREATE {tabella} _dq_declared AS
+            SELECT ats,company_slug,trim(t->>'technology') technology,
+                   TRY_CAST(t->>'active_jobs' AS BIGINT) n
+            FROM aziende,UNNEST(CAST(json_extract(raw,'$.technologies') AS JSON[])) u(t)
+            WHERE trim(t->>'technology')<>''""")
     if persistente:
         con.execute("CHECKPOINT")
 
@@ -479,7 +490,7 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 con.close()
                 con = duckdb.connect(tmp)
                 _configura(con, temp_dir)
-                _prepara_tech_declared(con, persistente=True)
+                _prepara_tech_declared(con, persistente=True, percorso=f_aziende)
                 con.close()
                 con = duckdb.connect(tmp)
                 _configura(con, temp_dir)
