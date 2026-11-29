@@ -6,9 +6,13 @@ import json
 import os
 import time
 
-import psycopg
-from psycopg.rows import dict_row
-
+from .backfill_concurrency import connect as connect_backfill
+from .backfill_concurrency import (
+    keyset_rows,
+    next_after,
+    set_lock_timeout,
+    write_with_retry,
+)
 from .backfill_wave3a import GuardiaRisorse
 from .golden_gate import GoldenRegressionGate
 from .tech_matcher import CATALOGO, TechMatcher, Technology
@@ -76,23 +80,7 @@ def _alias(conn, technology_id: int) -> list[str]:
 
 
 def _lotti(conn, technology_id: int, alias: str | None, after: str | None, batch_size: int):
-    if alias:
-        return conn.execute(f"""
-            SELECT j.id, j.title, j.posted_at,
-                   COALESCE((SELECT v FROM unnest(ARRAY[
-                     j.raw->>'description', j.raw->>'content', j.raw->>'descriptionHtml',
-                     j.raw->>'descriptionPlain', j.raw->>'externalDescription',
-                     j.raw->>'jobDescription', j.raw->>'job_description',
-                     j.raw->>'Job_Description', j.raw->>'body', j.raw->>'content_html',
-                     j.raw->>'description_html', j.raw->>'descriptionBody', j.raw->>'text',
-                     j.raw->'_jobposting'->>'description', j.raw->>'ShortDescriptionStr']) v
-                     WHERE length(v) >= 80 LIMIT 1), '') AS description
-            FROM ats_jobs j
-            WHERE {_SEARCH_DOC} @@ plainto_tsquery('simple', %s)
-              AND (%s::uuid IS NULL OR j.id > %s)
-            ORDER BY j.id LIMIT %s
-        """, (alias, after, after, batch_size)).fetchall()
-    return conn.execute("""
+    select = """
         SELECT j.id, j.title, j.posted_at,
                COALESCE((SELECT v FROM unnest(ARRAY[
                  j.raw->>'description', j.raw->>'content', j.raw->>'descriptionHtml',
@@ -102,25 +90,35 @@ def _lotti(conn, technology_id: int, alias: str | None, after: str | None, batch
                  j.raw->>'description_html', j.raw->>'descriptionBody', j.raw->>'text',
                  j.raw->'_jobposting'->>'description', j.raw->>'ShortDescriptionStr']) v
                  WHERE length(v) >= 80 LIMIT 1), '') AS description
-        FROM ats_jobs j WHERE (%s::uuid IS NULL OR j.id > %s)
-        ORDER BY j.id LIMIT %s
-    """, (after, after, batch_size)).fetchall()
+        FROM ats_jobs j
+    """
+    predicate = f"WHERE {_SEARCH_DOC} @@ plainto_tsquery('simple', %s)" if alias else ""
+    first_sql = f"{select} {predicate} ORDER BY j.id LIMIT %s"
+    after_predicate = f"{predicate} AND j.id > %s" if predicate else "WHERE j.id > %s"
+    after_sql = f"{select} {after_predicate} ORDER BY j.id LIMIT %s"
+    return keyset_rows(
+        conn, first_sql=first_sql, after_sql=after_sql, after=after,
+        first_params=((alias, batch_size) if alias else (batch_size,)),
+        after_params=((alias, after, batch_size) if alias else (after, batch_size)),
+    )
 
 
-def _scrive_lotto(
-        conn, technology_id: int, slug: str, matcher: TechMatcher, righe, apply: bool) -> list:
+def _prepara_lotto(matcher: TechMatcher, slug: str, righe) -> dict:
     match_ids = []
     valori = []
     completati = []
     for row in righe:
         matches = matcher.extract(f"{row['title']}\n{row['description']}")
-        matched = slug in matches
-        if matched:
+        if slug in matches:
             match_ids.append(row["id"])
             valori.append((row["id"], row["posted_at"], row["posted_at"]))
         completati.append(row["id"])
-    if not apply:
-        return match_ids
+    return {"match_ids": match_ids, "values": valori, "completed": completati}
+
+
+def _scrive_lotto(conn, technology_id: int, prepared: dict) -> list:
+    completati = prepared["completed"]
+    valori = prepared["values"]
     with conn.cursor() as cur:
         cur.execute("SELECT set_config('nivult.skip_content_updated', 'on', true)")
         cur.execute("SELECT set_config('nivult.skip_enrichment_invalidation', 'on', true)")
@@ -143,7 +141,7 @@ def _scrive_lotto(
             UPDATE technology_backfill SET status='done', matched_at=COALESCE(matched_at, now())
             WHERE technology_id=%s AND job_id=%s AND status<>'done'
         """, [(technology_id, job_id) for job_id in completati])
-    return match_ids
+    return prepared["match_ids"]
 
 
 def _golden(matcher: TechMatcher, nuovo_slug: str, match_count: int):
@@ -194,7 +192,8 @@ def esegui(
         "technology_id": technology_id, "dry_run": not apply,
         "selected": 0, "matched": 0, "updated": 0, "published": False,
     }
-    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
+    with connect_backfill(dsn) as conn:
+        set_lock_timeout(conn)
         stato = conn.execute(
             "SELECT status FROM technology_catalog WHERE technology_id=%s",
             (technology_id,)).fetchone()
@@ -221,12 +220,22 @@ def esegui(
                 righe = _lotti(conn, technology_id, alias_fts, after, batch_size)
                 if not righe:
                     break
-                after = str(righe[-1]["id"])
+                after = next_after(righe)
                 stats["selected"] += len(righe)
-                matched_ids.update(_scrive_lotto(conn, technology_id, slug, matcher, righe, apply))
+                prepared = _prepara_lotto(matcher, slug, righe)
+                if apply:
+                    matched_ids.update(write_with_retry(
+                        conn,
+                        lambda prepared=prepared: _scrive_lotto(conn, technology_id, prepared),
+                        stats,
+                    ))
+                else:
+                    matched_ids.update(prepared["match_ids"])
                 stats["matched"] = len(matched_ids)
                 stats["updated"] = len(matched_ids) if apply else 0
                 lotti += 1
+                if len(righe) < batch_size:
+                    break
                 if apply and lotti % check_every == 0:
                     guardia.check()
                 if sleep_ms:

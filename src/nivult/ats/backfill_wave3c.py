@@ -6,11 +6,16 @@ import importlib.metadata
 import os
 import time
 
-import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
-
 from . import benchmark_salari, language_detector, salari
+from .backfill_concurrency import connect as connect_backfill
+from .backfill_concurrency import (
+    keyset_rows,
+    locked_update_jsonb,
+    next_after,
+    set_lock_timeout,
+    skipped_ids,
+    write_with_retry,
+)
 from .backfill_wave3a import GuardiaRisorse
 from .fx import carica_manifest, normalizza_valuta
 from .golden_gate import GoldenRegressionGate
@@ -57,7 +62,7 @@ def _salary(row, manifest):
 
 
 def _lotti(conn, after: str | None, batch_size: int):
-    return conn.execute("""
+    select = """
         SELECT j.id, j.title, j.country, j.raw, j.salary_min, j.salary_max,
                j.salary_currency, j.salary_period,
                COALESCE((SELECT v FROM unnest(ARRAY[
@@ -71,48 +76,38 @@ def _lotti(conn, after: str | None, batch_size: int):
         FROM ats_jobs j
         WHERE (j.language_detector_version IS DISTINCT FROM %s
                OR j.salary_validated_at IS NULL)
-          AND (%s::uuid IS NULL OR j.id > %s)
-        ORDER BY j.id LIMIT %s
-    """, (_versione_lingua(), after, after, batch_size)).fetchall()
+    """
+    first_sql = f"{select} ORDER BY j.id LIMIT %s"
+    after_sql = f"{select} AND j.id > %s ORDER BY j.id LIMIT %s"
+    return keyset_rows(
+        conn, first_sql=first_sql, after_sql=after_sql, after=after,
+        first_params=(_versione_lingua(), batch_size),
+        after_params=(_versione_lingua(), after, batch_size),
+    )
 
 
-def _aggiorna(conn, righe, manifest, versione: str) -> int:
-    records = []
-    for row in righe:
-        record = {
-            "id": str(row["id"]), "lang": language_detector.rileva(row["description"]),
-            "language_detector_version": versione,
-            **_salary(row, manifest),
-        }
-        records.append(record)
-    if not records:
-        return 0
-    with conn.cursor() as cur:
-        cur.execute("SELECT set_config('nivult.skip_content_updated', 'on', true)")
-        cur.execute("SELECT set_config('nivult.skip_enrichment_invalidation', 'on', true)")
-        return cur.execute("""
-            UPDATE ats_jobs j SET
-              lang=v.lang, language_detector_version=v.language_detector_version,
-              lang_at=now(), salary_min=v.salary_min, salary_max=v.salary_max,
-              salary_currency=v.salary_currency, salary_period=v.salary_period,
-              salary_valid=v.salary_valid,
-              salary_validation_error=v.salary_validation_error,
-              salary_validated_at=now(), fx_version=v.fx_version
-            FROM jsonb_to_recordset(%s::jsonb) AS v(
-              id uuid, lang text, language_detector_version text,
-              salary_min numeric, salary_max numeric, salary_currency text,
-              salary_period text, salary_valid boolean,
-              salary_validation_error text, fx_version text)
-            WHERE j.id=v.id
-              AND ROW(j.lang, j.language_detector_version, j.salary_min, j.salary_max,
-                      j.salary_currency, j.salary_period, j.salary_valid,
-                      j.salary_validation_error, j.fx_version)
-                  IS DISTINCT FROM
-                  ROW(v.lang, v.language_detector_version, v.salary_min, v.salary_max,
-                      v.salary_currency, v.salary_period, v.salary_valid,
-                      v.salary_validation_error, v.fx_version)
-            RETURNING j.id
-        """, (Jsonb(records),)).rowcount
+def _records(righe, manifest, versione: str) -> list[dict]:
+    return [{
+        "id": str(row["id"]), "lang": language_detector.rileva(row["description"]),
+        "language_detector_version": versione,
+        **_salary(row, manifest),
+    } for row in righe]
+
+
+def _aggiorna(conn, records: list[dict]) -> set[str]:
+    conn.execute("SELECT set_config('nivult.skip_content_updated', 'on', true)")
+    conn.execute("SELECT set_config('nivult.skip_enrichment_invalidation', 'on', true)")
+    return locked_update_jsonb(
+        conn, table="ats_jobs", records=records,
+        fields={
+            "lang": "text", "language_detector_version": "text",
+            "salary_min": "numeric", "salary_max": "numeric",
+            "salary_currency": "text", "salary_period": "text",
+            "salary_valid": "boolean", "salary_validation_error": "text",
+            "fx_version": "text",
+        },
+        extra_sets={"lang_at": "now()", "salary_validated_at": "now()"},
+    )
 
 
 def golden_wave3c() -> dict:
@@ -140,7 +135,8 @@ def esegui(
         dead_tup_limit: int = 100_000, disk_path: str = "/", vacuum: bool = True) -> dict:
     versione = _versione_lingua()
     stats = {"dry_run": not apply, "updated_jobs": 0, "benchmark": None, "golden": None}
-    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
+    with connect_backfill(dsn) as conn:
+        set_lock_timeout(conn)
         if not apply:
             stats["remaining"] = residui(conn, versione)
             return stats
@@ -149,21 +145,32 @@ def esegui(
             conn, min_free_gb=min_free_gb, dead_tup_limit=dead_tup_limit,
             long_xact_seconds=300, disk_path=disk_path, vacuum=vacuum)
         guardia.check()
-        after = None
-        lotti = 0
-        while True:
-            righe = _lotti(conn, after, batch_size)
-            if not righe:
-                break
-            after = str(righe[-1]["id"])
-            with conn.transaction():
-                stats["updated_jobs"] += _aggiorna(conn, righe, manifest, versione)
-            lotti += 1
-            if lotti % check_every == 0:
+        stats["closing_passes"] = 0
+        stats["skipped"] = 0
+        for _ in range(5):
+            stats["closing_passes"] += 1
+            after = None
+            while True:
+                righe = _lotti(conn, after, batch_size)
+                if not righe:
+                    break
+                after = next_after(righe)
+                records = _records(righe, manifest, versione)
+                updated = write_with_retry(
+                    conn, lambda records=records: _aggiorna(conn, records), stats)
+                stats["updated_jobs"] += len(updated)
+                stats["skipped"] += len(skipped_ids(
+                    (record["id"] for record in records), updated))
+                if len(righe) < batch_size:
+                    break
                 guardia.check()
-            if sleep_ms:
-                time.sleep(sleep_ms / 1000)
-        stats["remaining"] = residui(conn, versione)
+                if sleep_ms:
+                    time.sleep(sleep_ms / 1000)
+            stats["remaining"] = residui(conn, versione)
+            if not stats["remaining"]["jobs"]:
+                break
+        if stats["remaining"]["jobs"]:
+            raise RuntimeError(f"backfill 3C residuo dopo 5 pass: {stats['remaining']}")
         stats["benchmark"] = benchmark_salari.aggiorna(dsn)
         stats["golden"] = golden_wave3c()
     return stats
