@@ -199,6 +199,8 @@ def _json_espr(expr: str) -> str:
                 "lambda x: json_extract_string(x,'$.technology'))")
     if expr == '"remote"::VARCHAR':
         return "json_extract_string(linea,'$.remote')::VARCHAR"
+    if expr == '"technologies"':
+        return "CAST(json_extract(linea,'$.technologies') AS VARCHAR[])"
     if re.fullmatch(r'"[A-Za-z_][A-Za-z0-9_]*"', expr):
         return f"json_extract_string(linea,'$.{expr[1:-1]}')"
     return re.sub(r'"([A-Za-z_][A-Za-z0-9_]*)"',

@@ -98,7 +98,7 @@ def test_builder_preserves_previous_db_on_ghost_and_missing_file(tmp_path):
 
 def test_native_load_is_staged_and_preserves_verbatim_raw(tmp_path):
     path = tmp_path / "jobs.jsonl.gz"
-    jobs = [job(i) for i in range(1000)]
+    jobs = [job(i) for i in range(1000)] + [job(1000, tech=["T\u0002SQL"])]
     write_jsonl(path, jobs)
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='1GB'")
@@ -109,9 +109,10 @@ def test_native_load_is_staged_and_preserves_verbatim_raw(tmp_path):
                 "language VARCHAR,seniority VARCHAR,remote VARCHAR,category VARCHAR,"
                 "posted_at TIMESTAMP,technologies VARCHAR[],raw VARCHAR)")
     from nivult.api_clienti.aggiorna import _COLONNE_OFFERTE
-    assert _carica_nativa(con, str(path), "offerte", _COLONNE_OFFERTE) == 1000
+    assert _carica_nativa(con, str(path), "offerte", _COLONNE_OFFERTE) == 1001
     raw = con.execute("SELECT raw FROM offerte WHERE id='999'").fetchone()[0]
     assert json.loads(raw)["id"] == "999"
+    assert con.execute("SELECT technologies FROM offerte WHERE id='1000'").fetchone()[0] == ["T\u0002SQL"]
     assert con.execute("SELECT count(*) FROM information_schema.tables "
                        "WHERE table_name='load_json'").fetchone()[0] == 0
     con.close()
