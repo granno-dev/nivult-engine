@@ -185,6 +185,47 @@ def _senza_commenti_testa(sql: str) -> str:
     return "\n".join(righe[i:])
 
 
+def _esegui_indice_concorrente(cur, sql: str) -> bool:
+    m = re.match(
+        r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+"
+        r"IF\s+NOT\s+EXISTS\s+((?:\w+\.)?\w+)",
+        sql, re.I,
+    )
+    if not m:
+        return False
+    schema, _, nome = m.group(1).rpartition(".")
+    if not schema:
+        schema, nome = "", m.group(1)
+    row = cur.execute(
+        """
+        SELECT i.indisvalid, i.indisready,
+               EXISTS (
+                   SELECT 1 FROM pg_stat_progress_create_index p
+                   WHERE p.index_relid = i.indexrelid
+               )
+        FROM pg_class c
+        JOIN pg_index i ON i.indexrelid = c.oid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = COALESCE(%s, current_schema())
+          AND c.relname = %s
+          AND c.relkind IN ('i', 'I')
+        """,
+        (schema or None, nome),
+    ).fetchone()
+    if row is None:
+        cur.execute(sql)
+        return True
+    valido, pronto, in_corso = row
+    if valido and pronto:
+        return True
+    log.error(
+        "schema: indice %s invalido o non pronto (indisvalid=%s, "
+        "indisready=%s, build_in_corso=%s); nessun drop automatico",
+        m.group(1), valido, pronto, in_corso,
+    )
+    raise RuntimeError(f"indice {m.group(1)} invalido o non pronto")
+
+
 def setup(dsn: str) -> None:
     """Applica lo schema (idempotente) e registra le piattaforme.
 
@@ -239,6 +280,8 @@ def setup(dsn: str) -> None:
                 m = re.match(r"ALTER\s+TABLE\s+(?:ONLY\s+)?(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)",
                              testa, re.I)
                 if m and m.group(2).lower() in colonne.get(m.group(1).lower(), set()):
+                    continue
+                if _esegui_indice_concorrente(cur, testa):
                     continue
                 m = re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)", testa, re.I)
                 if m and m.group(1) in indici:

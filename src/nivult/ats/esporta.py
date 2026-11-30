@@ -477,10 +477,11 @@ def aziende(dsn: str, campione: int | None = None) -> int:
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
                                         for k, v in copertura.items()}
-        _vetrina_merge({"aziende": n})
     with open(nome_manifest + ".tmp", "w") as mf:
         json.dump(manifest, mf, indent=1, default=str)
     os.replace(nome_manifest + ".tmp", nome_manifest)
+    if not campione:
+        _vetrina_merge({"aziende": n})
     return n
 
 
