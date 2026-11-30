@@ -8,11 +8,20 @@
   },
   "servers": [{ "url": "https://api.nivult.com", "description": "Direct Nivult API" }],
   "security": [{ "ApiKeyAuth": [] }],
+  "tags": [
+    { "name": "Jobs", "description": "Search active job postings with filters and cursor pagination." },
+    { "name": "Companies", "description": "Company records and employer details." },
+    { "name": "Delta Feed", "description": "New, updated and closed postings since a cursor or timestamp." },
+    { "name": "Exports", "description": "Daily JSONL export manifest and downloads." },
+    { "name": "Account & Coverage", "description": "Credit usage and field-level coverage." },
+    { "name": "Public Demo", "description": "Anonymous samples, previews and dataset statistics." }
+  ],
   "paths": {
     "/v1/jobs": {
       "get": {
         "summary": "Search live job postings",
         "operationId": "jobs",
+        "tags": ["Jobs"],
         "description": "Active postings with keyset pagination. Direct accounts pay 1 credit per returned job. q requires all search terms in title or description; q_any matches at least one of up to 15 comma-separated keywords. Keyword filters accept comma-separated OR values. Unknown query parameters are ignored.",
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "US,DE" }, "description": "ISO 3166-1 alpha-2 country code; comma-separated values are ORed" },
@@ -41,7 +50,7 @@
           { "name": "salary_max", "in": "query", "schema": { "type": "number", "minimum": 0 }, "description": "Observed salary_max <= N; null values do not match. Invalid or negative values and inverted ranges return 400." },
           { "name": "posted_after", "in": "query", "schema": { "type": "string", "example": "2026-11-01T00:00:00Z" }, "description": "Posted at or after this ISO 8601 date/timestamp (inclusive)" },
           { "name": "posted_before", "in": "query", "schema": { "type": "string", "example": "2026-12-01T00:00:00Z" }, "description": "Posted strictly before this ISO 8601 date/timestamp (exclusive)" },
-          { "name": "dal", "in": "query", "schema": { "type": "string", "example": "2026-11-01" }, "description": "Legacy alias for posted_after, used only when posted_after is absent" },
+          { "name": "dal", "in": "query", "schema": { "type": "string", "example": "2026-11-01" }, "description": "Legacy alias for posted_after, used only when posted_after is absent", "deprecated": true },
           { "$ref": "#/components/parameters/PageLimit" },
           { "$ref": "#/components/parameters/Cursor" }
         ],
@@ -76,6 +85,7 @@
       "get": {
         "summary": "Search company records",
         "operationId": "companies",
+        "tags": ["Companies"],
         "description": "Company records keyed by ATS + company_slug. Direct accounts pay 3 credits per returned company. Filters are single-value and ANDed.",
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "DE" }, "description": "Exact country of the company record" },
@@ -116,6 +126,7 @@
       "get": {
         "summary": "Get one company record",
         "operationId": "companyDetail",
+        "tags": ["Companies"],
         "description": "Returns one full company object for 3 direct credits when found. Missing companies and managed errors cost 0 credits.",
         "parameters": [
           { "name": "piattaforma", "in": "path", "required": true, "schema": { "type": "string" }, "description": "ATS/source identifier from the record's ats" },
@@ -169,6 +180,7 @@
       "get": {
         "summary": "Delta feed: new, updated and closed events",
         "operationId": "changes",
+        "tags": ["Delta Feed"],
         "description": "Delta history costs 1 direct credit per returned event and requires an active Growth subscription or higher with at least 100,000 credits/month. Default retention is seven days, but the effective boundary is metadata-driven.",
         "parameters": [
           { "name": "since", "in": "query", "required": true, "schema": { "type": "string", "format": "date-time" }, "description": "ISO 8601 timestamp within retained history; missing or malformed values return 400" },
@@ -223,6 +235,7 @@
       "get": {
         "summary": "Get the latest export manifest",
         "operationId": "exportManifest",
+        "tags": ["Exports"],
         "description": "Returns the latest export manifest for 0 direct credits, including at zero balance. Requires an active Scale subscription or higher with at least 500,000 credits/month.",
         "responses": {
           "200": {
@@ -253,6 +266,7 @@
       "get": {
         "summary": "Download the latest bulk export",
         "operationId": "exportFile",
+        "tags": ["Exports"],
         "description": "Downloads gzip JSONL for 0 direct credits. jobs and companies are recommended; offerte and aziende are fully backward-compatible aliases with identical content and filenames. Requires an active Scale subscription or higher with at least 500,000 credits/month.",
         "parameters": [{
           "name": "nome", "in": "path", "required": true,
@@ -280,6 +294,7 @@
       "get": {
         "summary": "Coverage for documented fields",
         "operationId": "coverage",
+        "tags": ["Account & Coverage"],
         "description": "Returns fill-rate percentages from 0 to 100 measured in the latest export. Company fields are nested under aziende, never under company:* keys. Costs 0 direct credits.",
         "responses": {
           "200": {
@@ -314,6 +329,7 @@
       "get": {
         "summary": "Get current credit usage",
         "operationId": "usage",
+        "tags": ["Account & Coverage"],
         "description": "Direct usage is account-wide across current and revoked keys. The recurring plan or one-time trial allowance is spent before purchased credits. Costs 0 direct credits and works at zero balance.",
         "responses": {
           "200": {
@@ -341,6 +357,7 @@
       "get": {
         "summary": "Anonymous technology demo",
         "operationId": "demoTechnologies",
+        "tags": ["Public Demo"],
         "security": [],
         "parameters": [{
           "name": "q", "in": "query", "required": true,
@@ -370,6 +387,7 @@
       "get": {
         "summary": "Anonymous dataset statistics",
         "operationId": "demoStats",
+        "tags": ["Public Demo"],
         "security": [],
         "responses": {
           "200": {
@@ -378,9 +396,10 @@
             "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DemoStats" },
               "example": {
-                "offerte": 6372345, "aziende": 73008, "paesi": 240, "piattaforme": 65,
-                "nuove_24h": 150000, "cambiamenti_24h": 165000, "chiuse_storico": 800000,
-                "copertura": { "country": 89.4 }, "copertura_aziende": { "domain": 70.0 }
+                "offerte": 6453175, "aziende": 72760, "paesi": 243, "piattaforme": 66,
+                "nuove_24h": 1777, "cambiamenti_24h": 90952, "chiuse_storico": null,
+                "copertura": { "country": 89.5 }, "copertura_aziende": { "country": 96.7 },
+                "export_date": null, "jobs_rows": 6453175, "companies_rows": 72760
               }
             } }
           },
@@ -392,6 +411,7 @@
       "get": {
         "summary": "Download an anonymous sample export",
         "operationId": "demoSampleExport",
+        "tags": ["Public Demo"],
         "security": [],
         "parameters": [
           { "name": "tipo", "in": "query", "schema": { "type": "string", "enum": ["offerte", "aziende"], "default": "offerte" }, "description": "Legacy Italian sample selector; used when type is absent" },
@@ -412,6 +432,8 @@
       "get": {
         "summary": "Legacy alias for the anonymous sample export",
         "operationId": "demoExportCampione",
+        "tags": ["Public Demo"],
+        "deprecated": true,
         "security": [],
         "parameters": [
           { "name": "tipo", "in": "query", "schema": { "type": "string", "enum": ["offerte", "aziende"], "default": "offerte" } },
@@ -863,7 +885,10 @@
           "nuove_24h": { "type": ["integer", "null"] },
           "cambiamenti_24h": { "type": ["integer", "null"] },
           "chiuse_storico": { "type": ["integer", "null"] },
-          "copertura": { "type": "object" }, "copertura_aziende": { "type": "object" }
+          "copertura": { "type": "object" }, "copertura_aziende": { "type": "object" },
+          "export_date": { "type": ["string", "null"], "format": "date", "description": "Date of the daily export used for coverage and counters" },
+          "jobs_rows": { "type": ["integer", "null"], "description": "Number of job posting records used as the coverage denominator" },
+          "companies_rows": { "type": ["integer", "null"], "description": "Number of company records used as the coverage denominator" }
         }
       }
     }

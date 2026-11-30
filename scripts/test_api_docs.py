@@ -400,6 +400,17 @@ class OpenApiTest(unittest.TestCase):
             if "/demo/" in path:
                 self.assertEqual(OPENAPI["paths"][path]["get"]["security"], [])
 
+    def test_demo_stats_includes_export_metadata(self):
+        schema = OPENAPI["components"]["schemas"]["DemoStats"]
+        for field in ("export_date", "jobs_rows", "companies_rows"):
+            self.assertIn(field, schema["properties"])
+            self.assertEqual(schema["properties"][field]["type"], ["string", "null"] if field == "export_date" else ["integer", "null"])
+        example = self.response("/v1/demo/stats", "200")["content"]["application/json"]["example"]
+        for field in ("export_date", "jobs_rows", "companies_rows"):
+            self.assertIn(field, example)
+        self.assertEqual(example["jobs_rows"], example["offerte"])
+        self.assertEqual(example["companies_rows"], example["aziende"])
+
     def test_jobs_parameter_surface_is_complete(self):
         parameters = OPENAPI["paths"]["/v1/jobs"]["get"]["parameters"]
         names = set()
@@ -482,6 +493,44 @@ class OpenApiTest(unittest.TestCase):
         self.assertNotIn("remaining", insufficient["required"] and credit["required"])
         retention = OPENAPI["components"]["schemas"]["DeltaRetentionResponse"]["properties"]["detail"]
         self.assertEqual(len(retention["required"]), 7)
+
+    def test_scalar_docs_are_static_self_hosted_and_locked_down(self):
+        docs_dir = ROOT / "vetrina" / "docs"
+        docs = (docs_dir / "index.html").read_text()
+        self.assertEqual(re.findall(r'<script[^>]+src="([^"]+)"', docs), ["./standalone.js"])
+        self.assertNotRegex(docs, r'<script[^>]+src="https?://')
+        self.assertNotIn("proxy.scalar.com", docs)
+        for marker in (
+                "url: '/openapi.json'", "proxyUrl: undefined", "telemetry: false",
+                "hideTestRequestButton: true", "hideClientButton: true",
+                "agent: { disabled: true }", "persistAuth: false",
+                "defaultHttpClient: { targetKey: 'shell', clientKey: 'curl' }",
+                "featuredClients: ['shell/curl', 'python/requests', 'node/fetch']"):
+            self.assertIn(marker, docs)
+        for name in ("standalone.js", "style.css", "LICENSE-scalar.txt"):
+            self.assertGreater((docs_dir / name).stat().st_size, 0)
+        for code in re.findall(r"<script(?P<attrs>[^>]*)>(?P<code>.*?)</script>", docs, re.DOTALL):
+            result = subprocess.run(["node", "--check", "-"], input=code[1], text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_openapi_tags_and_legacy_deprecations(self):
+        self.assertEqual([tag["name"] for tag in OPENAPI["tags"]], [
+            "Jobs", "Companies", "Delta Feed", "Exports", "Account & Coverage", "Public Demo",
+        ])
+        expected = {
+            "/v1/jobs": "Jobs", "/v1/companies": "Companies",
+            "/v1/companies/{piattaforma}/{slug}": "Companies", "/v1/changes": "Delta Feed",
+            "/v1/exports/latest": "Exports", "/v1/exports/latest/{nome}": "Exports",
+            "/v1/coverage": "Account & Coverage", "/v1/usage": "Account & Coverage",
+            "/v1/demo/tecnologie": "Public Demo", "/v1/demo/stats": "Public Demo",
+            "/v1/demo/sample-export": "Public Demo", "/v1/demo/export-campione": "Public Demo",
+        }
+        for path, tag in expected.items():
+            self.assertEqual(OPENAPI["paths"][path]["get"]["tags"], [tag])
+        dal = next(parameter for parameter in OPENAPI["paths"]["/v1/jobs"]["get"]["parameters"]
+                   if parameter.get("name") == "dal")
+        self.assertTrue(dal["deprecated"])
+        self.assertTrue(OPENAPI["paths"]["/v1/demo/export-campione"]["get"]["deprecated"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import collections
 import gzip
 import json
+from unittest.mock import mock_open
 
 import pytest
 
@@ -224,3 +225,26 @@ def test_sample_endpoint_uses_only_ready_manifest_generation(tmp_path, monkeypat
     (tmp_path / "manifest-campione.json").write_text('{"state":"building"}')
     assert v1._campione_export("offerte") is None
     assert v1._campione_export("aziende") is None
+
+
+def test_demo_stats_exposes_export_metadata(monkeypatch):
+    from nivult.api_clienti import dati
+    manifest = {
+        "date": "2026-11-30",
+        "rows": 6453175,
+        "companies_rows": 72760,
+        "coverage": {"country": 89.5},
+        "coverage_aziende": {"country": 96.7},
+        "vetrina": {
+            "offerte": 6453175, "aziende": 72760, "paesi": 243,
+            "piattaforme": 66, "nuove_24h": 1777, "chiuse_24h": 89175,
+            "chiuse_storico": None,
+        },
+    }
+    monkeypatch.setattr("builtins.open", mock_open(read_data=json.dumps(manifest)))
+    stats = dati.demo_stats()
+    assert stats["export_date"] == "2026-11-30"
+    assert stats["jobs_rows"] == 6453175
+    assert stats["companies_rows"] == 72760
+    assert stats["cambiamenti_24h"] == 90952
+    assert stats["chiuse_storico"] is None

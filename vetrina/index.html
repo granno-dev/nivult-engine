@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nivult | Hiring and company data you can audit</title>
-<meta name="description" content="6.4M+ active job postings from 66 source platforms, refreshed daily, with published field coverage and selected provenance metadata.">
+<meta name="description" content="Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
 <link rel="canonical" href="https://nivult.com/">
 <meta property="og:title" content="Nivult | Hiring and company data you can audit">
-<meta property="og:description" content="6.4M+ active job postings and 72,000+ company records across 240+ countries and territories, with declared coverage and selected provenance metadata.">
+<meta property="og:description" content="Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Nivult | Hiring and company data you can audit">
-<meta name="twitter:description" content="6.4M+ active postings and 72,000+ companies, refreshed daily, with declared coverage and selected provenance metadata.">
+<meta name="twitter:description" content="Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -33,7 +33,7 @@
           "name": "What happens when my credits run out?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Calls return HTTP 429 until you add credits. The 500-credit trial is one-time and does not renew. Resume immediately with a recurring plan or a one-time top-up."
+            "text": "Calls return HTTP 429 until you add credits. The 500-credit trial is one-time and does not renew. Resume with a monthly or annual plan, or buy a one-time top-up."
           }
         },
         {
@@ -41,23 +41,23 @@
           "name": "Which formats do you deliver?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A versioned JSON API with cursor pagination for live queries, daily JSONL bulk exports for the full corpus, and a delta feed — new, updated, closed — so your copy of the index stays in sync without re-crawling it."
+            "text": "One API key covers the versioned JSON API with cursor pagination, daily JSONL bulk exports, and the delta feed for new, updated and closed postings. New fields are additive; privacy-driven removals are disclosed."
           }
         },
         {
           "@type": "Question",
-          "name": "How fresh is the data?",
+          "name": "How fresh is the data, and what does closed mean?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The index is rebuilt every morning, directly from the employers' own boards. Closures are verified on the page, never inferred from age."
+            "text": "The index is rebuilt every morning from employer career systems and public employment portals. Closed means the posting was no longer available when Nivult checked the source; it does not necessarily mean the role was filled."
           }
         },
         {
           "@type": "Question",
-          "name": "How does pricing work?",
+          "name": "How do credits and billing work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Credits only deduct when a query returns data: 1 credit per job and 3 per company. Empty searches cost 0 credits. Start with 500 one-time trial credits, no card required. Plans renew monthly or annually, with two months free on annual billing. Top-ups cost €4 per 1,000 credits (€40 minimum), never expire, and work with your active plan."
+            "text": "API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Daily full-index exports are included on Scale and above. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights."
           }
         },
         {
@@ -65,23 +65,15 @@
           "name": "What if a company I want to track is missing?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Scale includes up to 25 missing-company requests per month for public career sites and supported ATS sources. Business adds up to 100 requests per month with 48h priority. Enterprise covers unlimited company additions and custom sources."
+            "text": "Scale includes 25 missing-company requests per month for public career sites and supported ATS sources. Business includes 100 requests per month with 48h priority. Enterprise covers unlimited missing-company requests and custom sources."
           }
         },
         {
           "@type": "Question",
-          "name": "Is the data GDPR-compliant and legally sourced?",
+          "name": "How do you handle data sourcing and GDPR?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Nivult collects public business data from official employer career systems, public employment portals and official company registries. API responses and exports exclude candidate and personal-contact PII. A DPA is available on request, with documented sources and field-level provenance where available."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How do API, Web Explorer, and Filtered Exports consume credits?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "One unified rate applies across API, Web Explorer, and Filtered Exports: 1 credit per job and 3 credits per company returned or downloaded. Empty searches cost 0 credits. Daily full-index exports are included on Scale and above."
+            "text": "Nivult collects business data from employer career systems, public employment portals, official registries and licensed third-party providers. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text. Sources and provenance for selected fields are documented, and a DPA is available on request."
           }
         }
       ]
@@ -98,7 +90,7 @@ tailwind.config = {
   theme: { extend: {
     fontFamily: { sans: ['Inter','system-ui','sans-serif'], mono: ['JetBrains Mono','monospace'] },
     colors: {
-      brand: {50:'#eef4ff',100:'#dfeaff',400:'#5e8bff',500:'#3b6ef6',600:'#2f5de0',700:'#2549b8'},
+      brand: {50:'#eef4ff',100:'#dfeaff',200:'#c7dbff',400:'#5e8bff',500:'#3b6ef6',600:'#2f5de0',700:'#2549b8'},
       mint: {400:'#2fe0b6',500:'#0fbf9a',600:'#0aa588'},
       paper: '#f5f4ef'
     }
@@ -117,7 +109,7 @@ tailwind.config = {
 @keyframes pulse-dot { 0%,100% { box-shadow: 0 0 0 0 rgba(15,191,154,.5);} 50% { box-shadow: 0 0 0 8px rgba(15,191,154,0);} }
 .live-dot { animation: pulse-dot 2.2s infinite; }
 /* JSON accents */
-.k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}
+.k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}.b{color:#fcd34d}
 /* slim scrollbars that blend with the dark code boxes */
 .codebox::-webkit-scrollbar { height: 8px; width: 8px; }
 .codebox::-webkit-scrollbar-track { background: transparent; }
@@ -155,12 +147,16 @@ tailwind.config = {
 /* gentle lift on cards */
 .lift { transition: transform .35s cubic-bezier(.2,.8,.2,1), box-shadow .35s, border-color .35s; }
 .lift:hover { transform: translateY(-5px); }
-/* section accents: the keyword gets the gradient, the underline draws in */
-.accent { background: linear-gradient(90deg,#3b6ef6,#8b5cf6,#0fbf9a); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.underline-draw { position: relative; white-space: nowrap; }
-.underline-draw::after { content:""; position: absolute; left: 0; right: 100%; bottom: -6px; height: 4px; border-radius: 99px;
-  background: linear-gradient(90deg,#3b6ef6,#0fbf9a); transition: right 1s cubic-bezier(.2,.8,.2,1) .2s; }
-.in .underline-draw::after { right: 0; }
+.schema-code { height: 260px; transition: height .3s ease; }
+.schema-code.is-expanded { height: 430px; }
+section[id] { scroll-margin-top: 5rem; }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+[hidden] { display: none !important; }
+body > section:not(#changes):not(#contact) .text-slate-400 { color: #64748b; }
+body > section:not(#changes):not(#contact) .text-slate-500 { color: #475569; }
+body > section:not(#changes):not(#contact) .text-mint-600 { color: #0f766e; }
+#data .bg-slate-950 .text-slate-500 { color: #94a3b8; }
 /* faint dot grid behind quiet sections, so the paper is not flat */
 .dotgrid { background-image: radial-gradient(rgba(59,110,246,.10) 1px, transparent 1px); background-size: 22px 22px; }
 #marquee img { filter: grayscale(1) opacity(.72); transition: filter .35s; }
@@ -231,7 +227,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
 @media (max-width: 860px) {
   .hero-section { padding-top: 6.5rem; padding-bottom: 4rem; overflow-x: clip; }
   .hero-section > .max-w-7xl { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
-  .hero-title { margin-top: 1.25rem; font-size: clamp(2.35rem, 10vw, 3rem); line-height: 1.04; }
+  .hero-title { margin-top: 1.25rem; font-size: clamp(2.2rem, 9vw, 2.65rem); line-height: 1.04; }
   .hero-subtitle { margin-top: 1rem; max-width: 38rem; font-size: 1rem; line-height: 1.6; }
   .hero-actions { margin-top: 1.5rem; gap: .75rem; }
   .hero-actions > * { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; }
@@ -245,11 +241,6 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   #pill-booking { width: 50px; height: 50px; min-width: 50px; min-height: 50px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); justify-content: center; padding: 0; border-radius: 999px; }
   #pill-booking .pill-label { display: none; }
   #pill-booking svg { width: 20px; height: 20px; }
-  body.floating-active > section > .max-w-7xl,
-  body.floating-active > section > .max-w-4xl,
-  body.floating-active > footer > .relative.max-w-7xl,
-  body.floating-active > section > p { padding-right: 82px; }
-  body.floating-active .marquee-shell { margin-right: 82px; }
 }
 @media (max-width: 640px) {
   .provenance-table, .provenance-table tbody, .provenance-table tr, .provenance-table td { display: block; width: 100%; }
@@ -268,8 +259,9 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   .cov-scroll td { padding-left: .65rem; padding-right: .65rem; }
   .cov-scroll td:last-child { padding-left: .25rem; }
   #changes .tick-wrap { height: auto; overflow: visible; }
+  .schema-code.is-expanded { height: 360px; }
   #changes .tick-track { animation: none; }
-  #changes .tick-track > :nth-child(n+9) { display: none; }
+  #changes .tick-track > :nth-child(n+5) { display: none; }
   #changes .tick-track .truncate { white-space: normal; overflow: visible; text-overflow: clip; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -286,7 +278,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     <a href="/" aria-label="Nivult home" class="flex min-h-11 items-center"><img src="brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
     <div class="desktop-nav items-center gap-5 xl:gap-8">
       <a href="#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
-      <a href="#changes" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Changes</a>
+      <a href="#changes" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Delta feed</a>
       <a href="#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
       <a href="#api" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">API</a>
       <a href="#pricing" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Pricing</a>
@@ -306,7 +298,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   </div>
   <div id="mobile-menu" class="border-t border-slate-900/5 bg-paper px-6 pt-3 pb-6 flex-col gap-1 shadow-xl shadow-slate-900/10">
     <a href="#data" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">Data</a>
-    <a href="#changes" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">Changes</a>
+    <a href="#changes" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">Delta feed</a>
     <a href="#coverage" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">Coverage</a>
     <a href="#api" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">API</a>
     <a href="#pricing" class="rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-white">Pricing</a>
@@ -327,35 +319,33 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <span class="live-dot h-2 w-2 shrink-0 rounded-full bg-mint-500"></span>
         Live index · <b class="text-mint-600" data-stat="offerte">6.4M+</b>&nbsp;active job postings
       </span>
-      <h1 class="hero-title mt-7 text-5xl lg:text-[3.7rem] font-black leading-[1.03] tracking-tight">
-        Know what every company is hiring for. <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">Prove it, field by field.</span>
+      <h1 class="hero-title mt-7 text-5xl lg:text-[3.7rem] font-extrabold leading-[1.03] tracking-tight">
+        Hiring and company data <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">you can audit.</span>
       </h1>
       <p class="hero-subtitle mt-6 text-[15px] text-slate-600 max-w-xl leading-7">
-        Job postings and company tech data from 66 sources, enriched with official registries, per-field provenance, and a daily delta feed for your data pipeline.
+        Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.
       </p>
-      <div class="hero-actions mt-9 flex flex-wrap gap-4">
-        <button id="hero-trial" onclick="apriModale()" class="rounded-xl bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-[length:180%_100%] bg-left hover:bg-right px-7 py-3.5 font-bold text-white shadow-xl shadow-brand-500/30 transition-all duration-500 hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-brand-500/40">Get a trial key →</button>
-        <a href="#coverage" class="rounded-xl border border-slate-900/15 hover:border-brand-500/60 hover:bg-white/60 transition px-7 py-3.5 font-bold text-slate-800">See field coverage</a>
+      <div class="hero-actions mt-8 flex flex-wrap gap-3">
+        <button id="hero-trial" onclick="apriModale()" class="rounded-xl bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-[length:180%_100%] bg-left hover:bg-right px-7 py-3.5 font-bold text-white shadow-xl shadow-brand-500/30 transition-all duration-500 hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-brand-500/40">Start free with 500 credits →</button>
+        <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="rounded-xl border border-slate-900/15 bg-white/60 hover:border-brand-500/60 hover:bg-white transition px-7 py-3.5 font-bold text-slate-800">Download a free sample</a>
       </div>
-      <div class="mt-4 text-[13px] text-slate-500 font-medium">No credit card required · your trial key with 500 one-time credits appears right after sign-in</div>
-      <div class="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-[13.5px] text-slate-500">
-        <span><span class="text-mint-600 font-bold mr-1.5">✓</span>Free sample export</span>
-        <span><span class="text-mint-600 font-bold mr-1.5">✓</span>Per-field provenance</span>
-        <span><span class="text-mint-600 font-bold mr-1.5">✓</span>No seat minimums</span>
+      <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-slate-600 font-medium">
+        <span>No credit card · No automatic renewal · Free sample downloads 500 real JSONL records</span>
+        <a href="#coverage" class="font-bold text-brand-600 hover:text-brand-700">Inspect field coverage →</a>
       </div>
 
       <div class="hero-mobile-record lg:hidden mt-8 rounded-2xl border border-slate-900/10 bg-slate-950 p-5 text-slate-100 shadow-xl">
         <div class="flex items-center justify-between mb-3">
-          <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-500">Company record</span>
-          <span class="rounded-md bg-mint-500/15 text-mint-400 px-2 py-0.5 text-[10px] font-bold">verified sources</span>
+          <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-500">Example company record</span>
+          <span class="rounded-md bg-mint-500/15 text-mint-400 px-2 py-0.5 text-[10px] font-bold">illustrative data</span>
         </div>
         <div class="flex items-baseline justify-between">
           <b class="text-xl font-extrabold tracking-tight">Danone</b>
-          <span class="text-[11px] text-slate-500">danone.com</span>
+          <span class="text-[11px] text-slate-400">danone.com</span>
         </div>
         <div class="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
-          <span class="text-slate-400">Industry</span><span class="text-right font-semibold">Food &amp; Beverage <code class="ml-1 rounded bg-white/10 px-1 py-0.5 text-[9px] text-brand-400">sirene</code></span>
-          <span class="text-slate-400">Size</span><span class="text-right font-semibold">10,001+ <code class="ml-1 rounded bg-white/10 px-1 py-0.5 text-[9px] text-brand-400">pdl</code></span>
+          <span class="text-slate-400">Industry</span><span class="text-right font-semibold">Food &amp; Beverage <code class="ml-1 rounded bg-white/10 px-1 py-0.5 text-[9px] text-brand-200">sirene</code></span>
+          <span class="text-slate-400">Size</span><span class="text-right font-semibold">10,001+ <code class="ml-1 rounded bg-white/10 px-1 py-0.5 text-[9px] text-brand-200">pdl</code></span>
           <span class="text-slate-400">Active postings</span><span class="text-right font-semibold tabular-nums">980</span>
         </div>
         <div class="mt-3 flex flex-wrap gap-1.5">
@@ -367,7 +357,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       </div>
 
       <div class="hero-feed-card lg:hidden mt-4 rounded-2xl border border-slate-900/10 bg-white p-5 shadow-xl shadow-slate-900/10">
-        <span class="text-[10px] font-bold tracking-[0.14em] uppercase text-slate-400">Danone · changes feed · today</span>
+        <span class="text-[10px] font-bold tracking-[0.14em] uppercase text-slate-400">Example change feed · illustrative data</span>
         <div class="mt-3 grid">
           <div data-hero-feed-row class="flex items-center gap-3 py-2"><span class="rounded-md bg-mint-500/15 text-mint-600 px-2 py-0.5 text-[10.5px] font-black w-[74px] text-center shrink-0">NEW</span><span class="text-[13px] font-semibold">Data Engineer, Snowflake · Paris</span></div>
           <div data-hero-feed-row class="flex items-center gap-3 py-2"><span class="rounded-md bg-brand-500/10 text-brand-600 px-2 py-0.5 text-[10.5px] font-black w-[74px] text-center shrink-0">UPDATED</span><span class="text-[13px] font-semibold">Supply Chain Planner, SAP · Amsterdam</span></div>
@@ -377,21 +367,21 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     </div>
 
     <!-- floating cards stack, three depths -->
-    <div class="relative h-[460px] hidden lg:block">
+    <div class="relative h-[500px] hidden lg:block">
       <!-- company card -->
       <div class="float-a absolute top-2 left-2 right-16 rounded-3xl border border-slate-900/10 bg-slate-950 p-6 shadow-2xl shadow-slate-900/30 text-slate-100 z-20">
         <div class="flex items-center justify-between mb-4">
-          <span class="text-[11px] font-bold tracking-[0.16em] uppercase text-slate-500">Company record</span>
-          <span class="rounded-md bg-mint-500/15 text-mint-400 px-2 py-0.5 text-[11px] font-bold">verified sources</span>
+          <span class="text-[11px] font-bold tracking-[0.16em] uppercase text-slate-500">Example company record</span>
+          <span class="rounded-md bg-mint-500/15 text-mint-400 px-2 py-0.5 text-[11px] font-bold">illustrative data</span>
         </div>
         <div class="flex items-baseline justify-between">
           <b class="text-2xl font-extrabold tracking-tight">Danone</b>
-          <span class="text-xs text-slate-500">danone.com</span>
+          <span class="text-xs text-slate-400">danone.com</span>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-[12.5px]">
-          <span class="text-slate-400">Industry</span><span class="text-right font-semibold">Food &amp; Beverage <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-400">sirene</code></span>
-          <span class="text-slate-400">Size</span><span class="text-right font-semibold">10,001+ <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-400">pdl</code></span>
-          <span class="text-slate-400">Legal form</span><span class="text-right font-semibold">SA <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-400">sirene</code></span>
+          <span class="text-slate-400">Industry</span><span class="text-right font-semibold">Food &amp; Beverage <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-200">sirene</code></span>
+          <span class="text-slate-400">Size</span><span class="text-right font-semibold">10,001+ <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-200">pdl</code></span>
+          <span class="text-slate-400">Legal form</span><span class="text-right font-semibold">SA <code class="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-brand-200">sirene</code></span>
           <span class="text-slate-400">Active postings</span><span class="text-right font-semibold tabular-nums">980</span>
         </div>
         <div class="mt-4 flex flex-wrap gap-1.5">
@@ -402,8 +392,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         </div>
       </div>
       <!-- changes card -->
-      <div class="hero-feed-card float-b absolute bottom-8 left-14 right-0 rounded-2xl border border-slate-900/10 bg-white/85 backdrop-blur p-5 shadow-xl shadow-slate-900/15 z-10">
-        <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-slate-400">Danone · changes feed · today</span>
+      <div class="hero-feed-card float-b absolute bottom-0 left-14 right-0 rounded-2xl border border-slate-900/10 bg-white/85 backdrop-blur p-5 shadow-xl shadow-slate-900/15 z-10">
+        <span class="text-[11px] font-bold tracking-[0.14em] uppercase text-slate-400">Example change feed · illustrative data</span>
         <div class="tick-wrap mt-3">
           <div class="tick-track">
             <div data-hero-feed-row class="flex items-center gap-3 py-2"><span class="rounded-md bg-mint-500/15 text-mint-600 px-2 py-0.5 text-[10.5px] font-black w-[74px] text-center">NEW</span><span class="text-[13px] font-semibold truncate">Data Engineer, Snowflake · Paris</span></div>
@@ -455,8 +445,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-brand-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-400 via-mint-500 to-violet-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-400 to-mint-500 text-white text-lg shadow-lg shadow-brand-400/25">↗</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-mint-600 bg-clip-text text-transparent tabular-nums" data-stat="nuove_24h">100K+</b>
-        <span class="mt-1.5 block text-sm text-slate-500">new postings / day</span>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-mint-600 bg-clip-text text-transparent tabular-nums" data-stat="piattaforme">66</b>
+        <span class="mt-1.5 block text-sm text-slate-500">ATS &amp; public sources</span>
       </div>
     </div>
   </div>
@@ -467,42 +457,42 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Why Nivult</p>
-    <h2 class="text-4xl font-black tracking-tight">Built for teams that <span class="accent underline-draw">verify</span> before they buy</h2>
-    <p class="mt-4 text-lg text-slate-600">Most data vendors ask you to trust the numbers. Nivult shows where enriched fields come from and publishes live coverage—so you can verify before you buy.</p>
+    <h2 class="text-4xl font-extrabold tracking-tight">Sources, structure and coverage</h2>
+    <p class="mt-4 text-lg text-slate-600">Download 500 real records and inspect their structure, sources and field coverage.</p>
     </div>
     <div class="mt-12 grid md:grid-cols-2 gap-5">
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-brand-500/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-brand-500 to-brand-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-brand-500/25">⛓</div>
-        <h3 class="mt-5 text-lg font-bold">Declared provenance</h3>
-        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Selected enriched values include their source — <code class="text-brand-600 font-semibold">sirene</code>, <code class="text-brand-600 font-semibold">companies_house</code>, <code class="text-brand-600 font-semibold">gleif</code>, <code class="text-brand-600 font-semibold">pdl</code>. Coverage is published for a documented set of fields; gaps are declared rather than hidden.</p>
+        <h3 class="mt-5 text-lg font-bold">Field-level source tags</h3>
+        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Enriched values carry source tags such as <code class="text-brand-600 font-semibold">sirene</code>, <code class="text-brand-600 font-semibold">companies_house</code>, <code class="text-brand-600 font-semibold">gleif</code> or <code class="text-brand-600 font-semibold">pdl</code>, where available. Coverage tables show which fields are populated and where gaps remain.</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-mint-500/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-mint-500 to-mint-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-mint-500/25">◎</div>
-        <h3 class="mt-5 text-lg font-bold">Employer and public sources</h3>
-        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">No commercial aggregators or social scraping. Sources include employer career systems and public employment portals. Closure timestamps reflect Nivult's source-checking pipeline, not age alone. <b>More than <span data-stat="chiuse_storico">3.7M+</span></b> closures are preserved in history.</p>
+        <h3 class="mt-5 text-lg font-bold">Direct ATS &amp; public portals</h3>
+        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Job postings come from employer career systems and public employment portals. Company records also use official registries and licensed third-party sources. Closed status reflects a source check, not age alone.</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-violet-400/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-violet-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-violet-500/25">◈</div>
-        <h3 class="mt-5 text-lg font-bold">Models we measure</h3>
-        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Job family, seniority, contract type, remote policy, and technologies come from classifiers evaluated against hand-labeled benchmarks—delivering clean, structured fields ready to query.</p>
+        <h3 class="mt-5 text-lg font-bold">Structured, filterable fields</h3>
+        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Job family, seniority, contract type, remote policy and technologies become structured, filterable fields. Classifiers are evaluated against hand-labelled benchmarks, and estimates stay separate from source-declared values.</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-pink-400/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-pink-500 to-pink-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-pink-500/25">✦</div>
         <h3 class="mt-5 text-lg font-bold">Official business registries</h3>
-        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Legal name, legal form, registration number and founding year from public business registries across Europe, North America and Oceania — the layer that job-board resellers cannot sell you.</p>
+        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Legal name, legal form, registration number and founding year, where available, from public business registries in Europe, North America and Oceania.</p>
       </div>
     </div>
 
-    <!-- the audit trail: semantic table, our signature element -->
     <div class="reveal mt-12 rounded-2xl border border-slate-900/5 bg-white overflow-hidden shadow-sm">
+      <p class="border-b border-slate-100 px-6 py-3 text-[12px] font-semibold text-slate-500">Illustrative values · sources shown for selected fields</p>
       <table class="provenance-table w-full text-[15px]">
         <thead><tr class="bg-slate-50 text-left text-[11.5px] font-bold uppercase tracking-[0.1em] text-slate-500">
-          <th class="px-6 py-4">The field</th><th class="px-6 py-4">The value</th><th class="px-6 py-4">The source, declared</th></tr></thead>
+          <th class="px-6 py-4">Field</th><th class="px-6 py-4">Example value</th><th class="px-6 py-4">Source</th></tr></thead>
         <tbody class="divide-y divide-slate-100">
-          <tr><td class="px-6 py-4 font-bold">industry</td><td data-label="The value" class="px-6 py-4 text-slate-600">Food &amp; Beverage</td><td data-label="The source, declared" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">sirene</code></td></tr>
-          <tr><td class="px-6 py-4 font-bold">size_range</td><td data-label="The value" class="px-6 py-4 text-slate-600">10,001+ employees</td><td data-label="The source, declared" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">pdl</code></td></tr>
-          <tr><td class="px-6 py-4 font-bold">founded</td><td data-label="The value" class="px-6 py-4 text-slate-600">1919</td><td data-label="The source, declared" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">pdl (year only)</code></td></tr>
-          <tr><td class="px-6 py-4 font-bold">salary_estimate</td><td data-label="The value" class="px-6 py-4 text-slate-600">€42k–56k / year</td><td data-label="The source, declared" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">nivult model (estimated, never mixed)</code></td></tr>
+          <tr><td class="px-6 py-4 font-bold">industry</td><td data-label="Example value" class="px-6 py-4 text-slate-600">Food &amp; Beverage</td><td data-label="Source" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">sirene</code></td></tr>
+          <tr><td class="px-6 py-4 font-bold">size_range</td><td data-label="Example value" class="px-6 py-4 text-slate-600">10,001+ employees</td><td data-label="Source" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">pdl</code></td></tr>
+          <tr><td class="px-6 py-4 font-bold">founded</td><td data-label="Example value" class="px-6 py-4 text-slate-600">1919</td><td data-label="Source" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">pdl</code><span class="ml-2 text-[11px] font-medium text-slate-500">year only</span></td></tr>
+          <tr><td class="px-6 py-4 font-bold">salary_estimate</td><td data-label="Example value" class="px-6 py-4 text-slate-600">€42k–56k / year</td><td data-label="Source" class="px-6 py-4"><code class="rounded-lg bg-brand-50 text-brand-600 px-2.5 py-1 text-xs font-bold">Nivult model</code><span class="ml-2 text-[11px] font-medium text-slate-500">modelled estimate</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -515,12 +505,11 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="max-w-7xl mx-auto px-5 sm:px-6 grid lg:grid-cols-2 gap-14 items-center relative">
     <div>
       <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-400 mb-3">The delta feed</p>
-      <h2 class="text-4xl font-black tracking-tight">Snapshots are free. <span class="bg-gradient-to-r from-mint-400 to-brand-400 bg-clip-text text-transparent">The film is the product.</span></h2>
-      <p class="mt-5 text-lg text-slate-400 leading-relaxed">Anyone can sell you a list of postings. The value is in what changed: which company just opened a new market, which role closed in nine days, which technology appeared for the first time. <code class="text-mint-400 font-semibold">GET /v1/changes?since=</code> delivers new, updated and closed postings from your last sync, every day.</p>
-      <div class="delta-stats mt-8 grid grid-cols-3 gap-4">
-        <div><b class="block text-2xl font-black text-mint-400 tabular-nums" data-stat="nuove_24h">100K+</b><span class="text-[12.5px] text-slate-500">new postings daily</span></div>
-        <div><b class="block text-2xl font-black text-brand-400 tabular-nums" data-stat="cambiamenti_24h">130K+</b><span class="text-[12.5px] text-slate-500">change events daily</span></div>
-        <div><b class="block text-2xl font-black text-slate-300 tabular-nums" data-stat="chiuse_storico">3.7M+</b><span class="text-[12.5px] text-slate-500">closures in history</span></div>
+      <h2 class="text-4xl font-extrabold tracking-tight">New, updated and closed jobs</h2>
+      <p class="mt-5 text-lg text-slate-400 leading-relaxed">Poll one cursor endpoint daily to ingest new openings, field updates, and source-checked closures—using credits only for changed records instead of re-fetching active jobs.</p>
+      <div class="delta-stats mt-8 grid grid-cols-2 gap-4">
+        <div><b class="block text-2xl font-black text-mint-400">Daily</b><span class="text-[12.5px] text-slate-500">index refresh</span></div>
+        <div><b class="block text-2xl font-black text-brand-200 tabular-nums">7 days</b><span class="text-[12.5px] text-slate-500">of change events on Growth+</span></div>
       </div>
     </div>
     <div class="rounded-3xl border border-white/10 bg-white/5 backdrop-blur p-5 sm:p-6 shadow-2xl">
@@ -540,8 +529,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">The datasets</p>
-    <h2 class="text-4xl font-black tracking-tight">Two datasets. <span class="accent underline-draw">Zero black boxes.</span></h2>
-    <p class="mt-4 text-lg text-slate-600">A job posting tells you the role; the ATS and employer slug link it directly to the company record. Sample schemas below.</p>
+    <h2 class="text-4xl font-extrabold tracking-tight">Companies and job postings</h2>
+    <p class="mt-4 text-lg text-slate-600">Join postings to company records with ATS and employer slugs.</p>
     </div>
     <div class="mt-12 grid md:grid-cols-2 gap-5 items-stretch">
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-7 flex flex-col min-w-0">
@@ -554,14 +543,15 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
             <p class="mt-0.5 text-[13px] font-semibold text-brand-600">25+ fields · keyed by ATS + employer slug</p>
           </div>
         </div>
-        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Industry with its registry source, size band, headquarters, legal identity, and the technology stack as it evolves month over month.</p>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Industry with its registry source, size band, headquarters, legal identity, and technologies with first and last verification dates.</p>
         <div class="relative mt-5 flex-1 flex flex-col rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
           <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
             <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
             <span class="ml-2 font-mono text-[11.5px] text-slate-500">companies.jsonl · daily</span>
             <button onclick="copiaJson('json-azienda', this)" class="ml-auto rounded-md bg-white/10 hover:bg-white/20 border border-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-300 transition">Copy</button>
           </div>
-          <pre id="json-azienda" class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200 h-[430px]"></pre>
+          <pre id="json-azienda" class="codebox schema-code p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200"></pre>
+          <button type="button" onclick="toggleSchema('json-azienda', this)" aria-expanded="false" aria-controls="json-azienda" class="border-t border-white/10 px-4 py-2.5 text-left text-[12px] font-bold text-brand-200 hover:bg-white/5">View full schema ↓</button>
         </div>
         <div class="mt-auto pt-7">
         <a href="https://api.nivult.com/v1/demo/sample-export?type=companies" class="group inline-flex items-center gap-3.5 self-start rounded-2xl border border-mint-500/25 bg-gradient-to-r from-mint-500/10 to-brand-500/5 px-4 py-3 transition hover:-translate-y-0.5 hover:border-mint-500/50 hover:shadow-lg hover:shadow-mint-500/10">
@@ -585,14 +575,15 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
             <p class="mt-0.5 text-[13px] font-semibold text-mint-600">50 fields · one per opening</p>
           </div>
         </div>
-        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Role, location, seniority, remote policy, technologies and the full text. Salary stays honest: observed and estimated never mix.</p>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Role, location, seniority, remote policy, technologies and the full text. Employer-reported and modelled salaries are stored in separate fields.</p>
         <div class="relative mt-5 flex-1 flex flex-col rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
           <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
             <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
             <span class="ml-2 font-mono text-[11.5px] text-slate-500">jobs.jsonl · daily</span>
             <button onclick="copiaJson('json-offerta', this)" class="ml-auto rounded-md bg-white/10 hover:bg-white/20 border border-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-300 transition">Copy</button>
           </div>
-          <pre id="json-offerta" class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200 h-[430px]"></pre>
+          <pre id="json-offerta" class="codebox schema-code p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200"></pre>
+          <button type="button" onclick="toggleSchema('json-offerta', this)" aria-expanded="false" aria-controls="json-offerta" class="border-t border-white/10 px-4 py-2.5 text-left text-[12px] font-bold text-brand-200 hover:bg-white/5">View full schema ↓</button>
         </div>
         <div class="mt-auto pt-7">
         <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="group inline-flex items-center gap-3.5 self-start rounded-2xl border border-mint-500/25 bg-gradient-to-r from-mint-500/10 to-brand-500/5 px-4 py-3 transition hover:-translate-y-0.5 hover:border-mint-500/50 hover:shadow-lg hover:shadow-mint-500/10">
@@ -617,22 +608,22 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <h3 class="text-lg font-bold tracking-tight flex items-center gap-2.5">Query the index
             <span class="relative flex h-2 w-2"><span class="live-dot absolute inline-flex h-full w-full rounded-full bg-mint-400"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-mint-500"></span></span>
           </h3>
-          <p class="mt-0.5 text-[13px] font-semibold text-brand-600">type a technology or a role, see who is hiring</p>
+          <p class="mt-0.5 text-[13px] font-semibold text-brand-600">Search companies by technology or browse job postings</p>
         </div>
-        <span id="demo-fonte" class="ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold bg-slate-100 text-slate-400"></span>
+        <span id="demo-fonte" class="ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold bg-slate-100 text-slate-500"></span>
       </div>
       <div class="px-5 pt-4 flex flex-wrap gap-2" role="tablist" aria-label="Query preview type">
         <button id="tab-tec" role="tab" aria-selected="true" class="rounded-lg bg-brand-500 text-white px-4 py-1.5 text-[13px] font-bold transition">Companies by technology</button>
         <button id="tab-off" role="tab" aria-selected="false" class="rounded-lg bg-slate-100 text-slate-500 px-4 py-1.5 text-[13px] font-bold transition hover:bg-slate-200">Postings</button>
       </div>
       <div class="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-100 bg-brand-50/70 px-4 py-3">
-        <p class="text-[12.5px] font-semibold text-slate-600">Live index preview — company names unlock inside the portal.</p>
-        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-3.5 py-2 text-[12px] font-bold text-white hover:bg-brand-600 transition">Start with 500 free trial credits →</button>
+        <p class="text-[12.5px] font-semibold text-slate-600">Preview the live index. Sign in to reveal company names.</p>
+        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-3.5 py-2 text-[12px] font-bold text-white hover:bg-brand-600 transition">Start free with 500 credits →</button>
       </div>
       <div class="p-5">
         <div class="relative">
           <svg class="absolute left-4 top-1/2 -translate-y-1/2 h-[18px] w-[18px] text-slate-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
-          <input id="q" type="search" autocomplete="off" placeholder="Type a technology, from SAP to forklift…"
+          <input id="q" type="search" autocomplete="off" placeholder="Try SAP, Snowflake, Python or Salesforce…"
             class="w-full rounded-xl border border-slate-200 bg-white pl-11 pr-12 py-3.5 text-[15px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-brand-500 focus:ring-4 focus:ring-brand-500/10 transition">
           <svg id="spin" class="spinner hidden absolute right-5 top-1/2 -translate-y-1/2 h-5 w-5 text-brand-500" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity=".2" stroke-width="3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
         </div>
@@ -645,31 +636,31 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
 
 <section id="use-cases" aria-labelledby="use-cases-title" class="py-16 border-t border-slate-900/5 dotgrid">
   <div class="max-w-7xl mx-auto px-5 sm:px-6">
-    <div class="reveal max-w-3xl">
-      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Who builds on Nivult</p>
-      <h2 id="use-cases-title" class="text-3xl sm:text-4xl font-black tracking-tight">From live hiring signals to products your customers use.</h2>
-      <p class="mt-4 text-lg text-slate-600">One maintained index, four concrete ways to put it to work.</p>
+    <div class="reveal text-center max-w-3xl mx-auto">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Use cases</p>
+      <h2 id="use-cases-title" class="text-3xl sm:text-4xl font-extrabold tracking-tight">How teams use Nivult</h2>
+      <p class="mt-4 text-lg text-slate-600">One index for sales, recruiting, products and research.</p>
     </div>
     <div class="mt-10 grid md:grid-cols-2 xl:grid-cols-4 gap-5">
       <article class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-6 shadow-sm">
         <span class="font-mono text-[11px] font-bold text-brand-600">01 · GTM</span>
         <h3 class="mt-4 text-lg font-bold">GTM &amp; Sales Intelligence</h3>
-        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Hiring and technology-adoption signals for SAP, Snowflake and Salesforce, ready for your CRM, Clay or n8n workflows.</p>
+        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Build account lists from companies hiring for SAP, Snowflake or Salesforce, then send the records to your CRM, Clay or n8n workflow.</p>
       </article>
       <article class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-6 shadow-sm">
         <span class="font-mono text-[11px] font-bold text-mint-600">02 · TALENT</span>
         <h3 class="mt-4 text-lg font-bold">Recruiting &amp; Staffing</h3>
-        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Long-open roles, hiring spikes and real technology stacks, traced directly to employer and public sources.</p>
+        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Find long-open roles and hiring spikes, with the technologies requested by each employer and links to the original sources.</p>
       </article>
       <article class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-6 shadow-sm">
         <span class="font-mono text-[11px] font-bold text-violet-600">03 · PRODUCT</span>
         <h3 class="mt-4 text-lg font-bold">AI Agents &amp; HR-Tech</h3>
-        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Power job boards, matching engines and AI agents with deduplicated records, full text and verified closures.</p>
+        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Use deduplicated postings, full descriptions and source-checked closures in your job board, matching engine or AI agent.</p>
       </article>
       <article class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-6 shadow-sm">
         <span class="font-mono text-[11px] font-bold text-amber-600">04 · RESEARCH</span>
         <h3 class="mt-4 text-lg font-bold">Market &amp; Investment Research</h3>
-        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Hiring velocity by country, function and technology, with more than <span data-stat="chiuse_storico">3.7M+</span> historical closures.</p>
+        <p class="mt-3 text-[14px] leading-relaxed text-slate-600">Compare hiring by country, function or technology over time. Historical closures are available through a custom backfill.</p>
       </article>
     </div>
   </div>
@@ -679,19 +670,19 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
 <section id="coverage" class="py-20 border-t border-slate-900/5">
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
-    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Radical transparency</p>
-    <h2 class="text-4xl font-black tracking-tight">Coverage you <span class="accent underline-draw">never have to ask</span> for</h2>
-    <p class="mt-4 text-lg text-slate-600">Coverage for a documented set of fields, measured on the latest daily export. No marketing percentages: the bar is the number, and the low ones stay in sight by design.</p>
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Field coverage</p>
+    <h2 class="text-4xl font-extrabold tracking-tight">Field coverage, published daily</h2>
+    <p class="mt-4 text-lg text-slate-600">Non-empty rates for every field, including sparse ones.</p>
+    <p id="coverage-meta" class="mt-3 text-[13px] font-medium text-slate-500">Snapshot 2026-11-30 · percentages show non-empty fields in company and job posting records.</p>
     </div>
-    <div class="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12px] font-semibold text-slate-500">
-      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b6ef6,#0fbf9a)"></i>solid coverage</span>
-      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#8b5cf6,#3b6ef6)"></i>filling in</span>
-      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#cbd5e1,#94a3b8)"></i>declared gap</span>
-      <span class="text-slate-400">a declared gap protects your analysis</span>
+    <div class="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12px] font-semibold text-slate-600" aria-label="Coverage ranges">
+      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b6ef6,#0fbf9a)"></i>High (70–100%)</span>
+      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#8b5cf6,#3b6ef6)"></i>Partial (30–69%)</span>
+      <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#cbd5e1,#94a3b8)"></i>Sparse (&lt;30%)</span>
     </div>
-    <div class="reveal mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
-      <span class="text-[12.5px] font-bold text-mint-600">Zero candidate or personal-contact PII — pure company &amp; hiring data.</span>
-      <span class="text-[11.5px] text-slate-400">Direct contact and personal identity fields are excluded from API responses and exports.</span>
+    <div class="reveal mt-6 text-center">
+      <p class="text-[12.5px] font-semibold text-slate-600">No candidate profiles or dedicated personal-contact fields in API responses and exports.</p>
+      <p class="mt-1 text-[12px] text-slate-500">Job descriptions retain the text published by the employer.</p>
     </div>
     <div class="coverage-grid mt-6 grid lg:grid-cols-2 gap-5 items-stretch">
       <div class="overflow-hidden rounded-2xl border border-slate-900/5 bg-white shadow-sm flex flex-col">
@@ -701,7 +692,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per company</h3>
-            <p class="text-[11.5px] font-semibold text-mint-600">what we know about each employer</p>
+            <p class="text-[11.5px] font-semibold text-mint-600">72,760 company records in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -715,7 +706,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per posting</h3>
-            <p class="text-[11.5px] font-semibold text-brand-600">what we know about each opening</p>
+            <p class="text-[11.5px] font-semibold text-brand-600">6,453,175 job postings in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -723,6 +714,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         </div>
       </div>
     </div>
+    <p class="mt-5 mx-auto max-w-4xl text-center text-[12px] leading-relaxed text-slate-500">Registry fields (<code>legal_name</code>, <code>registration_id</code>) reflect supported jurisdictions across the 240+ country index; <code>salary_observed</code> reflects how often employers publish pay in job ads.</p>
   </div>
 </section>
 
@@ -731,8 +723,9 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">For developers</p>
-    <h2 class="text-4xl font-black tracking-tight">Built <span class="accent underline-draw">API-first</span></h2>
-    <p class="mt-4 text-lg text-slate-600">Versioned REST endpoints, cursor pagination, and zero PII by design.</p>
+    <h2 class="text-4xl font-extrabold tracking-tight">Query, export and sync</h2>
+    <p class="mt-4 text-lg text-slate-600">REST API, JSONL exports, delta feed and cursor pagination.</p>
+    <p class="mt-4"><a href="/docs/" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center rounded-xl border border-slate-900/15 bg-white px-5 font-bold text-slate-800 hover:border-brand-500/60 hover:text-brand-700">Read API docs →</a></p>
     </div>
     <div class="mt-12 grid md:grid-cols-2 gap-5">
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-7 relative overflow-hidden group">
@@ -741,38 +734,21 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <span class="rounded-lg bg-gradient-to-br from-brand-500 to-violet-500 px-2.5 py-1 font-mono text-[11px] font-black text-white shadow-md shadow-brand-500/25">GET</span>
           <h3 class="font-mono text-[15px] font-bold text-slate-900">/v1/jobs</h3>
         </div>
-        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">Every posting, filterable and crawlable. Text search on job titles and full descriptions, exact filters on the enriched fields, posting-date window.</p>
+        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">Search active postings by title, full text, location, technology, source and enriched fields. Filter by posting date and paginate up to 500 records at a time.</p>
         <div class="mt-3.5 flex flex-wrap gap-1.5">
+          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">q</code>
+          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">title</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">country</code>
+          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">city</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">category</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">ats</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">exclude_ats</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">seniority</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">remote</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">language</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">technology</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">q</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">q_any</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">title</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">posted_after</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">posted_before</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">source_type</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">company</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">company_slug</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">company_domain</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">city</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">state</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">employment_type</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">department</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">skills</code>
           <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">has_salary</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">salary_min</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">salary_max</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">salary_currency</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">limit</code>
-          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">cursor</code>
+          <code class="rounded-md bg-brand-50 text-brand-700 px-2 py-0.5 text-[11px] font-bold">posted_after</code>
+          <a href="/docs/" class="inline-flex items-center rounded-md bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-700 hover:bg-brand-100">+18 more in API docs →</a>
         </div>
-        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">up to 500 records per page · cursor pagination, stable for full crawls</p>
+        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">Up to 500 records per page · Cursor pagination, stable for full crawls</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-7 relative overflow-hidden group">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-mint-500 to-brand-400"></div>
@@ -780,7 +756,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <span class="rounded-lg bg-gradient-to-br from-mint-500 to-brand-400 px-2.5 py-1 font-mono text-[11px] font-black text-white shadow-md shadow-mint-500/25">GET</span>
           <h3 class="font-mono text-[15px] font-bold text-slate-900">/v1/companies</h3>
         </div>
-        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">The company spine: one record per employer with industry, size band, HQ, legal identity from public registries, and the technology stack over time.</p>
+        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">One record per employer, with industry, size band, headquarters, legal identity and technologies. Source tags are included where available; each record is keyed by ATS and employer slug.</p>
         <div class="mt-3.5 flex flex-wrap gap-1.5">
           <code class="rounded-md bg-mint-500/10 text-mint-600 px-2 py-0.5 text-[11px] font-bold">country</code>
           <code class="rounded-md bg-mint-500/10 text-mint-600 px-2 py-0.5 text-[11px] font-bold">industry</code>
@@ -788,7 +764,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <code class="rounded-md bg-mint-500/10 text-mint-600 px-2 py-0.5 text-[11px] font-bold">employees_min</code>
           <code class="rounded-md bg-mint-500/10 text-mint-600 px-2 py-0.5 text-[11px] font-bold">employees_max</code>
         </div>
-        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">selected provenance metadata · keyed by platform + slug</p>
+        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">Source tags where available · Keyed by platform + slug</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-7 relative overflow-hidden group">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-500 to-pink-500"></div>
@@ -796,13 +772,13 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <span class="rounded-lg bg-gradient-to-br from-violet-500 to-pink-500 px-2.5 py-1 font-mono text-[11px] font-black text-white shadow-md shadow-violet-500/25">GET</span>
           <h3 class="font-mono text-[15px] font-bold text-slate-900">/v1/changes?since=</h3>
         </div>
-        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">The delta feed: new, updated and closed postings since your last sync. This is what keeps your copy of the index alive.</p>
+        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">Retrieve new, updated and closed postings since your last sync. Use the cursor to keep a local copy current without re-crawling the full index.</p>
         <div class="mt-3.5 flex flex-wrap gap-1.5">
           <span class="rounded-md bg-mint-500/10 text-mint-600 px-2 py-0.5 text-[11px] font-black">NEW</span>
           <span class="rounded-md bg-brand-500/10 text-brand-600 px-2 py-0.5 text-[11px] font-black">UPDATED</span>
           <span class="rounded-md bg-slate-900/5 text-slate-500 px-2 py-0.5 text-[11px] font-black">CLOSED</span>
         </div>
-        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">7 days of events · closures are verified, never assumed</p>
+        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">7-day event window · Cursor pagination · Source-checked closures</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-7 relative overflow-hidden group">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-500 to-pink-500"></div>
@@ -816,13 +792,23 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <code class="rounded-md bg-amber-50 text-amber-700 px-2 py-0.5 text-[11px] font-bold">/v1/exports/latest</code>
           <code class="rounded-md bg-amber-50 text-amber-700 px-2 py-0.5 text-[11px] font-bold">/v1/usage</code>
         </div>
-        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">the contract is the coverage: what you see is what we ship</p>
+        <p class="mt-3.5 text-[12px] font-semibold text-slate-400">The same field fill rates shown above, available through the API</p>
       </div>
     </div>
+    <div class="reveal mt-6 overflow-hidden rounded-2xl bg-slate-950 text-slate-200 shadow-lg shadow-slate-900/10">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-3">
+        <span class="font-mono text-[12px] text-brand-200 break-all">GET /v1/jobs?technology=Snowflake&amp;country=FR&amp;limit=50</span>
+        <button type="button" onclick="copiaJson('curl-example', this)" class="rounded-md border border-white/10 bg-white/10 px-3 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-white/20">Copy</button>
+      </div>
+      <pre id="curl-example" class="codebox overflow-x-auto p-5 font-mono text-[12.5px] leading-6">curl -G 'https://api.nivult.com/v1/jobs' \
+  --data-urlencode 'technology=Snowflake' \
+  --data-urlencode 'country=FR' --data-urlencode 'limit=50' \
+  -H 'X-Api-Key: nv_your_key'</pre>
+    </div>
     <div class="mt-12 grid md:grid-cols-3 gap-5">
-      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">1</div><h3 class="mt-4 font-bold">Create the account</h3><p class="mt-1.5 text-sm text-slate-500">Email or one click with Google, Microsoft or GitHub. The trial key with 500 one-time credits is already inside — no sales call, no card, no renewal.</p></div>
-      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">2</div><h3 class="mt-4 font-bold">Query or bulk</h3><p class="mt-1.5 text-sm text-slate-500">The API for the slices you filter, the daily JSONL export for the full corpus. The free sample downloads before you spend anything.</p></div>
-      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">3</div><h3 class="mt-4 font-bold">Stay in sync</h3><p class="mt-1.5 text-sm text-slate-500">The delta feed — new, updated, closed — keeps your copy current every day, without re-crawling the index.</p></div>
+      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">1</div><h3 class="mt-4 font-bold">Create an account</h3><p class="mt-1.5 text-sm text-slate-500">Sign up with email, Google, Microsoft or GitHub. Your API key includes 500 one-time credits, with no card and no automatic renewal.</p></div>
+      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">2</div><h3 class="mt-4 font-bold">Query or download</h3><p class="mt-1.5 text-sm text-slate-500">Use the API for filtered records or the daily JSONL export for the full index. You can inspect a free sample before buying.</p></div>
+      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">3</div><h3 class="mt-4 font-bold">Sync changes</h3><p class="mt-1.5 text-sm text-slate-500">Call the delta feed for new, updated and closed postings since your last sync. Growth plans include 7 days of events.</p></div>
     </div>
     <p class="reveal mt-8 text-center text-[13px] text-slate-500">Also available on <a href="https://apify.com/nivult/global-job-postings" target="_blank" rel="noopener noreferrer" class="font-bold text-brand-600 hover:text-brand-700">Apify</a> and <a href="https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data" target="_blank" rel="noopener noreferrer" class="font-bold text-brand-600 hover:text-brand-700">RapidAPI</a>.</p>
   </div>
@@ -832,19 +818,19 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
       <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Pricing</p>
-      <h2 class="text-4xl font-black tracking-tight">Pay for results, <span class="accent underline-draw">not requests</span></h2>
+      <h2 class="text-4xl font-extrabold tracking-tight">Pay for records returned, not requests</h2>
       <ul class="mt-6 flex flex-wrap items-center justify-center gap-2.5" aria-label="Credit metering">
         <li class="inline-flex items-center gap-2 rounded-full border border-slate-900/10 bg-white/80 px-3.5 py-2 text-[13px] text-slate-600 shadow-sm backdrop-blur">
           <span class="grid h-7 w-7 place-items-center rounded-full bg-brand-50 text-brand-600" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18"/></svg></span>
-          <span><b class="font-bold text-slate-900">1 credit</b> = 1 job</span>
+          <span><b class="font-bold text-slate-900">1 credit</b> = 1 job posting</span>
         </li>
         <li class="inline-flex items-center gap-2 rounded-full border border-slate-900/10 bg-white/80 px-3.5 py-2 text-[13px] text-slate-600 shadow-sm backdrop-blur">
           <span class="grid h-7 w-7 place-items-center rounded-full bg-brand-50 text-brand-600" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M9 13h.01M15 9h.01M15 13h.01"/></svg></span>
-          <span><b class="font-bold text-slate-900">3 credits</b> = 1 company</span>
+          <span><b class="font-bold text-slate-900">3 credits</b> = 1 company record</span>
         </li>
         <li class="inline-flex items-center gap-2 rounded-full border border-mint-500/20 bg-mint-500/5 px-3.5 py-2 text-[13px] text-slate-600 shadow-sm">
           <span class="grid h-7 w-7 place-items-center rounded-full bg-mint-500/10 text-mint-600" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></span>
-          <span><b class="font-bold text-mint-600">Only pay</b> for returned records</span>
+          <span><b class="font-bold text-mint-600">0 credits</b> on empty queries</span>
         </li>
       </ul>
       <div class="mt-6 inline-flex rounded-2xl border border-slate-300/80 bg-slate-200/70 p-1.5 shadow-inner" role="group" aria-label="Billing interval">
@@ -864,7 +850,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <div class="mt-6 flex items-baseline gap-1"><span data-price class="text-4xl font-black tracking-tight tabular-nums">€49</span><span data-price-suffix class="text-[13px] font-semibold text-slate-400">/ month</span></div>
         <p data-unit-price class="mt-2 text-[13px] font-semibold text-slate-500">€3.27 / 1K credits</p>
         <p data-billing-note class="mt-1 text-[12px] text-slate-400">Billed monthly · excl. VAT</p>
-        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 15K jobs or 5K companies</p>
+        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 15K jobs or 5K company lookups</p>
         <ul class="mt-5 space-y-2.5 text-[13.5px] text-slate-600 flex-1">
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>REST API &amp; Web Explorer</span></li>
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Filtered JSONL downloads</span></li>
@@ -881,7 +867,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <div class="mt-6 flex items-baseline gap-1"><span data-price class="text-4xl font-black tracking-tight tabular-nums">€149</span><span data-price-suffix class="text-[13px] font-semibold text-slate-400">/ month</span></div>
         <p data-unit-price class="mt-2 text-[13px] font-semibold text-slate-500">€1.49 / 1K credits</p>
         <p data-billing-note class="mt-1 text-[12px] text-slate-400">Billed monthly · excl. VAT</p>
-        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 100K jobs or 33K+ companies</p>
+        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 100K jobs or 33K company lookups</p>
         <p class="mt-5 text-[12px] font-semibold text-slate-400">Everything in Starter, plus:</p>
         <ul class="mt-2.5 space-y-2.5 text-[13.5px] text-slate-600 flex-1">
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Daily Delta feed</span></li>
@@ -897,11 +883,11 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <div class="mt-6 flex items-baseline gap-1"><span data-price class="text-4xl font-black tracking-tight tabular-nums">€449</span><span data-price-suffix class="text-[13px] font-semibold text-slate-400">/ month</span></div>
         <p data-unit-price class="mt-2 text-[13px] font-semibold text-slate-500">€0.90 / 1K credits</p>
         <p data-billing-note class="mt-1 text-[12px] text-slate-400">Billed monthly · excl. VAT</p>
-        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 500K jobs or 166K+ companies</p>
+        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 500K jobs or 166K company lookups</p>
         <p class="mt-5 text-[12px] font-semibold text-slate-400">Everything in Growth, plus:</p>
         <ul class="mt-2.5 space-y-2.5 text-[13.5px] text-slate-600 flex-1">
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Daily full-index export</span></li>
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Add up to 25 companies / mo</span></li>
+          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Daily full-index export · 0 credits</span></li>
+          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>25 missing companies / mo</span></li>
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Priority email support</span></li>
         </ul>
         <a href="/account#plans" class="mt-7 min-h-11 rounded-xl border border-brand-200 bg-brand-50 px-5 py-3 text-center text-[13px] font-bold text-brand-700 hover:bg-brand-100 transition">Choose Scale →</a>
@@ -914,12 +900,12 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <div class="mt-6 flex items-baseline gap-1"><span data-price class="text-4xl font-black tracking-tight tabular-nums">€899</span><span data-price-suffix class="text-[13px] font-semibold text-slate-400">/ month</span></div>
         <p data-unit-price class="mt-2 text-[13px] font-semibold text-slate-500">€0.60 / 1K credits</p>
         <p data-billing-note class="mt-1 text-[12px] text-slate-400">Billed monthly · excl. VAT</p>
-        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 1.5M jobs or 500K companies</p>
+        <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 1.5M jobs or 500K company lookups</p>
         <p class="mt-5 text-[12px] font-semibold text-slate-400">Everything in Scale, plus:</p>
         <ul class="mt-2.5 space-y-2.5 text-[13.5px] text-slate-600 flex-1">
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Add up to 100 companies / mo</span></li>
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>48h turnaround on requests</span></li>
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Direct Slack &amp; email support</span></li>
+          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>100 missing companies / mo</span></li>
+          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>48h request priority</span></li>
+          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Slack &amp; email support</span></li>
         </ul>
         <a href="/account#plans" class="mt-7 min-h-11 rounded-xl border border-brand-200 bg-brand-50 px-5 py-3 text-center text-[13px] font-bold text-brand-700 hover:bg-brand-100 transition">Choose Business →</a>
       </article>
@@ -932,8 +918,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <p class="text-[11px] font-bold uppercase tracking-[0.14em] text-mint-400">Enterprise</p>
         <h3 class="mt-2 text-2xl font-black tracking-tight">5M+ credits / month · Custom</h3>
         <ul class="mt-4 grid sm:grid-cols-2 gap-x-6 gap-y-2 text-[13.5px] text-slate-300">
-          <li>✓ Unlimited company additions &amp; custom sources</li>
-          <li>✓ Historical backfill · 3.7M+ closures</li>
+          <li>✓ Unlimited missing-company requests &amp; custom sources</li>
+          <li>✓ Historical backfill · custom scope and availability</li>
           <li>✓ Custom volume, SLA &amp; redistribution rights</li>
           <li>✓ Dedicated engineering support</li>
         </ul>
@@ -942,51 +928,27 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     </div>
 
     <div class="reveal mt-6 rounded-2xl border border-mint-500/25 bg-mint-500/5 px-6 py-5 flex flex-wrap items-center justify-between gap-4">
-      <div><b class="text-[15px]">Start with 500 one-time trial credits</b><p class="mt-1 text-[13px] text-slate-500">Free, no card required. The trial does not renew · 2 req/s · burst 5.</p></div>
-      <button onclick="apriModale()" class="rounded-xl bg-mint-500 px-6 py-3 text-[13px] font-bold text-white hover:bg-mint-600 transition">Get a trial key →</button>
+      <div><b class="text-[15px]">Start with 500 one-time credits</b><p class="mt-1 text-[13px] text-slate-500">No credit card · No automatic renewal · 2 req/s · burst 5.</p></div>
+      <button onclick="apriModale()" class="rounded-xl bg-mint-500 px-6 py-3 text-[13px] font-bold text-white hover:bg-mint-600 transition">Start free →</button>
     </div>
     <p class="reveal mt-5 text-center text-[13px] text-slate-500 max-w-3xl mx-auto">Need extra credits? Buy one-time top-ups anytime — €4 per 1,000 credits, €40 minimum. Credits never expire and work with your active plan.</p>
 
-    <div class="plan-addons-grid reveal mt-8 gap-4">
-      <div class="lift rounded-2xl border border-slate-900/5 bg-white p-6 text-left">
-        <div class="flex items-center justify-between gap-3">
-          <div class="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-mint-500 to-brand-400 grid place-items-center shadow-md shadow-mint-500/25">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          </div>
-          <span class="rounded-lg bg-mint-500/10 text-mint-600 px-2 py-1 text-[10.5px] font-black">GROWTH+</span>
-        </div>
-        <b class="mt-4 block text-[15px] font-bold tracking-tight">Delta feed</b>
-        <p class="mt-1.5 text-[13px] text-slate-500 leading-relaxed">New, updated and closed postings since your last sync. Keep your warehouse continuously in sync.</p>
+    <div class="reveal mt-8 overflow-hidden rounded-2xl border border-slate-900/10 bg-white">
+      <div class="border-b border-slate-100 px-5 py-4">
+        <h3 class="text-[15px] font-bold tracking-tight">Delivery and limits by plan</h3>
+        <p class="mt-1 text-[12px] text-slate-500">Compare what is included before choosing a plan.</p>
       </div>
-      <div class="lift rounded-2xl border border-slate-900/5 bg-white p-6 text-left">
-        <div class="flex items-center justify-between gap-3">
-          <div class="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center shadow-md shadow-brand-500/25">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          </div>
-          <span class="rounded-lg bg-brand-50 text-brand-600 px-2 py-1 text-[10.5px] font-black">SCALE+</span>
-        </div>
-        <b class="mt-4 block text-[15px] font-bold tracking-tight">Daily bulk export</b>
-        <p class="mt-1.5 text-[13px] text-slate-500 leading-relaxed">Full daily JSONL snapshot, licensed for your active plan.</p>
-      </div>
-      <div class="lift rounded-2xl border border-slate-900/5 bg-white p-6 text-left">
-        <div class="flex items-center justify-between gap-3">
-          <div class="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-violet-500 to-pink-500 grid place-items-center shadow-md shadow-violet-500/25">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-          </div>
-          <span class="rounded-lg bg-violet-500/10 text-violet-600 px-2 py-1 text-[10.5px] font-black">ON REQUEST</span>
-        </div>
-        <b class="mt-4 block text-[15px] font-bold tracking-tight">Historical backfill</b>
-        <p class="mt-1.5 text-[13px] text-slate-500 leading-relaxed">Custom historical delivery, including more than <span data-stat="chiuse_storico">3.7M+</span> closures for trend analysis. Contact us to define scope and availability.</p>
-      </div>
-      <div class="lift rounded-2xl border border-slate-900/5 bg-white p-6 text-left">
-        <div class="flex items-center justify-between gap-3">
-          <div class="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-amber-500 to-mint-500 grid place-items-center shadow-md shadow-amber-500/25">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4M9 9h.01M9 13h.01M15 9h.01M15 13h.01"/></svg>
-          </div>
-          <span class="rounded-lg bg-amber-50 text-amber-700 px-2 py-1 text-[10.5px] font-black">SCALE+</span>
-        </div>
-        <b class="mt-4 block text-[15px] font-bold tracking-tight">Request missing companies</b>
-        <p class="mt-1.5 text-[13px] text-slate-500 leading-relaxed">Tracking a specific account list? Send us any missing company with a public career site or supported ATS and we'll add it to the daily index—with 48h priority on Business and custom sources on Enterprise.</p>
+      <div class="overflow-x-auto">
+        <table id="plan-comparison" class="w-full min-w-[760px] text-left text-[12.5px]">
+          <thead class="bg-slate-50 text-[11px] uppercase tracking-[0.08em] text-slate-500"><tr><th class="px-5 py-3">Capability</th><th class="px-4 py-3">Starter</th><th class="px-4 py-3">Growth</th><th class="px-4 py-3">Scale</th><th class="px-4 py-3">Business</th><th class="px-4 py-3">Enterprise</th></tr></thead>
+          <tbody class="divide-y divide-slate-100 text-slate-600">
+            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">REST API &amp; Web Explorer</th><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td></tr>
+            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Delta feed</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td></tr>
+            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Daily full-index JSONL export</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">Included · 0 credits</td><td class="px-4 py-3.5">Included · 0 credits</td><td class="px-4 py-3.5">Included · 0 credits</td></tr>
+            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Missing-company requests</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">25 / month</td><td class="px-4 py-3.5">100 / month · 48h priority</td><td class="px-4 py-3.5">Unlimited · custom sources</td></tr>
+            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Historical backfill</th><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">Custom scope</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -994,134 +956,33 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
 
 <section id="faq" class="py-20 border-t border-slate-900/5 dotgrid">
   <div class="max-w-4xl mx-auto px-6">
-    <p class="reveal text-center text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Before you ask</p>
-    <h2 class="reveal text-4xl font-black tracking-tight text-center mb-4">The questions every buyer asks</h2>
-    <p class="reveal text-center text-lg text-slate-600 max-w-2xl mx-auto mb-10">Direct answers on credits, freshness, missing companies, and compliance—no sales call required.</p>
+    <p class="reveal text-center text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">FAQ</p>
+    <h2 class="reveal text-4xl font-extrabold tracking-tight text-center mb-4">Frequently asked questions</h2>
+    <p class="reveal text-center text-lg text-slate-600 max-w-2xl mx-auto mb-10">Credits, delivery formats, freshness, company requests and data sources.</p>
     <div class="reveal space-y-3">
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-1" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-1">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">01</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">What happens when my credits run out?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-1" class="faq-panel" role="region" aria-labelledby="faq-trigger-1">
-          <div>
-            <div class="px-5 pb-6 sm:px-6">
-              <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Calls return HTTP 429 until you add credits. The 500-credit trial is one-time and does not renew. Resume immediately with a recurring plan or a one-time top-up.</p>
-              <div class="mt-5 rounded-xl border border-slate-100 bg-gradient-to-r from-slate-50 to-brand-50/50 px-4 py-3">
-                <span class="text-[10px] font-black uppercase tracking-[0.14em] text-mint-600">In practice</span>
-                <p class="mt-1 text-[13px] text-slate-500 leading-relaxed">You scale up when you choose to, not when a vendor decides for you — and your pipeline stays predictable.</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <h3><button id="faq-trigger-1" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-1"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">01</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">What happens when my credits run out?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-1" class="faq-panel" role="region" aria-labelledby="faq-trigger-1"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Calls return HTTP 429 until you add credits. The 500-credit trial is one-time and does not renew. Resume with a monthly or annual plan, or buy a one-time top-up.</p></div></div></div>
       </article>
-
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-2" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-2">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">02</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">Which formats do you deliver?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-2" class="faq-panel" role="region" aria-labelledby="faq-trigger-2">
-          <div>
-            <div class="px-5 pb-6 sm:px-6">
-              <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">A versioned JSON API with cursor pagination for live queries, daily JSONL bulk exports for the full corpus, and a delta feed — new, updated, closed — so your copy of the index stays in sync without re-crawling it.</p>
-              <div class="mt-5 rounded-xl border border-slate-100 bg-gradient-to-r from-slate-50 to-brand-50/50 px-4 py-3">
-                <span class="text-[10px] font-black uppercase tracking-[0.14em] text-mint-600">In practice</span>
-                <p class="mt-1 text-[13px] text-slate-500 leading-relaxed">One key covers all three. New fields are additive; privacy-driven removals are deliberate and disclosed.</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <h3><button id="faq-trigger-2" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-2"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">02</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">Which formats do you deliver?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-2" class="faq-panel" role="region" aria-labelledby="faq-trigger-2"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">One API key covers the versioned JSON API with cursor pagination, daily JSONL bulk exports, and the delta feed for new, updated and closed postings. New fields are additive; privacy-driven removals are disclosed.</p></div></div></div>
       </article>
-
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-3" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-3">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">03</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How fresh is the data?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-3" class="faq-panel" role="region" aria-labelledby="faq-trigger-3">
-          <div>
-            <div class="px-5 pb-6 sm:px-6">
-              <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">The index is rebuilt every morning, directly from the employers' own boards. Closures are verified on the page, never inferred from age.</p>
-              <div class="mt-5 rounded-xl border border-slate-100 bg-gradient-to-r from-slate-50 to-brand-50/50 px-4 py-3">
-                <span class="text-[10px] font-black uppercase tracking-[0.14em] text-mint-600">In practice</span>
-                <p class="mt-1 text-[13px] text-slate-500 leading-relaxed">A posting marked closed is a posting that is gone — that is the ground truth your risk models can rely on.</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <h3><button id="faq-trigger-3" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-3"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">03</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How fresh is the data, and what does closed mean?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-3" class="faq-panel" role="region" aria-labelledby="faq-trigger-3"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">The index is rebuilt every morning from employer career systems and public employment portals. Closed means the posting was no longer available when Nivult checked the source; it does not necessarily mean the role was filled.</p></div></div></div>
       </article>
-
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-4" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-4">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">04</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How does pricing work?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-4" class="faq-panel" role="region" aria-labelledby="faq-trigger-4">
-          <div>
-            <div class="px-5 pb-6 sm:px-6">
-              <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Credits only deduct when a query returns data: 1 credit per job and 3 per company. Empty searches cost 0 credits. Start with 500 one-time trial credits, no card required. Plans renew monthly or annually, with two months free on annual billing. Top-ups cost €4 per 1,000 credits (€40 minimum), never expire, and work with your active plan.</p>
-            </div>
-          </div>
-        </div>
+        <h3><button id="faq-trigger-4" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-4"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">04</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do credits and billing work?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-4" class="faq-panel" role="region" aria-labelledby="faq-trigger-4"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Daily full-index exports are included on Scale and above. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights.</p></div></div></div>
       </article>
-
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-5" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-5">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">05</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">What if a company I want to track is missing?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-5" class="faq-panel" role="region" aria-labelledby="faq-trigger-5">
-          <div><div class="px-5 pb-6 sm:px-6">
-            <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Scale includes up to 25 missing-company requests per month for public career sites and supported ATS sources. Business adds up to 100 requests per month with 48h priority. Enterprise covers unlimited company additions and custom sources.</p>
-          </div></div>
-        </div>
+        <h3><button id="faq-trigger-5" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-5"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">05</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">What if a company I want to track is missing?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-5" class="faq-panel" role="region" aria-labelledby="faq-trigger-5"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Scale includes 25 missing-company requests per month for public career sites and supported ATS sources. Business includes 100 requests per month with 48h priority. Enterprise covers unlimited missing-company requests and custom sources.</p></div></div></div>
       </article>
-
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-6" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-6">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">06</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">Is the data GDPR-compliant and legally sourced?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-6" class="faq-panel" role="region" aria-labelledby="faq-trigger-6">
-          <div><div class="px-5 pb-6 sm:px-6">
-            <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Nivult collects public business data from official employer career systems, public employment portals and official company registries. API responses and exports exclude candidate and personal-contact PII. A DPA is available on request, with documented sources and field-level provenance where available.</p>
-            <a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="mt-4 inline-flex min-h-11 items-center text-[13px] font-bold text-brand-600">Request the DPA →</a>
-          </div></div>
-        </div>
-      </article>
-
-      <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
-        <h3>
-          <button id="faq-trigger-7" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-7">
-            <span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">07</span>
-            <span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do API, Web Explorer, and Filtered Exports consume credits?</span>
-            <span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span>
-          </button>
-        </h3>
-        <div id="faq-panel-7" class="faq-panel" role="region" aria-labelledby="faq-trigger-7">
-          <div><div class="px-5 pb-6 sm:px-6">
-            <p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">One unified rate applies across API, Web Explorer, and Filtered Exports: 1 credit per job and 3 credits per company returned or downloaded. Empty searches cost 0 credits. Daily full-index exports are included on Scale and above.</p>
-          </div></div>
-        </div>
+        <h3><button id="faq-trigger-6" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-6"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">06</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do you handle data sourcing and GDPR?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
+        <div id="faq-panel-6" class="faq-panel" role="region" aria-labelledby="faq-trigger-6"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Nivult collects business data from employer career systems, public employment portals, official registries and licensed third-party providers. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text. Sources and provenance for selected fields are documented, and a DPA is available on request.</p><a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="mt-4 inline-flex min-h-11 items-center text-[13px] font-bold text-brand-600">Request the DPA →</a></div></div></div>
       </article>
     </div>
   </div>
@@ -1137,19 +998,19 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       <div class="relative">
         <span class="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-white/5 backdrop-blur px-4 py-1.5 text-[13px] font-semibold text-slate-300">
           <span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span>
-          <b class="text-mint-400 tabular-nums" data-stat="nuove_24h">100K+</b>&nbsp;new postings in the last 24 hours
+          <span><b class="text-mint-400 tabular-nums">6.4M+</b> active job postings</span>
         </span>
-        <h2 class="mt-6 text-4xl sm:text-5xl font-black tracking-tight text-white">See your market <span class="bg-gradient-to-r from-brand-400 via-violet-400 to-mint-400 bg-clip-text text-transparent">before it moves.</span></h2>
-        <p class="mt-5 text-lg text-slate-400 max-w-xl mx-auto leading-relaxed">Trial key with real credits, a sample export to inspect, and a human who answers. If the data doesn't survive your audit, you walk away.</p>
-        <div class="mt-9 flex flex-wrap justify-center gap-4">
-          <button onclick="apriModale()" class="rounded-xl bg-white px-8 py-4 font-bold text-slate-900 hover:scale-[1.03] transition shadow-xl shadow-white/10">Get a trial key →</button>
-          <a href="#data" class="rounded-xl border border-white/20 px-8 py-4 font-bold text-white hover:bg-white/10 transition">Explore the live index</a>
-          <a href="/booking" class="rounded-xl border border-white/20 px-8 py-4 font-bold text-white hover:bg-white/10 transition">Book a call →</a>
+        <h2 class="mt-6 text-4xl sm:text-5xl font-extrabold tracking-tight text-white">Test Nivult on your own queries.</h2>
+        <p class="mt-5 text-lg text-slate-400 max-w-xl mx-auto leading-relaxed">Download 500 real records without an account, or get a free 500-credit API key and run your first query in minutes.</p>
+        <div class="mt-9 flex flex-wrap items-center justify-center gap-4">
+          <button onclick="apriModale()" class="rounded-xl bg-white px-8 py-4 font-bold text-slate-900 hover:scale-[1.03] transition shadow-xl shadow-white/10">Start free with 500 credits →</button>
+          <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="rounded-xl border border-white/20 px-8 py-4 font-bold text-white hover:bg-white/10 transition">Download a free sample</a>
+          <a href="/booking" class="px-3 py-3 font-bold text-slate-300 underline decoration-white/30 underline-offset-4 hover:text-white transition">Book a call →</a>
         </div>
         <div class="mt-7 flex flex-wrap justify-center gap-x-6 gap-y-2 text-[13px] text-slate-400">
-          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>No credit card required</span>
-          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>Live index access</span>
-          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>Answer within one business day</span>
+          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>No credit card</span>
+          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>No automatic renewal</span>
+          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>Answers within one business day</span>
         </div>
       </div>
     </div>
@@ -1164,16 +1025,18 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
         <img src="brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
-        <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">The hiring market, measured at the source, with declared coverage and selected provenance metadata.</p>
+        <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">Job postings and company data with daily updates, published field coverage, and sources for selected fields.</p>
       </div>
       <div>
         <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Product</p>
         <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="#data" class="hover:text-white transition">The data</a></li>
-          <li><a href="#coverage" class="hover:text-white transition">Coverage</a></li>
+          <li><a href="#data" class="hover:text-white transition">Datasets</a></li>
+          <li><a href="#changes" class="hover:text-white transition">Delta feed</a></li>
+          <li><a href="#coverage" class="hover:text-white transition">Field coverage</a></li>
           <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
           <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
           <li><a href="#api" class="hover:text-white transition">API</a></li>
+          <li><a href="/openapi.json" class="hover:text-white transition">OpenAPI 3.1 JSON</a></li>
           <li><a href="#pricing" class="hover:text-white transition">Pricing</a></li>
         </ul>
       </div>
@@ -1194,7 +1057,6 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         </ul>
       </div>
     </div>
-    <p class="mt-10 max-w-3xl text-[12px] leading-relaxed text-slate-500">Selected company firmographics include data from People Data Labs, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">CC BY 4.0</a>.</p>
     <div class="mt-14 pt-7 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-500">
       <span>© 2026 Nivult — hiring and company intelligence</span>
       <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span><span class="font-semibold text-slate-300">Live index</span><span class="text-slate-500">· updated daily</span></span>
@@ -1283,7 +1145,7 @@ const EVENTI=[
  ["NEW","TIG Welder · Brisbane","mint"],
 ];
 const tt=document.getElementById('tick-track');
-const badge={mint:'bg-mint-500/15 text-mint-400',brand:'bg-brand-500/15 text-brand-400',grey:'bg-white/10 text-slate-400'};
+const badge={mint:'bg-mint-500/15 text-mint-400',brand:'bg-brand-500/15 text-brand-200',grey:'bg-white/10 text-slate-400'};
 [...EVENTI,...EVENTI].forEach(([t,txt,c])=>{
   const d=document.createElement('div');
   d.className='flex items-center gap-3 py-2.5 border-b border-white/5';
@@ -1293,23 +1155,23 @@ const badge={mint:'bg-mint-500/15 text-mint-400',brand:'bg-brand-500/15 text-bra
 
 const API_DEMO="https://api.nivult.com/v1/demo/tecnologie";
 const AZIENDE=[
- {nome:"Hidden company",dominio:null,size:"10001+",paese:"US",tecnologie:["Python","SAP","C++","Excel"]},
- {nome:"Hidden company",dominio:null,size:"10001+",paese:"US",tecnologie:["Python","SAP","CRM","Excel"]},
- {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"US",tecnologie:["C#","C++","Python","Git"]},
- {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"FR",tecnologie:["HACCP","Mercalys","chariot élévateur"]},
- {nome:"Hidden company",dominio:null,size:"5001+",paese:"FR",tecnologie:["Agirc","Arrco","Ircantec"]},
- {nome:"Hidden company",dominio:null,size:"11-50",paese:"FR",tecnologie:["cône beam","Medit","3Shape"]},
- {nome:"Hidden company",dominio:null,size:"201-500",paese:"PH",tecnologie:["COBOL","SQL","Control-M"]},
- {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"US",tecnologie:["EPIC","EMR","IV pumps"]},
- {nome:"Hidden company",dominio:null,size:"11-50",paese:"AU",tecnologie:["MIG","TIG welding"]},
- {nome:"Hidden company",dominio:null,size:"501-1000",paese:"CA",tecnologie:["Excel","Word","Outlook"]},
- {nome:"Hidden company",dominio:null,size:"1001-5000",paese:"US",tecnologie:["Excel","PowerPoint","Word"]},
- {nome:"Hidden company",dominio:null,size:"10001+",paese:"FR",tecnologie:["SAP","Excel","Power BI"]}
+ {nome:"Hidden company",dominio:null,size:"10001+",paese:"US",tecnologie:["Python","SAP","Snowflake","Excel"]},
+ {nome:"Hidden company",dominio:null,size:"10001+",paese:"US",tecnologie:["Salesforce","SAP","Power BI","Excel"]},
+ {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"US",tecnologie:["Kubernetes","Python","Terraform","PostgreSQL"]},
+ {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"FR",tecnologie:["SAP","Snowflake","Power BI"]},
+ {nome:"Hidden company",dominio:null,size:"5001+",paese:"FR",tecnologie:["Workday","ServiceNow","SAP"]},
+ {nome:"Hidden company",dominio:null,size:"11-50",paese:"FR",tecnologie:["Kubernetes","Terraform","PostgreSQL"]},
+ {nome:"Hidden company",dominio:null,size:"201-500",paese:"PH",tecnologie:["Python","PostgreSQL","ServiceNow"]},
+ {nome:"Hidden company",dominio:null,size:"5001-10000",paese:"US",tecnologie:["Workday","SAP","Salesforce"]},
+ {nome:"Hidden company",dominio:null,size:"11-50",paese:"AU",tecnologie:["Python","Snowflake","Kubernetes"]},
+ {nome:"Hidden company",dominio:null,size:"501-1000",paese:"CA",tecnologie:["Power BI","Snowflake","Excel"]},
+ {nome:"Hidden company",dominio:null,size:"1001-5000",paese:"US",tecnologie:["PostgreSQL","Python","Kubernetes"]},
+ {nome:"Hidden company",dominio:null,size:"10001+",paese:"FR",tecnologie:["SAP","Power BI","Salesforce"]}
 ];
-const SUGS=["SAP","Python","Excel","HACCP","COBOL","EPIC","TIG welding","C++"];
+const SUGS=["SAP","Snowflake","Python","Salesforce","Kubernetes","Power BI","Workday","PostgreSQL"];
 const OFFERTE=[
  {t:"Data Engineer",a:"Hidden company",dove:"Paris · FR",rem:"hybrid",tec:["Python","Snowflake","dbt","Airflow"]},
- {t:"PR and Marketing Executive",a:"Hidden company",dove:"London · GB",rem:"hybrid",tec:["Instagram","LinkedIn"]},
+ {t:"PR and Marketing Executive",a:"Hidden company",dove:"London · GB",rem:"hybrid",tec:["Salesforce","HubSpot"]},
  {t:"Personal Assistant to the CEO",a:"Hidden company",dove:"London · GB",rem:"hybrid",tec:["Google Workspace","Microsoft Office"]},
  {t:"Freelance Producer & Editor (audio/video)",a:"Hidden company",dove:"London · GB",rem:"remote",tec:["Audition","Descript","Premiere Pro","Reels"]},
  {t:"Early Childhood Educator",a:"Hidden company",dove:"Sydney · AU",rem:"onsite",tec:[]},
@@ -1320,7 +1182,7 @@ const OFFERTE=[
  {t:"Analista de Contratos Pleno",a:"Hidden company",dove:"Guarulhos · BR",rem:"onsite",tec:["CLM","Excel","Power BI","SharePoint"]},
  {t:"Seasonal Stock Associate",a:"Hidden company",dove:"Mercedes · US",rem:"onsite",tec:[]},
  {t:"Intern — Youth Programs",a:"Hidden company",dove:"Jacksonville · US",rem:"onsite",tec:[]},
- {t:"Nurse Practitioner",a:"Hidden company",dove:"Springfield · US",rem:"onsite",tec:["EPIC","EMR","IV pumps"]},
+ {t:"Nurse Practitioner",a:"Hidden company",dove:"Springfield · US",rem:"onsite",tec:["EPIC","EMR","Workday"]},
  {t:"COBOL Developer",a:"Hidden company",dove:"Quezon City · PH",rem:"onsite",tec:["COBOL","SQL","Control-M"]},
  {t:"TIG Welder",a:"Hidden company",dove:"Brisbane · AU",rem:"onsite",tec:["MIG","TIG welding"]},
  {t:"Line Cook",a:"Hidden company",dove:"Lyon · FR",rem:"onsite",tec:["HACCP"]}
@@ -1372,7 +1234,7 @@ async function mostraLive(f,seq){
         <div class="flex gap-1.5"><span class="rounded-lg px-2 py-0.5 text-[11.5px] font-bold bg-slate-100">████</span><span class="rounded-lg px-2 py-0.5 text-[11.5px] font-bold bg-slate-100">█████</span></div>
       </div>
       <div class="absolute inset-0 grid place-items-center bg-white/55 backdrop-blur-[2px]">
-        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-4 py-2 text-[12.5px] font-bold text-white shadow-lg shadow-brand-500/25 hover:bg-brand-600 transition">The full list unlocks with a trial key</button>
+        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-4 py-2 text-[12.5px] font-bold text-white shadow-lg shadow-brand-500/25 hover:bg-brand-600 transition">Sign in to view all companies</button>
       </div>
     </div>` : '';
   ris.innerHTML = chiare + sfocate;
@@ -1380,8 +1242,8 @@ async function mostraLive(f,seq){
 function rigaOff(o){
   const f=(q.value||"").toLowerCase().trim();
   return `<div class="demo-row flex items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/60 px-4 py-3">
-    <div><b class="text-[14.5px]">${o.t}</b><div class="text-[12.5px] text-slate-500">${o.a} · ${o.dove} · ${o.rem}</div></div>
-    <div class="demo-tech flex flex-wrap justify-end gap-1.5">${o.tec.map(t=>`<span class="rounded-lg px-2 py-0.5 text-[11.5px] font-bold ${f&&t.toLowerCase().includes(f)?'bg-amber-100 text-amber-700 ring-1 ring-amber-300':'bg-mint-500/10 text-mint-600'}">${t}</span>`).join('')}</div>
+    <div><b class="text-[14.5px]">${escDemo(o.t)}</b><div class="text-[12.5px] text-slate-500">${escDemo([o.a,o.dove,o.rem].filter(Boolean).join(' · '))}</div></div>
+    <div class="demo-tech flex flex-wrap justify-end gap-1.5">${o.tec.map(t=>`<span class="rounded-lg px-2 py-0.5 text-[11.5px] font-bold ${f&&t.toLowerCase().includes(f)?'bg-amber-100 text-amber-700 ring-1 ring-amber-300':'bg-mint-500/10 text-mint-600'}">${escDemo(t)}</span>`).join('')}</div>
   </div>`;
 }
 function mostraOfferte(f){
@@ -1394,7 +1256,7 @@ function mostraOfferte(f){
     <div class="relative rounded-xl border border-slate-100 overflow-hidden">
       <div class="blur-sm select-none pointer-events-none px-4 py-3"><b class="text-[14.5px]">████████████</b><div class="text-[12.5px] text-slate-500">████ · ████████</div></div>
       <div class="absolute inset-0 grid place-items-center bg-white/55 backdrop-blur-[2px]">
-        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-4 py-2 text-[12.5px] font-bold text-white shadow-lg shadow-brand-500/25 hover:bg-brand-600 transition">The full index unlocks with a trial key</button>
+        <button onclick="apriModale()" class="rounded-lg bg-brand-500 px-4 py-2 text-[12.5px] font-bold text-white shadow-lg shadow-brand-500/25 hover:bg-brand-600 transition">Sign in to view all postings</button>
       </div>
     </div>`:'';
   ris.innerHTML=trovate.length?chiare+sfocata
@@ -1409,8 +1271,8 @@ function dipingeTab(){
   tabTec.setAttribute('aria-selected',String(modoDemo==="tec"));
   tabOff.setAttribute('aria-selected',String(modoDemo==="off"));
 }
-tabTec.onclick=()=>{modoDemo="tec";dipingeTab();q.placeholder="Type a technology, from SAP to forklift…";cerca(q.value);};
-tabOff.onclick=()=>{modoDemo="off";dipingeTab();q.placeholder="Type a role, a city, a technology…";cerca(q.value);};
+tabTec.onclick=()=>{modoDemo="tec";dipingeTab();q.placeholder="Try SAP, Snowflake, Python or Salesforce…";cerca(q.value);};
+tabOff.onclick=()=>{modoDemo="off";dipingeTab();q.placeholder="Try Data Engineer or Registered Nurse…";cerca(q.value);};
 function cerca(f){
   const seq=++demoSeq;
   spin.classList.remove('hidden');
@@ -1435,7 +1297,7 @@ mostraLocale('');
 const azienda={company:"Danone",domain:"danone.com",industry:"Food & Beverage",industry_source:"sirene",
   size_range:"10001+",size_range_source:"pdl",
   headquarters:{city:"Paris",country:"FR",source:"sirene"},legal_name:"DANONE SA",legal_form:"société anonyme",
-  founded:"1919-01-01",founded_source:"pdl (year only)",active_jobs:980,
+  founded:"1919",founded_source:"pdl",active_jobs:980,
   technologies:[{technology:"SAP",active_jobs:41,first_verified_at:"2026-03-02",last_verified_at:"2026-11-20"},{technology:"Excel",active_jobs:38}]};
 const offerta={title:"Data Engineer",ats:"greenhouse",company_slug:"danone",company:"Danone",company_domain:"danone.com",source_type:"direct",country:"FR",city:"Paris",
   seniority:"mid",employment_type:"full_time",remote:"hybrid",language:"fr",category:"Data & Analytics",
@@ -1443,11 +1305,13 @@ const offerta={title:"Data Engineer",ats:"greenhouse",company_slug:"danone",comp
   has_salary:false,salary_is_estimate:true,salary_estimate_min:42000,salary_estimate_median:49000,salary_estimate_max:56000,
   salary_estimate_currency:"EUR",salary_estimate_basis:"Nivult benchmark: illustrative example",
   technologies:["Python","Snowflake","dbt","Airflow"],posted_at:"2026-09-21T09:00:00+00:00",
-  job_sources:[{id:"6c2c38de-7bb4-4f1e-b72b-92df9a0d06f1",ats:"lever",company_slug:"danone",url:"https://jobs.lever.co/danone/example",posted_at:"2026-09-21T09:00:00+00:00",status:"active"}]};
-function render(id,obj){document.getElementById(id).innerHTML=JSON.stringify(obj,null,1)
-  .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+  job_sources:[{id:"6c2c38de-7bb4-4f1e-b72b-92df9a0d06f1",ats:"lever",company_slug:"danone",url:"https://jobs.lever.co/danone/example",posted_at:"2026-09-22T14:30:00+00:00",status:"active"}]};
+function render(id,obj){document.getElementById(id).innerHTML=JSON.stringify(obj,null,2)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
   .replace(/&quot;([^&]+)&quot;:/g,'<span class="k">"$1"</span>:')
   .replace(/: &quot;(.*?)&quot;/g,': <span class="s">"$1"</span>')
+  .replace(/(^[ \t]*)&quot;([^&]+)&quot;(?=,?$)/gm,'$1<span class="s">"$2"</span>')
+  .replace(/: (true|false|null)(?=,|$)/gm,': <span class="b">$1</span>')
   .replace(/: (\d[\d.]*)/g,': <span class="n">$1</span>');}
 render('json-azienda',azienda);render('json-offerta',offerta);
 
@@ -1455,6 +1319,12 @@ render('json-azienda',azienda);render('json-offerta',offerta);
 function copiaJson(id,btn){
   navigator.clipboard.writeText(document.getElementById(id).innerText).then(()=>{
     btn.textContent='Copied ✓';setTimeout(()=>btn.textContent='Copy',1600);});
+}
+function toggleSchema(id,btn){
+  const expanded=btn.getAttribute('aria-expanded')!=='true';
+  document.getElementById(id).classList.toggle('is-expanded',expanded);
+  btn.setAttribute('aria-expanded',String(expanded));
+  btn.textContent=expanded?'Collapse schema ↑':'View full schema ↓';
 }
 
 const NOMI_COP={category:"Job family",management_level:"Management level",remote:"Remote policy",
@@ -1464,29 +1334,30 @@ skills:"Skills",benefits:"Benefits",technologies:"Technologies (rolling fill)",
 salary_text:"Salary, as written",department:"Department",shift_schedule:"Shift schedule",
 work_hours:"Working hours",salary_observed:"Salary, declared by the employer",summary:"Summary",
 valid_through:"Application deadline",job_sources:"Corroborating sources"};
-const copFallback=[["category",97.5],["description",96.0],["language",92.0],["country",89.5],
-["employment_type",81.0],["management_level",86.5],["skills",69.7],["salary_estimate",57.6],
-["seniority",53.4],["remote",51.7],["state",56.0],["geo",48.1],["benefits",36.6],
-["valid_through",35.5],["technologies",28.5],["salary_observed",23.4],["salary_text",19.4],
-["department",10.9],["shift_schedule",10.9],["work_hours",11.1],["job_sources",1.9],["summary",1.0]];
+const copFallback=[["category",97.5],["description",96.4],["language",92.4],["country",89.5],
+["employment_type",80.9],["management_level",97.2],["skills",69.8],["salary_estimate",57.3],
+["seniority",53.1],["remote",51.3],["state",63.7],["geo",54.4],["benefits",40.8],
+["valid_through",42.1],["technologies",28.3],["salary_observed",23.7],["salary_text",22.2],
+["department",10.8],["shift_schedule",12.1],["work_hours",12.5],["job_sources",1.9],["summary",1.0]].sort((a,b)=>b[1]-a[1]);
 const NOMI_COP_AZ={country:"Country",domain:"Domain",website:"Website",
 industry:"Industry (with source)",size_range:"Size band",employees:"Headcount",
 legal_name:"Legal name",legal_form:"Legal form",registration_id:"Registration number",
 founded:"Founded",headquarters:"Headquarters",description:"Description",
 technologies:"Technology stack",top_skills:"Top skills",locations:"Locations",
 external_urls:"External profiles",lei:"LEI",languages:"Languages",keywords:"Keywords"};
-const copAzFallback=[["headquarters",93.9],["locations",92.6],["languages",92.3],
-["technologies",78.7],["country",78.3],["top_skills",78.2],["industry",67.8],["website",66.5],
-["size_range",54.5],["description",45.6],["founded",43.9],["employees",14.8],
-["legal_name",8.6],["registration_id",8.6],["legal_form",8.4],["external_urls",5.7],["lei",0.5]];
+const copAzFallback=[["headquarters",95.2],["locations",94.5],["languages",94.4],
+["technologies",67.0],["country",96.7],["top_skills",79.7],["industry",67.2],["website",64.2],
+["size_range",53.7],["description",44.9],["founded",43.3],["employees",14.4],
+["legal_name",8.7],["registration_id",8.7],["legal_form",8.5],["external_urls",6.2],["lei",0.4]].sort((a,b)=>b[1]-a[1]);
 const tb=document.getElementById('tab-copertura');
 const tbAz=document.getElementById('tab-copertura-az');
 function fasciaColore(v){
-  if(v>=70)return["#3b6ef6","#0fbf9a","bg-mint-500/10 text-mint-600","Solid coverage"];
-  if(v>=30)return["#8b5cf6","#3b6ef6","bg-brand-50 text-brand-600","Filling in"];
-  return["#cbd5e1","#94a3b8","bg-slate-100 text-slate-500","Declared gap"];
+  if(v>=70)return["#3b6ef6","#0fbf9a","bg-mint-500/10 text-mint-600","High (70–100%)"];
+  if(v>=30)return["#8b5cf6","#3b6ef6","bg-brand-50 text-brand-600","Partial (30–69%)"];
+  return["#cbd5e1","#94a3b8","bg-slate-100 text-slate-500","Sparse (<30%)"];
 }
 function disegnaCopertura(righe, tbody, nomi){
+  righe=[...righe].sort((a,b)=>Number(b[1])-Number(a[1]));
   tbody.innerHTML="";
   let fasciaPre=null;
   righe.forEach(([tecnico,v],i)=>{
@@ -1571,34 +1442,12 @@ document.addEventListener('keydown',event=>{
 });
 addEventListener('resize',()=>{if(window.innerWidth>900)setMenu(false);});
 
-function statsCompatte(key,value){
-  const n=Number(value);
-  if(!Number.isFinite(n)||n<0)return null;
-  if(key==='offerte'||key==='chiuse_storico')return (Math.floor(n/100000)/10).toFixed(1)+'M+';
-  if(['nuove_24h','cambiamenti_24h'].includes(key))return Math.floor(n/1000).toLocaleString('en-US')+'K+';
-  if(key==='aziende')return (Math.floor(n/1000)*1000).toLocaleString('en-US')+'+';
-  if(key==='paesi')return (Math.floor(n/10)*10).toLocaleString('en-US')+'+';
-  if(key==='piattaforme')return String(Math.floor(n));
-  return null;
-}
-async function aggiornaStatsLive(){
-  if(!['nivult.com','www.nivult.com'].includes(location.hostname))return;
-  try{
-    const r=await fetch('https://api.nivult.com/v1/demo/stats',{signal:AbortSignal.timeout(6000)});
-    if(!r.ok)return;
-    const stats=await r.json();
-    document.querySelectorAll('[data-stat]').forEach(el=>{
-      const value=statsCompatte(el.dataset.stat,stats[el.dataset.stat]);
-      if(value!==null)el.textContent=value;
-    });
-  }catch(e){}
-}
-aggiornaStatsLive();
-
 const pill=document.getElementById('pill-booking');
 function aggiornaPill(){
   if(!pill)return;
-  const on=scrollY>240&&!document.body.classList.contains('menu-open');
+  const finalCta=document.getElementById('contact');
+  const nearFinal=finalCta&&finalCta.getBoundingClientRect().top<innerHeight*.8;
+  const on=scrollY>240&&innerWidth>768&&!document.body.classList.contains('menu-open')&&!nearFinal;
   document.body.classList.toggle('floating-active',on);
   pill.classList.toggle('opacity-0',!on);
   pill.classList.toggle('translate-y-4',!on);

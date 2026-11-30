@@ -1,0 +1,3 @@
+# Vendored third-party assets are reviewed as immutable artifacts.
+vetrina/docs/standalone.js binary
+vetrina/docs/style.css binary

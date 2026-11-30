@@ -1223,7 +1223,10 @@ def demo_stats() -> dict:
                     "cambiamenti_24h": cambiamenti,
                     "chiuse_storico": v.get("chiuse_storico"),
                     "copertura": m.get("coverage") or {},
-                    "copertura_aziende": m.get("coverage_aziende") or {}}
+                    "copertura_aziende": m.get("coverage_aziende") or {},
+                    "export_date": m.get("date"),
+                    "jobs_rows": m.get("rows"),
+                    "companies_rows": m.get("companies_rows")}
     except (OSError, ValueError, TypeError, json.JSONDecodeError, duckdb.Error) as exc:
         log.debug("demo stats fallback: %s", exc)
     try:
@@ -1246,6 +1249,7 @@ def demo_stats() -> dict:
                     "SELECT chiave, valore FROM copertura").fetchall()
             cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
             cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
+            export_meta = _meta()
             return {"offerte": sal["offerte_attive"],
                     "aziende": sal.get("aziende_con_offerte"),
                     "paesi": sal.get("paesi"),
@@ -1257,7 +1261,10 @@ def demo_stats() -> dict:
                     "chiuse_storico": (d.get("v", {}).get("magazzino", {})
                                        .get("storico_chiuse")),
                     "copertura": cop,
-                    "copertura_aziende": cop_az}
+                    "copertura_aziende": cop_az,
+                    "export_date": export_meta.get("data_export"),
+                    "jobs_rows": export_meta.get("offerte"),
+                    "companies_rows": export_meta.get("aziende")}
     except (OSError, ValueError, TypeError, json.JSONDecodeError, duckdb.Error) as exc:
         log.debug("demo stats fallback: %s", exc)
     with _lock:
@@ -1277,12 +1284,16 @@ def demo_stats() -> dict:
             "SELECT chiave, valore FROM copertura").fetchall()
     cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
     cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
+    export_meta = _meta()
     return {"offerte": offerte, "aziende": aziende,
             "paesi": paesi, "piattaforme": piattaforme,
             "nuove_24h": nuove, "cambiamenti_24h": cambiamenti,
             "chiuse_storico": None,
             "copertura": cop,
-            "copertura_aziende": cop_az}
+            "copertura_aziende": cop_az,
+            "export_date": export_meta.get("data_export"),
+            "jobs_rows": export_meta.get("offerte"),
+            "companies_rows": export_meta.get("aziende")}
 
 
 def _inizio_retention_delta() -> dt.datetime | None:

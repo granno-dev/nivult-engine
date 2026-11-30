@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -17,7 +18,36 @@ ROOT = Path(__file__).resolve().parents[1]
 HTML_PATH = ROOT / "vetrina" / "index.html"
 HTML = HTML_PATH.read_text()
 ARTIFACTS = Path(os.environ.get("NIVULT_LANDING_ARTIFACTS", "/tmp/nivult-landing-artifacts"))
-VIEWPORTS = [(375, 812), (390, 844), (768, 1024), (1280, 800), (1440, 900)]
+VIEWPORTS = [(375, 812), (390, 844), (768, 1024), (1024, 768), (1280, 800), (1440, 900)]
+DEMO_STATS = {
+    "offerte": 6453175,
+    "aziende": 72760,
+    "paesi": 243,
+    "piattaforme": 66,
+    "nuove_24h": 1777,
+    "cambiamenti_24h": 90952,
+    "chiuse_storico": None,
+    "export_date": "2026-11-30",
+    "jobs_rows": 6453175,
+    "companies_rows": 72760,
+    "copertura": {
+        "salary_observed": 23.7, "salary_estimate": 57.3, "description": 96.4,
+        "language": 92.4, "category": 97.5, "country": 89.5, "skills": 69.8,
+        "employment_type": 80.9, "seniority": 53.1, "remote": 51.3,
+        "technologies": 28.3, "summary": 1.0, "benefits": 40.8,
+        "shift_schedule": 12.1, "work_hours": 12.5, "management_level": 97.2,
+        "valid_through": 42.1, "state": 63.7, "geo": 54.4, "job_sources": 1.9,
+        "department": 10.8, "salary_text": 22.2,
+    },
+    "copertura_aziende": {
+        "country": 96.7, "domain": 74.1, "website": 64.2, "industry": 67.2,
+        "size_range": 53.7, "employees": 14.4, "legal_name": 8.7,
+        "legal_form": 8.5, "registration_id": 8.7, "founded": 43.3,
+        "headquarters": 95.2, "description": 44.9, "technologies": 67.0,
+        "top_skills": 79.7, "locations": 94.5, "external_urls": 6.2,
+        "lei": 0.4, "languages": 94.4,
+    },
+}
 
 
 class Scripts(HTMLParser):
@@ -47,6 +77,14 @@ class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def translate_path(self, path):
+        raw = super().translate_path(path)
+        if os.path.exists(raw):
+            return raw
+        clean = path.split("?", 1)[0].split("#", 1)[0]
+        candidate = super().translate_path(clean) + ".html"
+        return candidate if os.path.isfile(candidate) else raw
+
 
 def source(start: str, end: str) -> str:
     return HTML[HTML.index(start):HTML.index(end, HTML.index(start))]
@@ -62,7 +100,7 @@ class LandingSourceTest(unittest.TestCase):
             if script["type"] == "application/ld+json":
                 data = json.loads(script["text"])
                 faq = next(item for item in data["@graph"] if item["@type"] == "FAQPage")
-                self.assertEqual(len(faq["mainEntity"]), 7)
+                self.assertEqual(len(faq["mainEntity"]), 6)
                 continue
             result = subprocess.run(
                 ["node", "--check"], input=script["text"], text=True,
@@ -95,31 +133,82 @@ class LandingSourceTest(unittest.TestCase):
         for word in ("error", "errors", "entitlements", "onboarding", "(", ")"):
             self.assertNotIn(word, visible_pricing)
         for marker in (
-                "Only pay", "for returned records", "Included in every paid plan",
-                "For testing &amp; small projects", "Up to 15K jobs or 5K companies",
-                "Everything in Starter, plus:", "Everything in Growth, plus:",
-                "Everything in Scale, plus:", "Request missing companies",
-                "Add up to 25 companies / mo", "Add up to 100 companies / mo",
-                "Unlimited company additions &amp; custom sources",
+                "Pay for records returned", "0 credits on empty queries",
+                "Included in every paid plan", "For testing &amp; small projects",
+                "Up to 15K jobs or 5K company lookups", "Everything in Starter, plus:",
+                "Everything in Growth, plus:", "Everything in Scale, plus:",
+                "Missing-company requests", "25 missing companies / mo",
+                "100 missing companies / mo", "48h request priority",
+                "Unlimited missing-company requests &amp; custom sources",
                 "Dedicated engineering support"):
             self.assertIn(marker, pricing)
         self.assertEqual(pricing.count('aria-hidden="true">✓</span>'), 11)
 
     def test_commercial_content_and_links_are_present(self):
-        self.assertEqual(HTML.count('class="faq-item '), 7)
+        self.assertEqual(HTML.count('class="faq-item '), 6)
         self.assertEqual(HTML.count("<article class=\"reveal lift rounded-2xl"), 4)
         for marker in (
-                "Who builds on Nivult", "Request missing companies",
-                "48h turnaround on requests", "Direct Slack &amp; email support",
-                "Unlimited company additions &amp; custom sources",
-                "Live index preview — company names unlock inside the portal.", "Also available on",
+                "How teams use Nivult", "Delivery and limits by plan",
+                "48h request priority", "Slack &amp; email support",
+                "Unlimited missing-company requests &amp; custom sources",
+                "Preview the live index. Sign in to reveal company names.", "Also available on",
                 "https://apify.com/nivult/global-job-postings",
                 "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
-                'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"'):
+                'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"',
+                'href="/openapi.json"', 'href="/docs/"',
+                "Read API docs →", "OpenAPI 3.1 JSON"):
             self.assertIn(marker, HTML)
-        self.assertIn("Versioned REST endpoints, cursor pagination, and zero PII by design.", HTML)
+        self.assertIn("REST API, JSONL exports, delta feed and cursor pagination.", HTML)
         self.assertIn("Live index snapshot · updated daily", HTML)
         self.assertEqual(HTML.count('target="_blank" rel="noopener noreferrer"'), 3)
+        terms = (ROOT / "vetrina" / "terms.html").read_text()
+        self.assertIn("Selected company firmographics may include data from People Data Labs", terms)
+        self.assertIn("CC BY 4.0", terms)
+        self.assertNotIn("Selected company firmographics", HTML)
+
+    def test_copy_and_stats_avoid_unverified_claims(self):
+        for marker in (
+                "100K+", "0.0M+", "3.7M+", "every company", "zero PII by design",
+                "ground truth", "Zero black boxes", "Radical transparency",
+                "No commercial aggregators", "Salary stays honest", "verified sources",
+                "See your market", "LinkedIn"):
+            self.assertNotIn(marker, HTML)
+        self.assertIn("Test Nivult on your own queries.", HTML)
+        self.assertIn("Sources, structure and coverage", HTML)
+        self.assertIn("Example company record", HTML)
+        self.assertIn("Example change feed · illustrative data", HTML)
+        self.assertIn('data-stat="piattaforme">66</b>', HTML)
+        self.assertNotIn("aggiornaCoverageLive", HTML)
+        self.assertNotIn("/v1/demo/stats", HTML)
+        self.assertNotIn("el.dataset.stat", HTML)
+
+    def test_layout_and_data_contracts(self):
+        self.assertIn("200:'#c7dbff'", HTML)
+        self.assertIn("JSON.stringify(obj,null,2)", HTML)
+        self.assertIn("replace(/\"/g,'&quot;')", HTML)
+        self.assertIn(".schema-code { height: 260px", HTML)
+        self.assertIn("righe=[...righe].sort((a,b)=>Number(b[1])-Number(a[1]))", HTML)
+        self.assertEqual(HTML.count(".sort((a,b)=>b[1]-a[1])"), 2)
+        self.assertNotIn("section h2 { white-space: nowrap; }", HTML)
+        self.assertIn('class="s">"$2"</span>', HTML)
+        self.assertIn(".b{color:#fcd34d}", HTML)
+        self.assertIn("\\\n  -H 'X-Api-Key: nv_your_key'</pre>", HTML)
+        self.assertEqual(HTML.count("company lookups"), 4)
+        for marker in (
+                "High (70–100%)", "Partial (30–69%)", "Sparse (&lt;30%)",
+                "Snapshot 2026-11-30", "72,760 company records in this snapshot",
+                "6,453,175 job postings in this snapshot", "+18 more in API docs →",
+                'id="curl-example"', 'id="plan-comparison"',
+                "Daily full-index export · 0 credits",
+                "Plan credits reset at each billing cycle and unused plan credits do not roll over.",
+                "Raw dataset resale or redistribution requires Enterprise rights.",
+                'const SUGS=["SAP","Snowflake","Python","Salesforce","Kubernetes","Power BI","Workday","PostgreSQL"]',
+                "Up to 500K jobs or 166K company lookups", "Up to 1.5M jobs or 500K company lookups"):
+            self.assertIn(marker, HTML)
+        for marker in ("Agirc", "Arrco", "Ircantec", "chariot élévateur", "cône beam", "IV pumps", "Medit", "3Shape"):
+            self.assertNotIn(marker, HTML)
+        for marker in ("${escDemo(o.t)}", "${escDemo(t)}"):
+            self.assertIn(marker, HTML)
 
 
 @unittest.skipUnless(os.environ.get("NIVULT_LANDING_BROWSER") == "1",
@@ -157,7 +246,7 @@ class LandingChromiumTest(unittest.TestCase):
           const selectors = [
             '.hero-section > .max-w-7xl', '.hero-mobile-record', '.stat-num',
             '.provenance-table', '#changes > .max-w-7xl', '#query-widget',
-            '.pricing-grid > article', '.plan-addons-grid > article',
+            '.pricing-grid > article',
             '#api .grid > div', 'footer .relative.max-w-7xl'
           ];
           const issues = [];
@@ -234,6 +323,8 @@ class LandingChromiumTest(unittest.TestCase):
                     result = {"consoleErrors": [], "pageErrors": []}
                     self.results[viewport] = result
                     try:
+                        page.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
+                            status=200, content_type="application/json", body=json.dumps(DEMO_STATS)))
                         page.route("https://api.nivult.com/v1/demo/tecnologie?*", lambda route: route.fulfill(
                             status=200, content_type="application/json",
                             body=json.dumps({
@@ -262,9 +353,36 @@ class LandingChromiumTest(unittest.TestCase):
                         for word in ("error", "errors", "entitlements", "onboarding"):
                             self.assertNotIn(word, faq_text)
                         for marker in (
-                                "only pay for returned records", "request missing companies",
-                                "included in every paid plan"):
+                                "pay for records returned", "missing-company requests",
+                                "0 credits on empty queries", "included in every paid plan"):
                             self.assertIn(marker, pricing_text)
+                        page_text = page.locator("body").inner_text()
+                        self.assertNotIn("0.0M+", page_text)
+                        self.assertNotIn("100K+", page_text)
+                        self.assertIn("Test Nivult on your own queries.", page_text)
+                        stat_values = page.locator("[data-stat]").evaluate_all("els => els.map(el => el.textContent)")
+                        self.assertNotIn("—", stat_values)
+                        self.assertIn("ATS & public sources", page.locator(".stat-num").nth(3).locator("xpath=..").inner_text())
+                        coverage_meta = page.locator("#coverage-meta").inner_text()
+                        self.assertIn("Snapshot 2026-11-30", coverage_meta)
+                        self.assertIn("72,760 company records in this snapshot", page_text)
+                        self.assertIn("6,453,175 job postings in this snapshot", page_text)
+                        for selector in ("#tab-copertura", "#tab-copertura-az"):
+                            table = page.locator(selector)
+                            headers = table.locator('td[colspan="3"]').evaluate_all("els => els.map(el => el.innerText)")
+                            self.assertEqual(len(headers), len(set(headers)))
+                            values = table.locator(".cov-bar").evaluate_all("els => els.map(el => Number(el.dataset.v))")
+                            self.assertTrue(all(a >= b for a, b in itertools.pairwise(values)), (selector, values))
+                        json_strings = page.locator("#json-offerta .s").evaluate_all("els => els.map(el => el.innerText)")
+                        for value in ('"Python"', '"Snowflake"', '"dbt"', '"Airflow"'):
+                            self.assertIn(value, json_strings)
+                        self.assertGreater(page.locator("#json-azienda .k").count(), 0)
+                        self.assertEqual(page.locator("#json-offerta .b").evaluate_all("els => els.map(el => el.innerText)"), ["false", "true"])
+                        self.assertEqual(page.locator("#json-azienda").evaluate("el => parseFloat(getComputedStyle(el).height)"), 260)
+                        self.assertEqual(page.locator("#plan-comparison tbody tr").count(), 5)
+                        self.assertEqual(page.locator(".plan-addons-grid").count(), 0)
+                        self.assertEqual(page.locator("#use-cases .reveal").first.evaluate("el => getComputedStyle(el).textAlign"), "center")
+                        self.assertNotIn("People Data Labs", page.locator("footer").inner_text())
                         if width >= 1280:
                             feature_lines = page.locator(".pricing-grid [data-plan-card] ul li").evaluate_all(
                                 "els => els.map(el => ({text:el.innerText, height:el.getBoundingClientRect().height}))")
@@ -303,6 +421,15 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertEqual(hero_feeds[0]["rowCount"], 3)
                         self.assertEqual(hero_feeds[0]["violations"], [])
                         self.assertEqual(hero_feeds[0]["overlaps"], [])
+                        hero_header_overlap = page.evaluate("""() => {
+                          const visible = el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+                          const card = [...document.querySelectorAll('.hero-feed-card')].find(visible);
+                          const company = [...document.querySelectorAll('.float-a, .hero-mobile-record')].find(visible);
+                          const header = card.querySelector(':scope > span').getBoundingClientRect();
+                          const dark = company.getBoundingClientRect();
+                          return header.left < dark.right && header.right > dark.left && header.top < dark.bottom && header.bottom > dark.top;
+                        }""")
+                        self.assertFalse(hero_header_overlap)
                         faq_alignment = page.evaluate("""() => {
                           const normalize = value => value.replace(/\\s+/g, ' ').trim();
                           const html = [...document.querySelectorAll('.faq-answer')].map(el => normalize(el.textContent));
@@ -312,15 +439,15 @@ class LandingChromiumTest(unittest.TestCase):
                           return {html, jsonLd};
                         }""")
                         self.assertEqual(faq_alignment["html"], faq_alignment["jsonLd"])
-                        self.assertEqual(len(faq_alignment["html"]), 7)
+                        self.assertEqual(len(faq_alignment["html"]), 6)
                         if width >= 1280:
                             subtitle = page.locator(".hero-subtitle").evaluate("""el => ({
                               lines: el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
                               words: el.innerText.trim().split(/\\s+/).length
                             })""")
-                            self.assertLessEqual(subtitle["lines"], 2)
-                            self.assertGreaterEqual(subtitle["words"], 24)
-                            self.assertLessEqual(subtitle["words"], 30)
+                            self.assertLessEqual(subtitle["lines"], 3)
+                            self.assertGreaterEqual(subtitle["words"], 20)
+                            self.assertLessEqual(subtitle["words"], 28)
                         page.screenshot(path=str(ARTIFACTS / f"landing-{viewport}-hero.png"))
                         page.screenshot(path=str(ARTIFACTS / f"landing-{viewport}-full.png"), full_page=True)
 
@@ -363,10 +490,10 @@ class LandingChromiumTest(unittest.TestCase):
                           bottom:getComputedStyle(el).bottom,
                           labelDisplay:getComputedStyle(el.querySelector('.pill-label')).display
                         })""")
-                        self.assertEqual(floating_pricing["opacity"], "1")
-                        self.assertEqual(floating_pricing["ariaHidden"], "false")
                         self.assertEqual(floating_pricing["position"], "fixed")
                         if width <= 768:
+                            self.assertEqual(floating_pricing["opacity"], "0")
+                            self.assertEqual(floating_pricing["ariaHidden"], "true")
                             self.assertEqual(floating_pricing["width"], 50)
                             self.assertEqual(floating_pricing["height"], 50)
                             self.assertEqual(floating_pricing["right"], "16px")
@@ -376,9 +503,11 @@ class LandingChromiumTest(unittest.TestCase):
                             self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "true")
                             self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).visibility"), "hidden")
                             page.keyboard.press("Escape")
-                            self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "false")
-                            self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "1")
+                            self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "true")
+                            self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "0")
                         else:
+                            self.assertEqual(floating_pricing["opacity"], "1")
+                            self.assertEqual(floating_pricing["ariaHidden"], "false")
                             self.assertEqual(floating_pricing["right"], "20px")
                             self.assertEqual(floating_pricing["bottom"], "20px")
                             self.assertNotEqual(floating_pricing["labelDisplay"], "none")
@@ -407,8 +536,8 @@ class LandingChromiumTest(unittest.TestCase):
                             page.locator("#pricing").screenshot(path=str(ARTIFACTS / f"landing-{viewport}-pricing.png"))
 
                         faqs = page.locator(".faq-item")
-                        self.assertEqual(faqs.count(), 7)
-                        for index in range(7):
+                        self.assertEqual(faqs.count(), 6)
+                        for index in range(6):
                             trigger = faqs.nth(index).locator(".faq-trigger")
                             trigger.click()
                             self.assertEqual(trigger.get_attribute("aria-expanded"), "true")
@@ -416,32 +545,48 @@ class LandingChromiumTest(unittest.TestCase):
                             trigger.click()
                             self.assertEqual(trigger.get_attribute("aria-expanded"), "false")
                         self.assertGreater(page.evaluate("scrollY"), 240)
-                        self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "false")
-                        self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "1")
+                        self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "true" if width <= 768 else "false")
+                        self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "0" if width <= 768 else "1")
 
                         page.locator("#q").fill("SAP")
                         page.wait_for_function("document.querySelector('#demo-fonte').textContent === 'live'")
                         self.assertGreater(page.locator("#risultati").get_by_text("Hidden company", exact=True).count(), 0)
-                        self.assertTrue(page.get_by_text("Live index preview — company names unlock inside the portal.").is_visible())
+                        self.assertTrue(page.get_by_text("Preview the live index. Sign in to reveal company names.").is_visible())
+                        chips = page.locator("#sugs button").all_inner_texts()
+                        self.assertEqual(chips, ["SAP", "Snowflake", "Python", "Salesforce", "Kubernetes", "Power BI", "Workday", "PostgreSQL"])
+                        for chip in chips:
+                            page.evaluate("term => {document.querySelector('#q').value=term;mostraLocale(term);}", chip)
+                            self.assertGreater(page.locator("#risultati .demo-row").count(), 0, chip)
+                            self.assertNotIn("No match", page.locator("#risultati").inner_text())
                         page.locator("#tab-off").click()
                         self.assertEqual(page.locator("#tab-off").get_attribute("aria-selected"), "true")
+                        self.assertIn("Data Engineer", page.locator("#q").get_attribute("placeholder"))
+                        schema_toggle = page.locator('button[aria-controls="json-azienda"]')
+                        self.assertEqual(schema_toggle.get_attribute("aria-expanded"), "false")
+                        schema_toggle.click()
+                        self.assertEqual(schema_toggle.get_attribute("aria-expanded"), "true")
+                        self.assertIn("is-expanded", page.locator("#json-azienda").get_attribute("class"))
+                        schema_toggle.click()
+                        self.assertEqual(schema_toggle.get_attribute("aria-expanded"), "false")
                         if width <= 900:
                             self.assertGreaterEqual(float(page.locator("#q").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")), 16)
 
                         columns = page.locator(".pricing-grid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
                         expected_columns = 1 if width <= 768 else (2 if width <= 1100 else 4)
                         self.assertEqual(columns, expected_columns)
-                        addon_columns = page.locator(".plan-addons-grid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
-                        self.assertEqual(addon_columns, expected_columns)
                         if width <= 390:
                             hero_bottom = page.locator("#hero-trial").evaluate("el => el.getBoundingClientRect().bottom + scrollY")
                             hero_top = page.locator(".hero-section").evaluate("el => el.getBoundingClientRect().top + scrollY")
                             self.assertLessEqual(hero_bottom - hero_top, height)
 
                         page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
-                        page.wait_for_timeout(200)
+                        page.wait_for_function("document.querySelector('#pill-booking').getAttribute('aria-hidden') === 'true'", timeout=5000)
+                        self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "true")
+                        self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "0")
                         overlaps = page.evaluate("""() => {
-                          const pill = document.querySelector('#pill-booking').getBoundingClientRect();
+                          const pillEl = document.querySelector('#pill-booking');
+                          if (getComputedStyle(pillEl).opacity === '0') return [];
+                          const pill = pillEl.getBoundingClientRect();
                           return [...document.querySelectorAll('footer a, footer p, footer span')].flatMap(el => {
                             const r = el.getBoundingClientRect(), s = getComputedStyle(el);
                             if (s.display === 'none' || r.width === 0 || r.height === 0) return [];
@@ -457,7 +602,7 @@ class LandingChromiumTest(unittest.TestCase):
                         })""")
                         result["finalScrollWidth"] = final["scrollWidth"]
                         self.assertLessEqual(final["scrollWidth"], final["clientWidth"])
-                        if viewport in ("390x844", "1440x900"):
+                        if viewport in ("390x844", "1024x768", "1440x900"):
                             self.capture_sections(page, viewport)
                         self.assertEqual(console_errors, [])
                         self.assertEqual(page_errors, [])
@@ -473,6 +618,42 @@ class LandingChromiumTest(unittest.TestCase):
                         (ARTIFACTS / "chromium-report.json").write_text(
                             json.dumps(self.results, indent=2, ensure_ascii=False))
                         page.close()
+            browser.close()
+
+    def test_static_api_docs(self):
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            requests, console_errors, page_errors = [], [], []
+            page.on("request", lambda request: requests.append(request.url))
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+            page.goto(self.base_url + "docs/", wait_until="networkidle", timeout=60000)
+            page.get_by_role("heading", name="Search live job postings", exact=True).wait_for(timeout=30000)
+            for group in ("Companies", "Delta Feed", "Exports", "Account & Coverage", "Public Demo"):
+                page.get_by_role("button", name=f"Open Group - {group}", exact=True).click()
+            page.get_by_text("Legacy alias for the anonymous sample export", exact=False).last.wait_for(timeout=15000)
+            text = page.locator("body").inner_text()
+            for marker in (
+                    "Search live job postings", "Search company records", "Get one company record",
+                    "Delta feed: new, updated and closed events", "Get the latest export manifest",
+                    "Download the latest bulk export", "Coverage for documented fields",
+                    "Get current credit usage", "Anonymous technology demo",
+                    "Anonymous dataset statistics", "Download an anonymous sample export",
+                    "Legacy alias for the anonymous sample export"):
+                self.assertIn(marker, text)
+            self.assertTrue(any(url == self.base_url + "openapi.json" for url in requests))
+            for path in ("", "docs/", "openapi.json", "docs/standalone.js", "docs/style.css", "ats/", "job-board/", "terms", "privacy", "booking", "account"):
+                response = page.request.get(self.base_url + path)
+                self.assertEqual(response.status, 200, path)
+            for url in requests:
+                self.assertTrue(url.startswith(self.base_url), url)
+                self.assertNotRegex(url, r"scalar\.com|cdn\.jsdelivr\.net|unpkg\.com")
+            self.assertEqual(console_errors, [])
+            self.assertEqual(page_errors, [])
+            page.screenshot(path=str(ARTIFACTS / "docs-1440x900.png"), full_page=False)
             browser.close()
 
 
