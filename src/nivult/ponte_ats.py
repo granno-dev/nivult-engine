@@ -66,10 +66,11 @@ Basta canonicalizzare l'URL con la stessa funzione, ed è ciò che facciamo.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import psycopg
@@ -143,7 +144,7 @@ def _idonee(cur_ats: psycopg.Cursor, coppie: list[tuple[str, str]],
     """Le offerte ATS che possono entrare, per i cluster che esistono."""
     if not coppie:
         return []
-    soglia = datetime.now(timezone.utc) - timedelta(days=giorni)
+    soglia = datetime.now(UTC) - timedelta(days=giorni)
     # Le coppie famiglia×paese viaggiano come DUE array paralleli e si
     # ricompongono con unnest: Postgres non accetta una lista di tuple
     # come parametro («input of anonymous composite types is not
@@ -243,7 +244,7 @@ def _deduplica(offerte: list[dict]) -> list[dict]:
         s = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower())
         return re.sub(r"\s+", " ", s).strip()
 
-    vecchissimo = datetime.min.replace(tzinfo=timezone.utc)
+    vecchissimo = datetime.min.replace(tzinfo=UTC)
 
     def punteggio(x: dict) -> tuple:
         return (x.get("company_name") is not None,
@@ -278,9 +279,12 @@ def _come_rawjob(o: dict) -> RawJob:
             "onsite": "On-site"}
     paese = o["country"]
     raw = o.get("raw") if isinstance(o.get("raw"), dict) else {}
-    if raw.get("description"):
+    descrizione = raw.get("description")
+    if isinstance(descrizione, dict):
+        descrizione = json.dumps(descrizione, ensure_ascii=False)
+    if isinstance(descrizione, str) and descrizione:
         from nivult.ats.arricchisci import _paese_dal_testo
-        paese = _paese_dal_testo(raw["description"].lower()) or paese
+        paese = _paese_dal_testo(descrizione.lower()) or paese
     canonica = canonicalize(o["url"])
     return RawJob(
         source=SORGENTE,
@@ -307,7 +311,7 @@ def _come_rawjob(o: dict) -> RawJob:
         date_posted=o["posted_at"],
         date_posted_declared=o.get("date_posted_declared"),
         date_valid_through=(datetime.combine(o["valid_through"], datetime.min.time(),
-                                            tzinfo=timezone.utc)
+                                            tzinfo=UTC)
                             if o.get("valid_through") else None),
         raw={"ats": o["raw"]} if o["raw"] is not None else {},
         cities=[o["city"]] if o["city"] else [],
@@ -381,7 +385,7 @@ def _scadi_sparite(cur: psycopg.Cursor, cur_ats: psycopg.Cursor,
     if not nostre:
         return 0
 
-    soglia = datetime.now(timezone.utc) - timedelta(days=giorni)
+    soglia = datetime.now(UTC) - timedelta(days=giorni)
     cur_ats.execute(
         # Stesso ripiego dell'idoneita', o le offerte senza data entrate
         # col COALESCE verrebbero marcate scadute al giro dopo da questo
