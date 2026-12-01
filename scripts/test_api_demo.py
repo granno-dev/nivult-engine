@@ -428,3 +428,12 @@ def test_zero_counts_are_not_dropped_from_company_dto():
 def test_company_logo_url_allowlist(value, expected):
     row = demo.company_dto({"company": "Logo", "logo": value, "technologies": []}, None)
     assert row.get("logo_url") == expected
+
+
+def test_company_logos_use_nivult_cached_endpoints_for_csp():
+    by_slug = demo.company_dto({"company": "Acme", "company_slug": "acme",
+                                "logo": "https://cdn.example/acme.png", "technologies": []}, None)
+    by_domain = demo.company_dto({"company": "Acme", "domain": "acme.com",
+                                  "technologies": []}, None)
+    assert by_slug["logo_url"] == "https://api.nivult.com/logo/acme"
+    assert by_domain["logo_url"] == "https://api.nivult.com/favicon/acme.com"

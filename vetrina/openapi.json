@@ -911,7 +911,7 @@
         "required": ["company", "technologies"],
         "properties": {
           "company": { "type": "string" }, "domain": { "type": "string" },
-          "logo_url": { "type": "string", "description": "Company logo from an HTTPS URL or a Nivult /loghi/ asset; unsafe URLs are omitted" },
+          "logo_url": { "type": "string", "description": "Company logo served by the cached Nivult /logo or /favicon endpoint, or a trusted /loghi/ asset; unsafe URLs are omitted" },
           "country": { "type": "string", "minLength": 2, "maxLength": 2 },
           "employee_range": { "type": "string" }, "ats": { "type": "string" },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
@@ -927,7 +927,7 @@
         "properties": {
           "title": { "type": "string" }, "company": { "type": "string" },
           "company_domain": { "type": "string" }, "country": { "type": "string" },
-          "company_logo_url": { "type": "string", "description": "Company logo resolved from the company profile; unsafe URLs are omitted" },
+          "company_logo_url": { "type": "string", "description": "Company logo served by the cached Nivult /logo or /favicon endpoint, or a trusted /loghi/ asset; unsafe URLs are omitted" },
           "city": { "type": "string" }, "ats": { "type": "string" },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
           "technologies": { "type": "array", "maxItems": 5, "items": { "type": "string" } },

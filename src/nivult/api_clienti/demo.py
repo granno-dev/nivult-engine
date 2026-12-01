@@ -208,6 +208,20 @@ def _logo_url(value) -> str | None:
     return None
 
 
+def _demo_logo(row: dict) -> str | None:
+    direct = _logo_url(row.get("company_logo_url") or row.get("logo") or row.get("logo_url"))
+    if direct and direct.startswith("/loghi/"):
+        return direct
+    slug = str(row.get("company_slug") or "").strip().lower()
+    if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,199}", slug):
+        return f"https://api.nivult.com/logo/{slug}"
+    domain = str(row.get("company_domain") or row.get("domain")
+                 or row.get("website") or "").strip().lower()
+    if re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", domain):
+        return f"https://api.nivult.com/favicon/{domain}"
+    return direct
+
+
 def company_dto(row: dict, snapshot_date: str | None) -> dict:
     source = dati._senza_pii(row)
     active = source.get("active_jobs")
@@ -219,7 +233,7 @@ def company_dto(row: dict, snapshot_date: str | None) -> dict:
     out = {
         "company": clean_company_name(source.get("company") or source.get("name")),
         "domain": _text(source.get("domain") or source.get("website"), 255),
-        "logo_url": _logo_url(source.get("logo") or source.get("logo_url")),
+        "logo_url": _demo_logo(source),
         "country": _text(source.get("country"), 2),
         "employee_range": _text(source.get("size_range") or source.get("employee_range"), 40),
         "ats": _text(source.get("ats"), 64),
@@ -238,8 +252,7 @@ def job_dto(row: dict, wave3: bool) -> dict:
         "title": _text(source.get("title")),
         "company": clean_company_name(source.get("company")),
         "company_domain": _text(source.get("company_domain"), 255),
-        "company_logo_url": _logo_url(
-            source.get("company_logo_url") or source.get("logo") or source.get("logo_url")),
+        "company_logo_url": _demo_logo(source),
         "country": _text(source.get("country"), 2),
         "city": _text(source.get("city"), 160),
         "ats": _text(source.get("ats"), 64),
