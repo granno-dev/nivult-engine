@@ -1126,7 +1126,11 @@ BEGIN
         GRANT USAGE ON SCHEMA public TO nivult_api_lettura;
         FOREACH t IN ARRAY ARRAY['ats_jobs', 'ats_companies', 'job_classifications',
                                'tecnologie_v1', 'sintesi_finali', 'offerte_dettagli',
-                               'stipendi_benchmark']
+                               'stipendi_benchmark', 'ats_geo_registry',
+                               'technology_catalog', 'technology_aliases', 'technology_context_rules',
+                               'technology_candidates', 'technology_mentions', 'technology_backfill',
+                               'job_technologies', 'technology_publication_gate',
+                               'skill_catalog', 'skill_aliases', 'job_skills', 'technology_adoption']
         LOOP
             IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                         WHERE n.nspname = 'public' AND c.relname = t
