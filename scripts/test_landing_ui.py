@@ -793,9 +793,13 @@ class LandingChromiumTest(unittest.TestCase):
             page.route("https://api.nivult.com/v1/demo/companies?*", lambda route: route.fulfill(
                 status=200, content_type="application/json", body=json.dumps(payload)))
             page.route("https://cdn.example/*", lambda route: route.abort())
+            page.route("https://api.nivult.com/favicon/acme.example", lambda route: route.fulfill(
+                status=200, content_type="image/png",
+                body=(ROOT / "vetrina" / "loghi" / "greenhouse.png").read_bytes()))
             page.goto(self.base_url, wait_until="networkidle", timeout=45000)
             page.wait_for_function("demoPayload?.data.length === 1")
-            page.wait_for_timeout(150)
+            page.wait_for_function("document.querySelector('[data-company-logo]')?.src.endsWith('/favicon/acme.example')")
+            self.assertGreater(page.locator("[data-company-logo]").evaluate("img => img.naturalWidth"), 0)
             self.assertEqual(page.evaluate("window.__injected"), 0)
             self.assertEqual(page.locator("[data-injected]").count(), 0)
             self.assertEqual(page.locator("[data-demo-real-row]").count(), 1)

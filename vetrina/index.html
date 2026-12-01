@@ -1258,9 +1258,12 @@ function atsBadge(ats,sourceType){
   const label=[name,source].filter(Boolean).join(' · ');
   return `<span class="demo-ats-badge">${logo}${escDemo(label)}</span>`;
 }
-function companyLogo(company,logoUrl){
+function companyLogo(company,logoUrl,domain){
   const initials=String(company||'?').split(/\s+/).filter(Boolean).slice(0,2).map(word=>word[0]).join('').toUpperCase()||'?';
-  const image=logoUrl?`<img src="${escDemo(logoUrl)}" alt="" width="24" height="24" loading="lazy" data-company-logo onerror="this.remove()">`:'';
+  const safeDomain=/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(String(domain||'').toLowerCase())?String(domain).toLowerCase():'';
+  const favicon=safeDomain?`https://api.nivult.com/favicon/${safeDomain}`:'';
+  const primary=logoUrl||favicon,fallback=logoUrl&&favicon&&logoUrl!==favicon?favicon:'';
+  const image=primary?`<img src="${escDemo(primary)}" alt="" width="24" height="24" decoding="async" data-company-logo ${fallback?`data-favicon="${escDemo(fallback)}"`:''} onerror="if(this.dataset.favicon){this.src=this.dataset.favicon;delete this.dataset.favicon}else{this.remove()}">`:'';
   return `<span class="demo-company-logo" aria-hidden="true"><span>${escDemo(initials)}</span>${image}</span>`;
 }
 function domainLink(domain){
@@ -1274,7 +1277,7 @@ function riga(az){
   const recent=az.posted_30d_count==null?'':`${numberFmt.format(az.posted_30d_count)} posted in 30d`;
   const meta=[az.country,az.employee_range?az.employee_range+' employees':null].filter(Boolean);
   return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
-    ${companyLogo(az.company,az.logo_url)}
+    ${companyLogo(az.company,az.logo_url,az.domain)}
     <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(az.company)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${domainLink(az.domain)}${az.domain&&meta.length?'<span aria-hidden="true"> · </span>':''}${escDemo(meta.join(' · '))}</div></div>
     ${atsBadge(az.ats,az.source_type)}
     <div class="demo-tech flex gap-1">${techTags(az.technologies)}</div>
@@ -1285,7 +1288,7 @@ function rigaOff(o){
   const location=[o.city,o.country].filter(Boolean).join(', ');
   const meta=[o.company,o.company_domain,location,o.work_mode].filter(Boolean);
   return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
-    ${companyLogo(o.company,o.company_logo_url)}
+    ${companyLogo(o.company,o.company_logo_url,o.company_domain)}
     <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(o.title)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${escDemo(meta.join(' · '))}</div></div>
     ${atsBadge(o.ats,o.source_type)}
     <div class="demo-tech flex gap-1">${techTags(o.technologies)}</div>
