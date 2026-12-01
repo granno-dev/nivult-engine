@@ -1377,7 +1377,7 @@ cancellazione e restano in `deletion_requests.pending_storage_keys`.
 
 Il dataset si vende da `/v1` sulla stessa app del sito: `jobs`, `companies`,
 `companies/{ats}/{slug}`, `changes` (il delta feed, `since` obbligatorio),
-`exports/latest` (+ download dei file del giorno), `coverage` (il manifest
+`coverage` (il manifest
 dei fill-rate — l'argomento di vendita dichiarato), `usage`.
 
 Le regole non negoziabili, scritte nel codice e qui:
@@ -1404,12 +1404,12 @@ Le regole non negoziabili, scritte nel codice e qui:
   passano dal lock `FOR UPDATE` della riga `users`; si spende prima la
   franchigia mensile, poi `crediti_extra`, e addebito e `portale_uso`
   committano insieme. Le chiavi interne con `user_id NULL` restano per-chiave.
-- **Entitlement e fail closed.** Per le chiavi dirette il download bulk
-  `/v1/exports/latest/{nome}` richiede un volume account di almeno **50.000
-  crediti/mese**, `/v1/changes` almeno **200.000**; le ricariche una tantum non
-  alzano queste soglie. Su RapidAPI il delta resta gestito dal piano RapidAPI,
-  mentre il bulk resta escluso (403). Errori del cliente, entitlement mancante
-  o file assente non addebitano. Autenticazione e addebito sono separati, ma
+- **Entitlement e fail closed.** Gli export full-index `/v1/exports/latest...`
+  e `/portale/export/{nome}` restituiscono **403** sui piani self-serve, inclusi
+  Scale e Business. `/v1/changes` richiede un abbonamento attivo con almeno
+  **100.000 crediti/mese**; le ricariche una tantum non alzano questa soglia.
+  Su RapidAPI il delta resta gestito dal piano RapidAPI. Errori del cliente o
+  entitlement mancante non addebitano e non producono file. Autenticazione e addebito sono separati, ma
   l'addebito precede sempre la risposta: se il contatore non è disponibile la
   chiamata fallisce chiusa con **503**, senza regalare dati o file.
   `/v1/usage` espone saldo e consumo account-level, non solo quelli della

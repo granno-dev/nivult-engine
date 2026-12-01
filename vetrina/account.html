@@ -219,14 +219,6 @@ body { background: #F5F4EF; }
 .nav-group { margin: 1.4rem 0 .45rem; padding: 0 .75rem; font-size: .625rem; font-weight: 800; letter-spacing: .13em; color: #94A3B8; }
 .code-block { border-radius: 12px; background: #0F172A; color: #E2E8F0; font-family: 'JetBrains Mono', monospace; font-size: .75rem; line-height: 1.65; overflow: auto; }
 .code-block pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.bulk-card { position: relative; min-height: 300px; overflow: hidden; }
-.bulk-preview { filter: blur(2px); opacity: .48; pointer-events: none; user-select: none; }
-.bulk-file { display: flex; align-items: center; gap: .65rem; margin-top: .75rem; border: 1px solid #E2E8F0; border-radius: 10px; background: #FFFFFF; padding: .7rem .8rem; font-size: 12px; }
-.bulk-file svg { width: 18px; height: 18px; color: #3B6EF6; }
-.bulk-lock-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 1.25rem; background: rgba(255,255,255,.58); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-.bulk-lock-content { width: min(100%, 300px); border: 1px solid #E2E8F0; border-radius: 14px; background: rgba(255,255,255,.94); padding: 1.25rem; text-align: center; box-shadow: 0 12px 30px rgba(15,23,42,.10); }
-.bulk-lock-icon { display: grid; width: 38px; height: 38px; margin: 0 auto .75rem; place-items: center; border-radius: 12px; background: #DBE7FF; color: #2F5DE0; }
-.bulk-lock-icon svg { width: 19px; height: 19px; }
 .pz-slider { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 99px; background: linear-gradient(90deg,#3b6ef6 var(--fill,0%), #E2E8F0 var(--fill,0%)); outline: none; }
 .pz-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; border: 3px solid #3B6EF6; box-shadow: 0 1px 4px rgba(15,23,42,.18); cursor: grab; }
 .pz-slider::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: #FFFFFF; border: 3px solid #3B6EF6; box-shadow: 0 1px 4px rgba(15,23,42,.18); cursor: grab; }
@@ -687,14 +679,14 @@ body { font-variant-numeric: tabular-nums; }
           <h3 class="text-base font-bold">Scale</h3><p class="mt-1 text-xs font-semibold text-brand-600">500,000 credits / month</p>
           <div class="mt-4 flex items-baseline gap-1"><span data-price class="text-3xl font-bold tabular-nums">€449</span><span data-price-suffix class="text-xs text-slate-400">/ month</span></div>
           <p data-unit-price class="plan-unit">€0.90 / 1K credits</p><p data-billing-note class="mt-1 text-[11px] text-slate-400">Billed monthly · excl. VAT</p>
-          <ul class="mt-4 space-y-2 text-xs text-slate-600 flex-1"><li>Full API access</li><li>Delta feed</li><li>Daily bulk export</li><li class="plan-feature-detail"><span>Add missing companies</span><small>Up to 25/mo · supported ATS</small></li></ul>
+          <ul class="mt-4 space-y-2 text-xs text-slate-600 flex-1"><li>Full API access</li><li>Delta feed</li><li class="plan-feature-detail"><span>Add missing companies</span><small>Up to 25/mo · supported ATS</small></li></ul>
           <button type="button" onclick="scegliPiano('scale', this)" class="plan-checkout app-btn app-btn-secondary mt-5">Choose Scale →</button>
         </article>
         <article data-plan-card data-credits="1500000" data-month="899" data-year="8990" class="app-card premium-action p-5 flex flex-col">
           <h3 class="text-base font-bold">Business</h3><p class="mt-1 text-xs font-semibold text-brand-600">1,500,000 credits / month</p>
           <div class="mt-4 flex items-baseline gap-1"><span data-price class="text-3xl font-bold tabular-nums">€899</span><span data-price-suffix class="text-xs text-slate-400">/ month</span></div>
           <p data-unit-price class="plan-unit">€0.60 / 1K credits</p><p data-billing-note class="mt-1 text-[11px] text-slate-400">Billed monthly · excl. VAT</p>
-          <ul class="mt-4 space-y-2 text-xs text-slate-600 flex-1"><li>Full API access</li><li>Delta feed</li><li>Daily bulk export</li><li class="plan-feature-detail"><span>Add missing companies</span><small>Up to 100/mo · priority · supported ATS</small></li></ul>
+          <ul class="mt-4 space-y-2 text-xs text-slate-600 flex-1"><li>Full API access</li><li>Delta feed</li><li class="plan-feature-detail"><span>Add missing companies</span><small>Up to 100/mo · priority · supported ATS</small></li></ul>
           <button type="button" onclick="scegliPiano('business', this)" class="plan-checkout app-btn app-btn-secondary mt-5">Choose Business →</button>
         </article>
       </div>
@@ -719,7 +711,7 @@ body { font-variant-numeric: tabular-nums; }
         <div class="mt-4 grid grid-cols-4 gap-2" aria-label="Top-up presets">
           <button type="button" data-topup="10000" onclick="setTopup(10000)" class="app-btn app-btn-secondary !px-1">€40</button><button type="button" data-topup="25000" onclick="setTopup(25000)" class="app-btn app-btn-secondary !px-1">€100</button><button type="button" data-topup="50000" onclick="setTopup(50000)" class="app-btn app-btn-secondary !px-1">€200</button><button type="button" data-topup="100000" onclick="setTopup(100000)" class="app-btn app-btn-secondary !px-1">€400</button>
         </div>
-        <p class="mt-4 text-xs leading-5 text-slate-500">One-time purchase, no renewal. Top-ups add spendable credits but do not unlock Delta or Daily bulk.</p>
+        <p class="mt-4 text-xs leading-5 text-slate-500">One-time purchase, no renewal. Top-ups add spendable credits but do not unlock Delta.</p>
         <button id="buy-btn" type="button" onclick="compra()" class="app-btn app-btn-primary mt-5 w-full">Continue to secure checkout →</button>
         <p id="buy-nota" class="hidden mt-3 text-xs text-slate-400 text-center"></p>
       </article>
@@ -788,7 +780,6 @@ body { font-variant-numeric: tabular-nums; }
         <a href="#doc-company-detail" data-doc-target>Company detail</a>
         <a href="#doc-changes" data-doc-target>Changes / Delta feed</a>
         <a href="#doc-coverage" data-doc-target>Coverage</a>
-        <a href="#doc-exports" data-doc-target>Daily exports</a>
         <a href="#doc-usage" data-doc-target>Usage</a>
         <a href="#doc-rate-limits" data-doc-target>Rate limits &amp; headers</a>
         <a href="#doc-errors" data-doc-target>Errors &amp; pagination</a>
@@ -822,17 +813,16 @@ body { font-variant-numeric: tabular-nums; }
             <tr><td><code>GET /v1/companies</code> and company detail</td><td>3 credits per returned company</td><td>Every plan</td></tr>
             <tr><td><code>GET /v1/changes</code></td><td>1 credit per returned event</td><td>Delta entitlement: active subscription with at least 100,000 monthly credits</td></tr>
             <tr><td><code>GET /v1/coverage</code>, <code>GET /v1/usage</code></td><td>0 credits</td><td>Every plan, including zero balance</td></tr>
-            <tr><td><code>GET /v1/exports/latest</code> and downloads</td><td>0 credits</td><td>Bulk entitlement: active subscription with at least 500,000 monthly credits</td></tr>
           </tbody></table></div>
           <h3>Plan quotas and product entitlements</h3>
-          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Plan</th><th>Credits / month</th><th>Delta (100K)</th><th>Daily bulk (500K)</th></tr></thead><tbody>
-            <tr><td>Trial</td><td>500 total trial credits; legacy accounts can differ</td><td>No</td><td>No</td></tr>
-            <tr><td>Starter</td><td>15,000</td><td>No</td><td>No</td></tr>
-            <tr><td>Growth</td><td>100,000</td><td>Included</td><td>No</td></tr>
-            <tr><td>Scale</td><td>500,000</td><td>Included</td><td>Included</td></tr>
-            <tr><td>Business</td><td>1,500,000</td><td>Included</td><td>Included</td></tr>
+          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Plan</th><th>Credits / month</th><th>Delta (100K)</th></tr></thead><tbody>
+            <tr><td>Trial</td><td>500 total trial credits; legacy accounts can differ</td><td>No</td></tr>
+            <tr><td>Starter</td><td>15,000</td><td>No</td></tr>
+            <tr><td>Growth</td><td>100,000</td><td>Included</td></tr>
+            <tr><td>Scale</td><td>500,000</td><td>Included</td></tr>
+            <tr><td>Business</td><td>1,500,000</td><td>Included</td></tr>
           </tbody></table></div>
-          <div class="doc-note"><b>Pay per result, not per call.</b> Empty results and errors cost 0 credits. The recurring plan or one-time trial allowance is spent before purchased credits. Top-ups never expire, but they do not unlock Delta or Daily bulk. Usage, coverage, the export manifest and bulk downloads are unmetered service endpoints; authentication, rate limits and entitlements still apply.</div>
+          <div class="doc-note"><b>Pay per result, not per call.</b> Empty results and errors cost 0 credits. The recurring plan or one-time trial allowance is spent before purchased credits. Top-ups never expire, but they do not unlock Delta. Usage and coverage are unmetered service endpoints; full-index exports are not available on self-serve plans.</div>
           <p>For direct paid endpoints, the balance is an effective page-size limit: at most <code>floor(balance / credits_per_record)</code> records can be returned. A balance of 12 allows 12 jobs or 4 companies. Below the cost of one result, the paid endpoint returns a credit 429. Direct accounts at or below 1,000 monthly credits also have a page cap of 25; higher-volume accounts can request up to 500.</p>
         </section>
 
@@ -1287,49 +1277,6 @@ body { font-variant-numeric: tabular-nums; }
 }</pre></div>
         </section>
 
-        <section id="doc-exports" class="doc-section app-card p-5">
-          <h2>Daily exports</h2>
-          <div class="doc-endpoint"><span class="doc-method">GET</span><code>/v1/exports/latest</code></div>
-          <div class="doc-endpoint"><span class="doc-method">GET</span><code>/v1/exports/latest/{nome}</code></div>
-          <p>The manifest and gzip JSONL downloads cost 0 credits, including at zero API balance, but require the Bulk entitlement: an active Scale-or-higher subscription with at least 500,000 credits/month. Top-ups alone do not unlock it.</p>
-          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th><code>{nome}</code> value</th><th>Download</th><th>Response and filename</th></tr></thead><tbody>
-            <tr><td><code>jobs</code> (recommended)</td><td>Daily job postings</td><td><code>application/gzip</code>, one job JSON object per line after decompression; <code>Content-Disposition: attachment; filename="nivult-jobs.jsonl.gz"</code></td></tr>
-            <tr><td><code>companies</code> (recommended)</td><td>Daily companies</td><td><code>application/gzip</code>, one company JSON object per line after decompression; <code>Content-Disposition: attachment; filename="nivult-companies.jsonl.gz"</code></td></tr>
-          </tbody></table></div>
-          <p><code>offerte</code> and <code>aziende</code> remain fully backward-compatible aliases for <code>jobs</code> and <code>companies</code>, respectively, with the same entitlement, content and download filenames.</p>
-          <div class="flex flex-wrap items-center gap-2"><div class="doc-code-tabs" data-doc-tabs="exports"><button type="button" class="is-active" onclick="docCode('exports','curl')">cURL</button><button type="button" onclick="docCode('exports','python')">Python</button></div><button type="button" onclick="copyDoc('doc-exports-code',this)" class="app-btn app-btn-secondary ml-auto !min-h-8 !py-1">Copy</button></div>
-          <div class="code-block mt-3 p-4"><pre id="doc-exports-code"></pre></div>
-          <h3>Manifest: raw metadata and API-relative download paths</h3>
-          <div class="code-block mt-3 p-4"><pre data-json-example="export-manifest">{
-  "stato": "ok",
-  "data_export": "2026-11-27",
-  "offerte": 6372345,
-  "aziende": 73008,
-  "flusso": 150000,
-  "flusso_giorni": 7,
-  "flusso_dal": "2026-11-20T00:00:00+00:00",
-  "generato_at": "2026-11-27T05:30:00+00:00",
-  "data": "2026-11-27",
-  "righe": {
-    "offerte": 6372345,
-    "aziende": 73008,
-    "flusso": 150000
-  },
-  "file": {
-    "offerte": "/v1/exports/latest/offerte",
-    "aziende": "/v1/exports/latest/aziende"
-  }
-}</pre></div>
-          <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead><tbody>
-            <tr><td><code>stato</code>, <code>data_export</code>, <code>generato_at</code></td><td>string</td><td>Raw status, export date and generation timestamp.</td></tr>
-            <tr><td><code>offerte</code>, <code>aziende</code>, <code>flusso</code>, <code>flusso_giorni</code></td><td>integer</td><td>Raw row counts and configured Delta retention.</td></tr>
-            <tr><td><code>flusso_dal</code></td><td>ISO 8601 timestamp string</td><td>Earliest retained Delta event.</td></tr>
-            <tr><td><code>data</code></td><td>string</td><td>HTTP alias for <code>data_export</code>.</td></tr>
-            <tr><td><code>righe</code></td><td>object</td><td>HTTP alias with <code>offerte</code>, <code>aziende</code> and <code>flusso</code> integer counts.</td></tr>
-            <tr><td><code>file.offerte</code>, <code>file.aziende</code></td><td>string</td><td>API-relative download paths, ready to call on the base URL.</td></tr>
-          </tbody></table></div>
-          <div class="doc-note"><b>Call these paths on the BASE URL.</b> For example, append <code>file.offerte</code> to <code>https://api.nivult.com</code> to download through <code>https://api.nivult.com/v1/exports/latest/offerte</code>. These are API paths, not filesystem locations. Both Italian paths and the recommended English aliases <code>jobs</code> and <code>companies</code> are available.</div>
-        </section>
 
         <section id="doc-usage" class="doc-section app-card p-5">
           <h2>Usage</h2>
@@ -1465,7 +1412,7 @@ body { font-variant-numeric: tabular-nums; }
         </section>
 
         <section id="exports" data-view="exports" aria-label="Exports" class="hidden">
-          <div class="grid xl:grid-cols-[1.35fr_1fr] gap-5">
+          <div>
             <article class="app-card premium-action soft-indigo p-5">
               <div class="flex items-start justify-between gap-4"><div class="flex items-center gap-3"><span class="icon-chip chip-indigo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span><div><h2 class="text-sm font-bold">Filtered JSONL export</h2><p class="mt-1 text-xs text-slate-500">A filtered slice of active postings or company records.</p></div></div><button type="button" onclick="apriExport()" class="app-btn app-btn-primary shrink-0">Build a download</button></div>
               <ol class="mt-5 grid sm:grid-cols-3 gap-3">
@@ -1474,23 +1421,7 @@ body { font-variant-numeric: tabular-nums; }
                 <li class="rounded-xl border border-blue-100 bg-white/75 p-4"><span class="text-[11px] font-bold text-brand-600">03</span><p class="mt-1 text-xs font-bold">Download</p><p class="mt-1 text-[11px] text-slate-500">Complete records in JSONL, with no charge on empty results.</p></li>
               </ol>
               <div class="mt-4 flex flex-wrap items-center gap-2"><span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Presets</span><button type="button" onclick="apriExport({technology:'SAP'})" class="app-btn app-btn-secondary !min-h-8 !py-1">SAP, everywhere</button><button type="button" onclick="apriExport({country:'DE'})" class="app-btn app-btn-secondary !min-h-8 !py-1">Everything in Germany</button><button type="button" onclick="apriExport({dal: trentaGiorniFa()})" class="app-btn app-btn-secondary !min-h-8 !py-1">Posted in the last 30 days</button></div>
-              <p class="mt-4 border-t border-blue-100 pt-3 text-[11px] leading-5 text-slate-500">Available on every plan: you only spend credits for rows you download. Daily bulk remains a Scale entitlement.</p>
-            </article>
-            <article class="app-card bulk-card premium-action soft-mint p-5">
-              <div class="flex items-start justify-between gap-3"><div class="flex items-center gap-3"><span class="icon-chip chip-mint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4M9 9h.01M9 13h.01M15 9h.01M15 13h.01"/></svg></span><div><h2 class="text-sm font-bold">Daily bulk export</h2><p class="mt-1 text-xs text-slate-500">Full daily JSONL files for Scale and above.</p></div></div><span id="daily-bulk-badge" class="rounded-md bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-500">LOCKED</span></div>
-              <div class="bulk-preview" aria-hidden="true">
-                <div class="bulk-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h8l4 4v16H6zM14 2v5h5M9 12h6M9 16h6"/></svg><span>nivult-jobs-2026-11-26.jsonl.gz</span></div>
-                <div class="bulk-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h8l4 4v16H6zM14 2v5h5M9 12h6M9 16h6"/></svg><span>nivult-companies-2026-11-26.jsonl.gz</span></div>
-              </div>
-              <div id="daily-bulk-actions" class="hidden relative mt-4 grid gap-2"><button type="button" onclick="scaricaDaily('offerte')" class="app-btn app-btn-primary w-full">Download postings JSONL</button><button type="button" onclick="scaricaDaily('aziende')" class="app-btn app-btn-secondary w-full">Download companies JSONL</button></div>
-              <div id="daily-bulk-locked-panel" class="bulk-lock-overlay" role="region" aria-label="Daily bulk upgrade required">
-                <div class="bulk-lock-content">
-                  <span class="bulk-lock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
-                  <h3 class="text-sm font-bold">Unlock full daily exports</h3>
-                  <p id="daily-bulk-status" class="mt-2 text-xs leading-5 text-slate-500">Get complete JSONL files for the entire index, refreshed every morning, with an active Scale subscription.</p>
-                  <button id="daily-bulk-upgrade" type="button" onclick="vaiAiPiani()" class="app-btn app-btn-primary mt-4 w-full">Upgrade to Scale →</button>
-                </div>
-              </div>
+              <p class="mt-4 border-t border-blue-100 pt-3 text-[11px] leading-5 text-slate-500">Available on every plan: you only spend credits for rows you download.</p>
             </article>
           </div>
         </section>
@@ -1861,19 +1792,10 @@ function disegnaAccesso() {
   document.getElementById("overview-plan-name").textContent = attivo
     ? `${piano} · ${abbonamento.subscription_interval === "year" ? "Annual" : "Monthly"}`
     : trialNome;
-  const deltaOk = attivo && volume >= 100000, bulkOk = attivo && volume >= 500000;
+  const deltaOk = attivo && volume >= 100000;
   const entitlement = (label, enabled) => `<span class="entitlement ${enabled ? "is-active" : "is-locked"}">${enabled ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 4 4L19 6"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'}<span>${label}</span>${enabled ? "" : "<span class=\"text-slate-400\">Locked</span>"}</span>`;
-  document.getElementById("overview-plan-entitlements").innerHTML = entitlement("API", true) + entitlement("Delta feed", deltaOk) + entitlement("Daily bulk", bulkOk);
-  document.getElementById("current-access-entitlements").innerHTML = entitlement("API", true) + entitlement("Delta feed", deltaOk) + entitlement("Daily bulk export", bulkOk) + entitlement("Historical backfill · on request", true);
-  const badge = document.getElementById("daily-bulk-badge");
-  badge.textContent = bulkOk ? "ACTIVE" : "LOCKED";
-  badge.className = `rounded-md px-2 py-1 text-[10px] font-bold ${bulkOk ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`;
-  document.getElementById("daily-bulk-status").textContent = bulkOk
-    ? "Your active Scale plan includes both full daily files at 0 credits, including at zero API balance."
-    : "Requires an active Scale subscription with 500,000 credits/month. Top-ups alone do not unlock this entitlement.";
-  document.getElementById("daily-bulk-actions").classList.toggle("hidden", !bulkOk);
-  document.getElementById("daily-bulk-locked-panel").classList.toggle("hidden", bulkOk);
-  document.querySelector(".bulk-preview").classList.toggle("hidden", bulkOk);
+  document.getElementById("overview-plan-entitlements").innerHTML = entitlement("API", true) + entitlement("Delta feed", deltaOk);
+  document.getElementById("current-access-entitlements").innerHTML = entitlement("API", true) + entitlement("Delta feed", deltaOk) + entitlement("Historical backfill · on request", true);
 }
 function disegna() {
   const attive = chiavi.filter(k => !k.revocata_il), revocate = chiavi.filter(k => k.revocata_il);
@@ -2303,30 +2225,6 @@ async function compra() {
   const d = await r.json();
   if (d.checkout_url) { location.href = d.checkout_url; return; }
   notifica("Checkout did not return a checkout URL. Retry.", "errore");
-}
-async function scaricaDaily(nome) {
-  const buttons = document.querySelectorAll("#daily-bulk-actions button");
-  buttons.forEach(btn => btn.disabled = true);
-  try {
-    const r = await api("/portale/export/" + encodeURIComponent(nome));
-    if (!r.ok) {
-      notifica(r.status === 404 ? "Today's export is not ready yet. Retry later." : "The export could not be downloaded. Retry.", "errore");
-      return;
-    }
-    const blob = await r.blob();
-    const disposition = r.headers.get("Content-Disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = match ? match[1] : `nivult-${nome}.jsonl.gz`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    await carica();
-  } catch (e) {
-    if (e.message !== "401") notifica("The export could not be downloaded. Retry.", "errore");
-  } finally {
-    buttons.forEach(btn => btn.disabled = false);
-  }
 }
 async function scaricaExportRecente(downloadId) {
   const buttons = document.querySelectorAll("[data-export-download]");
@@ -3819,44 +3717,6 @@ page = response.json()
 for event in page["data"]:
     print(event["event"], event["id"])
 print("Next cursor:", page["next_cursor"])`
-  },
-  exports: {
-    curl: `curl --fail-with-body --silent --show-error \
-  -H "X-Api-Key: $NIVULT_API_KEY" \
-  "https://api.nivult.com/v1/exports/latest"
-
-curl --fail-with-body --silent --show-error \
-  -H "X-Api-Key: $NIVULT_API_KEY" \
-  "https://api.nivult.com/v1/exports/latest/jobs" \
-  --output nivult-jobs.jsonl.gz
-
-curl --fail-with-body --silent --show-error \
-  -H "X-Api-Key: $NIVULT_API_KEY" \
-  "https://api.nivult.com/v1/exports/latest/companies" \
-  --output nivult-companies.jsonl.gz`,
-    python: `import os
-from pathlib import Path
-import requests
-
-session = requests.Session()
-session.headers["X-Api-Key"] = os.environ["NIVULT_API_KEY"]
-base = "https://api.nivult.com"
-
-manifest = session.get(base + "/v1/exports/latest", timeout=30)
-manifest.raise_for_status()
-print(manifest.json())
-
-for name in ("jobs", "companies"):
-    with session.get(
-        base + f"/v1/exports/latest/{name}", stream=True, timeout=120
-    ) as response:
-        response.raise_for_status()
-        output = Path(f"nivult-{name}.jsonl.gz")
-        with output.open("wb") as handle:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
-                if chunk:
-                    handle.write(chunk)
-        print(output, response.headers.get("Content-Disposition"))`
   },
   usage: {
     curl: `curl --fail-with-body --silent --show-error \

@@ -57,7 +57,7 @@
           "name": "How do credits and billing work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Daily full-index exports are included on Scale and above. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights."
+            "text": "API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights."
           }
         },
         {
@@ -786,10 +786,9 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <span class="rounded-lg bg-gradient-to-br from-amber-500 to-pink-500 px-2.5 py-1 font-mono text-[11px] font-black text-white shadow-md shadow-amber-500/25">GET</span>
           <h3 class="font-mono text-[15px] font-bold text-slate-900">/v1/coverage</h3>
         </div>
-        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">Coverage for a documented set of fields as an endpoint, plus /v1/exports/latest for the daily bulk files and /v1/usage for your credits.</p>
+        <p class="mt-3 text-[14.5px] text-slate-600 leading-relaxed">Coverage for a documented set of fields, plus /v1/usage to inspect your credits.</p>
         <div class="mt-3.5 flex flex-wrap gap-1.5">
           <code class="rounded-md bg-amber-50 text-amber-700 px-2 py-0.5 text-[11px] font-bold">/v1/coverage</code>
-          <code class="rounded-md bg-amber-50 text-amber-700 px-2 py-0.5 text-[11px] font-bold">/v1/exports/latest</code>
           <code class="rounded-md bg-amber-50 text-amber-700 px-2 py-0.5 text-[11px] font-bold">/v1/usage</code>
         </div>
         <p class="mt-3.5 text-[12px] font-semibold text-slate-400">The same field fill rates shown above, available through the API</p>
@@ -807,14 +806,14 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     </div>
     <div class="mt-12 grid md:grid-cols-3 gap-5">
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">1</div><h3 class="mt-4 font-bold">Create an account</h3><p class="mt-1.5 text-sm text-slate-500">Sign up with email, Google, Microsoft or GitHub. Your API key includes 500 one-time credits, with no card and no automatic renewal.</p></div>
-      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">2</div><h3 class="mt-4 font-bold">Query or download</h3><p class="mt-1.5 text-sm text-slate-500">Use the API for filtered records or the daily JSONL export for the full index. You can inspect a free sample before buying.</p></div>
+      <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">2</div><h3 class="mt-4 font-bold">Query or download</h3><p class="mt-1.5 text-sm text-slate-500">Use the API or a paid filtered JSONL export to get exactly the records you need. You can inspect a free sample before buying.</p></div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8"><div class="h-9 w-9 rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 grid place-items-center text-sm font-extrabold text-white">3</div><h3 class="mt-4 font-bold">Sync changes</h3><p class="mt-1.5 text-sm text-slate-500">Call the delta feed for new, updated and closed postings since your last sync. Growth plans include 7 days of events.</p></div>
     </div>
     <p class="reveal mt-8 text-center text-[13px] text-slate-500">Also available on <a href="https://apify.com/nivult/global-job-postings" target="_blank" rel="noopener noreferrer" class="font-bold text-brand-600 hover:text-brand-700">Apify</a> and <a href="https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data" target="_blank" rel="noopener noreferrer" class="font-bold text-brand-600 hover:text-brand-700">RapidAPI</a>.</p>
   </div>
 </section>
 
-<section id="pricing" class="py-20 border-t border-slate-900/5">
+<section id="pricing" class="py-20 border-t border-slate-900/5 scroll-mt-24">
   <div class="max-w-7xl mx-auto px-6">
     <div class="reveal text-center max-w-3xl mx-auto">
       <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Pricing</p>
@@ -886,7 +885,6 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         <p class="mt-4 text-[13px] font-bold text-slate-700">Up to 500K jobs or 166K company lookups</p>
         <p class="mt-5 text-[12px] font-semibold text-slate-400">Everything in Growth, plus:</p>
         <ul class="mt-2.5 space-y-2.5 text-[13.5px] text-slate-600 flex-1">
-          <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Daily full-index export · 0 credits</span></li>
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>25 missing companies / mo</span></li>
           <li class="flex items-start gap-2"><span class="text-mint-600 font-bold" aria-hidden="true">✓</span><span>Priority email support</span></li>
         </ul>
@@ -911,6 +909,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       </article>
     </div>
 
+    <p class="mt-4 text-center text-[12px] leading-5 text-slate-500">Applies to supported ATS boards; custom HTML career sites are scoped separately.</p>
     <p class="reveal mt-5 rounded-2xl border border-slate-900/10 bg-white px-5 py-4 text-center text-[13px] font-semibold text-slate-600">Included in every paid plan: 15 req/s API speed · burst 30 · Unlimited team seats · 0 credits on empty queries</p>
 
     <div class="reveal mt-6 rounded-3xl bg-slate-950 p-7 sm:p-8 text-slate-100 shadow-2xl shadow-slate-900/20 flex flex-col lg:flex-row lg:items-center gap-7">
@@ -944,7 +943,6 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <tbody class="divide-y divide-slate-100 text-slate-600">
             <tr><th class="px-5 py-3.5 font-semibold text-slate-800">REST API &amp; Web Explorer</th><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td><td class="px-4 py-3.5">Included</td></tr>
             <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Delta feed</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td><td class="px-4 py-3.5">7-day window</td></tr>
-            <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Daily full-index JSONL export</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">Included · 0 credits</td><td class="px-4 py-3.5">Included · 0 credits</td><td class="px-4 py-3.5">Included · 0 credits</td></tr>
             <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Missing-company requests</th><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">—</td><td class="px-4 py-3.5">25 / month</td><td class="px-4 py-3.5">100 / month · 48h priority</td><td class="px-4 py-3.5">Unlimited · custom sources</td></tr>
             <tr><th class="px-5 py-3.5 font-semibold text-slate-800">Historical backfill</th><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">On request</td><td class="px-4 py-3.5">Custom scope</td></tr>
           </tbody>
@@ -974,7 +972,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       </article>
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
         <h3><button id="faq-trigger-4" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-4"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">04</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do credits and billing work?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
-        <div id="faq-panel-4" class="faq-panel" role="region" aria-labelledby="faq-trigger-4"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Daily full-index exports are included on Scale and above. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights.</p></div></div></div>
+        <div id="faq-panel-4" class="faq-panel" role="region" aria-labelledby="faq-trigger-4"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">API, Web Explorer and Filtered Exports use the same rate: 1 credit per job posting and 3 credits per company record returned or downloaded. Empty queries cost 0 credits. The 500-credit trial is one-time and requires no card. Plans renew monthly or annually, with two months free on annual billing. Plan credits reset at each billing cycle and unused plan credits do not roll over. One-time top-ups never expire. Top-ups cost €4 per 1,000 credits (€40 minimum) and work with your active plan. Self-service plans cover internal workflows, CRM enrichment, and powering your own app or agents. Raw dataset resale or redistribution requires Enterprise rights.</p></div></div></div>
       </article>
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
         <h3><button id="faq-trigger-5" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-5"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">05</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">What if a company I want to track is missing?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>

@@ -46,51 +46,26 @@ def _export_state(tmp_path):
     }
 
 
-def test_public_manifest_has_only_api_paths_and_internal_state_is_unchanged(
+def test_full_index_export_is_blocked_without_leaking_internal_paths(
         monkeypatch, tmp_path):
     state = _export_state(tmp_path)
     monkeypatch.setattr(dati, "stato_export", lambda: state)
     response = _client(monkeypatch).get("/v1/exports/latest")
 
-    assert response.status_code == 200
-    payload = response.json()
-    serialized = json.dumps(payload)
+    assert response.status_code == 403
+    serialized = json.dumps(response.json())
     for prefix in ("/var/", "/opt/", "/home/", "/tmp/"):
         assert prefix not in serialized
-    assert "file_offerte" not in payload and "file_aziende" not in payload
-    assert payload["file"] == {
-        "offerte": "/v1/exports/latest/offerte",
-        "aziende": "/v1/exports/latest/aziende",
-    }
     assert state["file_offerte"].startswith(str(tmp_path))
     assert state["file"]["offerte"].startswith(str(tmp_path))
 
-    download = _client(monkeypatch).get("/v1/exports/latest/jobs")
-    assert download.status_code == 200
-    portal_path = dati.stato_export()["file"]["offerte"]
-    assert portal_path == state["file_offerte"]
-    assert os.path.isfile(portal_path)
-    with gzip.open(portal_path, "rt", encoding="utf-8") as portal_export:
-        assert json.loads(portal_export.readline())["id"] == "offerte"
 
-
-@pytest.mark.parametrize(("requested", "canonical", "filename"), [
-    ("offerte", "offerte", "nivult-jobs.jsonl.gz"),
-    ("jobs", "offerte", "nivult-jobs.jsonl.gz"),
-    ("aziende", "aziende", "nivult-companies.jsonl.gz"),
-    ("companies", "aziende", "nivult-companies.jsonl.gz"),
-])
-def test_export_english_aliases_and_italian_names_stream_the_same_sanitized_file(
-        monkeypatch, tmp_path, requested, canonical, filename):
+@pytest.mark.parametrize("requested", ["offerte", "jobs", "aziende", "companies"])
+def test_full_index_export_aliases_are_all_blocked(monkeypatch, tmp_path, requested):
     monkeypatch.setattr(dati, "stato_export", lambda: _export_state(tmp_path))
     response = _client(monkeypatch).get(f"/v1/exports/latest/{requested}")
-
-    assert response.status_code == 200
-    assert response.headers["Content-Disposition"] == f'attachment; filename="{filename}"'
-    assert response.headers["X-Credits-Charged"] == "0"
-    assert [json.loads(line) for line in gzip.decompress(response.content).splitlines()] == [
-        {"id": canonical}
-    ]
+    assert response.status_code == 403
+    assert "paid filtered JSONL exports" in response.json()["detail"]
 
 
 def test_export_aliases_keep_scale_entitlement(monkeypatch, tmp_path):

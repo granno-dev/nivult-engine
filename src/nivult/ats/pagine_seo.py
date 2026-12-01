@@ -605,11 +605,6 @@ def _ld_dataset(nome: str, descrizione: str, canonical: str,
         dato["distribution"] = [
             {"@type": "DataDownload", "encodingFormat": "application/json",
              "contentUrl": f"https://api.nivult.com/v1/jobs?ats={slug}&limit=25"},
-            {"@type": "DataDownload", "encodingFormat": "application/x-ndjson",
-             "contentUrl": ("https://api.nivult.com/v1/exports/latest/"
-                            "offerte-attive"),
-             "description": ("The download is a gzip-compressed .jsonl.gz "
-                             "NDJSON file.")},
         ]
         dato["variableMeasured"] = [
             "job title", "company", "location", "salary", "posted date",

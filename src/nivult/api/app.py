@@ -2146,28 +2146,8 @@ def create_app() -> FastAPI:
 
     @app.get("/portale/export/{nome}")
     def export_dal_portale(nome: str, request: Request, uid: str = Depends(utente)):
-        """Daily Bulk incluso in Scale attivo: nessun addebito, ma sessione,
-        rate-limit, entitlement e last_used restano controllati."""
-        if nome not in ("offerte", "aziende"):
-            raise HTTPException(404, "unknown export")
-        _freno_portale(request, uid)
-        attive = [k for k in _chiavi.lista_per_utente(uid)
-                  if not k["revocata_il"]]
-        if not attive:
-            raise HTTPException(402, "create an API key first")
-        abbonamento = _chiavi.abbonamento_per_utente(uid)
-        cliente = {**abbonamento, "user_id": uid,
-                   "monthly_tier": _chiavi.volume_per_utente(uid)}
-        api_clienti_v1._richiedi_volume(
-            cliente, api_clienti_v1.SOGLIA_BULK, "the daily bulk export")
-        percorso = (_dati.stato_export().get("file") or {}).get(nome)
-        if not percorso or not os.path.isfile(percorso):
-            raise HTTPException(404, "today's export is not ready yet")
-        _chiavi.registra_servizio_chiave(attive[0]["id"])
-        return StreamingResponse(
-            _dati.stream_export_senza_pii(percorso), media_type="application/gzip",
-            headers={"Content-Disposition": "attachment; filename=\""
-                     + os.path.basename(percorso) + "\""})
+        raise HTTPException(
+            403, "full-index exports are unavailable; use paid filtered JSONL exports")
 
     # ── l'export filtrato del portale: stessa tariffa della Public API ──
     EXPORT_COSTO_POSTING = 1

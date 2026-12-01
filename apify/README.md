@@ -85,9 +85,9 @@ Flat Pay-Per-Event pricing: **$0.003 per job or company result** (**$3.00 per 1,
 
 Empty results have no result-event charge. A single run returns at most **5,000 rows**. Empty filters run a worldwide query; they are not an empty result.
 
-## Need higher volume, daily bulk exports, or specific companies?
+## Need higher volume, daily updates, or specific companies?
 
-The direct API at [nivult.com](https://nivult.com) supports volumes beyond 5,000 jobs per run, Daily Delta feeds, Daily bulk JSONL exports, and requests to add missing companies across the 66 supported source platforms on Scale and Business plans. Enterprise options include historical backfill, custom company lists including non-standard career sites, and redistribution licensing. Direct plans reach **€0.60 per 1,000 credits** on Business; custom Enterprise volumes start at 5M credits per month.
+The direct API at [nivult.com](https://nivult.com) supports volumes beyond 5,000 jobs per run, Daily Delta feeds, paid filtered JSONL exports, and requests to add missing companies across supported ATS boards on Scale and Business plans. Custom HTML career sites are scoped separately. Enterprise options include historical backfill, custom company lists, and redistribution licensing. Direct plans reach **€0.60 per 1,000 credits** on Business; custom Enterprise volumes start at 5M credits per month. Full-index exports are not included in self-serve plans.
 
 ## Data freshness and sources
 

@@ -56,7 +56,7 @@ class ApiDocsTest(unittest.TestCase):
     def test_every_marked_json_example_is_complete_and_valid(self):
         expected = {
             "empty-page", "jobs-page", "companies-page", "company-detail",
-            "changes-page", "delta-retention-exceeded", "coverage", "export-manifest",
+            "changes-page", "delta-retention-exceeded", "coverage",
             "usage-scale", "rate-limit-error", "credits-exhausted-error",
             "insufficient-credit-error", "bad-salary-error", "unauthorized-error",
             "forbidden-error", "not-found-error", "validation-error",
@@ -73,7 +73,7 @@ class ApiDocsTest(unittest.TestCase):
 
     def test_doc_tabs_copy_buttons_and_examples_stay_wired(self):
         for example_id in (
-                "quick", "jobs", "companies", "companyDetail", "changes", "exports", "usage"):
+                "quick", "jobs", "companies", "companyDetail", "changes", "usage"):
             with self.subTest(example=example_id):
                 self.assertIn(f'data-doc-tabs="{example_id}"', HTML)
                 self.assertIn(f'id="doc-{example_id}-code"', HTML)
@@ -199,7 +199,7 @@ class ApiDocsTest(unittest.TestCase):
         self.assertIn("Full current active-job snapshot", text)
         self.assertIn("not a field-level patch", text)
 
-    def test_coverage_and_manifest_include_every_contract_key(self):
+    def test_coverage_includes_every_contract_key(self):
         coverage = EXAMPLES["coverage"]
         job_keys = {
             "salary_observed", "salary_estimate", "description", "language", "category",
@@ -215,28 +215,6 @@ class ApiDocsTest(unittest.TestCase):
         self.assertEqual(set(coverage), job_keys | {"aziende"})
         self.assertEqual(set(coverage["aziende"]), company_keys)
         self.assertFalse(any(key.startswith("company:") for key in coverage))
-        manifest = EXAMPLES["export-manifest"]
-        raw_keys = {
-            "stato", "data_export", "offerte", "aziende", "flusso", "flusso_giorni",
-            "flusso_dal", "generato_at",
-        }
-        self.assertEqual(set(manifest), raw_keys | {"data", "righe", "file"})
-        self.assertEqual(manifest["data"], manifest["data_export"])
-        self.assertEqual(manifest["righe"]["offerte"], manifest["offerte"])
-        self.assertEqual(manifest["file"], {
-            "offerte": "/v1/exports/latest/offerte",
-            "aziende": "/v1/exports/latest/aziende",
-        })
-        exports = section("doc-exports")
-        for marker in (
-                "jobs</code> (recommended)", "companies</code> (recommended)",
-                "nivult-jobs.jsonl.gz", "nivult-companies.jsonl.gz",
-                "fully backward-compatible aliases", "API-relative download paths",
-                "Call these paths on the BASE URL", "/v1/exports/latest/{nome}"):
-            self.assertIn(marker, exports)
-        self.assertNotIn("/opt/", exports)
-        self.assertNotIn("file_offerte", exports)
-        self.assertNotIn("file_aziende", exports)
 
     def test_usage_scale_arithmetic_and_all_fields(self):
         usage = EXAMPLES["usage-scale"]
@@ -295,14 +273,14 @@ class ApiDocsTest(unittest.TestCase):
 class ExecutableExamplesTest(unittest.TestCase):
     def test_every_python_example_compiles(self):
         examples = re.findall(r"python: `(?P<code>.*?)`\n  \}", DOC_EXAMPLES, re.DOTALL)
-        self.assertEqual(len(examples), 7)
+        self.assertEqual(len(examples), 6)
         for index, code in enumerate(examples):
             with self.subTest(example=index):
                 compile(code, f"account-example-{index}.py", "exec")
 
     def test_every_curl_example_parses_in_bash(self):
         examples = re.findall(r"curl: `(?P<code>.*?)`,\n    python:", DOC_EXAMPLES, re.DOTALL)
-        self.assertEqual(len(examples), 7)
+        self.assertEqual(len(examples), 6)
         for index, code in enumerate(examples):
             with self.subTest(example=index):
                 code = re.sub(r"\$\{[^}]+\}", "2026-11-27T00:00:00.000Z", code)
@@ -326,14 +304,8 @@ class ExecutableExamplesTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_export_and_delta_examples_use_current_contract(self):
-        exports = DOC_EXAMPLES[DOC_EXAMPLES.index("exports: {"):DOC_EXAMPLES.index("usage: {")]
-        for marker in (
-                "/v1/exports/latest/jobs", "/v1/exports/latest/companies",
-                "nivult-jobs.jsonl.gz", "nivult-companies.jsonl.gz",
-                'for name in ("jobs", "companies")'):
-            self.assertIn(marker, exports)
-        changes = DOC_EXAMPLES[DOC_EXAMPLES.index("changes: {"):DOC_EXAMPLES.index("exports: {")]
+    def test_delta_examples_use_current_contract(self):
+        changes = DOC_EXAMPLES[DOC_EXAMPLES.index("changes: {"):DOC_EXAMPLES.index("usage: {")]
         self.assertIn("limit=5", changes)
         self.assertIn('"limit": 5', changes)
         self.assertNotIn("limit=100", changes)
@@ -389,10 +361,10 @@ class OpenApiTest(unittest.TestCase):
                         self.assertIn("name", parameter)
                         self.assertIn("schema", parameter)
 
-    def test_all_twelve_v1_paths_are_documented(self):
+    def test_all_ten_v1_paths_are_documented(self):
         self.assertEqual(set(OPENAPI["paths"]), {
             "/v1/jobs", "/v1/companies", "/v1/companies/{piattaforma}/{slug}",
-            "/v1/changes", "/v1/exports/latest", "/v1/exports/latest/{nome}",
+            "/v1/changes",
             "/v1/coverage", "/v1/usage", "/v1/demo/tecnologie", "/v1/demo/stats",
             "/v1/demo/sample-export", "/v1/demo/export-campione",
         })
@@ -428,21 +400,12 @@ class OpenApiTest(unittest.TestCase):
         self.assertEqual((limit["default"], limit["minimum"], limit["maximum"]), (100, 1, 500))
         self.assertIn("capped at 25", self.resolve("#/components/parameters/PageLimit")["description"])
 
-    def test_export_manifest_aliases_and_no_filesystem_paths(self):
+    def test_full_index_export_surface_is_absent(self):
         serialized = json.dumps(OPENAPI)
+        self.assertNotIn("/v1/exports/latest", serialized)
         self.assertNotIn("/opt/", serialized)
         self.assertNotIn("file_offerte", serialized)
         self.assertNotIn("file_aziende", serialized)
-        parameter = OPENAPI["paths"]["/v1/exports/latest/{nome}"]["get"]["parameters"][0]
-        self.assertEqual(parameter["schema"]["enum"], ["jobs", "companies", "offerte", "aziende"])
-        response = self.response("/v1/exports/latest", "200")
-        example = response["content"]["application/json"]["example"]
-        self.assertEqual(example["file"], {
-            "offerte": "/v1/exports/latest/offerte",
-            "aziende": "/v1/exports/latest/aziende",
-        })
-        download = self.response("/v1/exports/latest/{nome}", "200")
-        self.assertIn("Content-Disposition", download["headers"])
 
     def test_paid_and_unmetered_credit_headers(self):
         paid = (
@@ -452,7 +415,7 @@ class OpenApiTest(unittest.TestCase):
             for status in OPENAPI["paths"][path]["get"]["responses"]:
                 with self.subTest(path=path, status=status):
                     self.assertIn("X-Credits-Charged", self.response(path, status)["headers"])
-        for path in ("/v1/exports/latest", "/v1/exports/latest/{nome}", "/v1/coverage", "/v1/usage"):
+        for path in ("/v1/coverage", "/v1/usage"):
             with self.subTest(path=path):
                 self.assertIn("X-Credits-Charged", self.response(path, "200")["headers"])
 
@@ -515,12 +478,11 @@ class OpenApiTest(unittest.TestCase):
 
     def test_openapi_tags_and_legacy_deprecations(self):
         self.assertEqual([tag["name"] for tag in OPENAPI["tags"]], [
-            "Jobs", "Companies", "Delta Feed", "Exports", "Account & Coverage", "Public Demo",
+            "Jobs", "Companies", "Delta Feed", "Account & Coverage", "Public Demo",
         ])
         expected = {
             "/v1/jobs": "Jobs", "/v1/companies": "Companies",
             "/v1/companies/{piattaforma}/{slug}": "Companies", "/v1/changes": "Delta Feed",
-            "/v1/exports/latest": "Exports", "/v1/exports/latest/{nome}": "Exports",
             "/v1/coverage": "Account & Coverage", "/v1/usage": "Account & Coverage",
             "/v1/demo/tecnologie": "Public Demo", "/v1/demo/stats": "Public Demo",
             "/v1/demo/sample-export": "Public Demo", "/v1/demo/export-campione": "Public Demo",

@@ -381,24 +381,16 @@ prova("dettaglio azienda", r.status_code == 200 and r.json()["technologies"] == 
 r = client.get("/v1/coverage", headers=H)
 prova("coverage invariata", r.status_code == 200 and r.json()["marca"] == "banco")
 prima = _consumi()
-r = client.get("/v1/exports/latest", headers={"X-Api-Key": BULK500})
-prova("manifest export gratuito", r.status_code == 200 and r.json()["data"] == "2026-09-23"
-      and _consumi() == prima)
+for nome in ("", "offerte", "aziende", "altro"):
+    r = client.get(f"/v1/exports/latest/{nome}", headers={"X-Api-Key": BULK500})
+    prova(f"full-index {nome or 'manifest'} -> 403 senza addebito",
+          r.status_code == 403 and _consumi() == prima)
 r = client.get("/v1/exports/latest/offerte", headers={"X-Api-Key": BULK499})
-prova("499.999 bulk -> 403 gratis", r.status_code == 403 and _consumi() == prima)
-r = client.get("/v1/exports/latest/offerte", headers={"X-Api-Key": BULK500})
-scaricate = gzip.decompress(r.content).decode().splitlines() if r.status_code == 200 else []
-prova("500.000 bulk -> file senza addebito", len(scaricate) == 2 and _consumi() == prima)
-prova("bulk da file precedente senza campi PII",
-      all("contact_email" not in riga and "recruiter" not in riga
-          for riga in map(json.loads, scaricate)))
-prima = _consumi()
-r = client.get("/v1/exports/latest/aziende", headers={"X-Api-Key": BULK500})
-prova("file mancante -> 404 gratis", r.status_code == 404 and _consumi() == prima)
-r = client.get("/v1/exports/latest/altro", headers={"X-Api-Key": BULK500})
-prova("nome export ignoto -> 404 gratis", r.status_code == 404 and _consumi() == prima)
+prova("anche quota inferiore -> 403 senza addebito",
+      r.status_code == 403 and _consumi() == prima)
 r = client.get("/v1/exports/latest/offerte", headers=RH)
-prova("bulk RapidAPI resta 403 senza addebito", r.status_code == 403 and _consumi() == prima)
+prova("full-index RapidAPI resta 403 senza addebito",
+      r.status_code == 403 and _consumi() == prima)
 
 print("cap free, limiti paganti e rate limiting")
 HF = {"X-Api-Key": FREE}

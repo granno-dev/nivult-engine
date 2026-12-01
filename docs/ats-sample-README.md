@@ -62,7 +62,7 @@ with gzip.open("Jobs Sample.gz", "rt") as f:
 
 ## Need the live index?
 
-This repository is a snapshot. The full index refreshes daily. Daily Delta feeds and Daily bulk JSONL exports are available through direct Nivult plans, not through the RapidAPI marketplace plans.
+This repository is a snapshot. The full index refreshes daily. Daily Delta feeds and paid filtered JSONL exports are available through direct Nivult plans, not through the RapidAPI marketplace plans. Full-index exports are not included in self-serve plans.
 
 - **Live API on RapidAPI:** https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data
 - **Actors on Apify Store:** search for "Nivult"

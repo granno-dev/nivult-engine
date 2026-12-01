@@ -142,7 +142,7 @@ class LandingSourceTest(unittest.TestCase):
                 "Unlimited missing-company requests &amp; custom sources",
                 "Dedicated engineering support"):
             self.assertIn(marker, pricing)
-        self.assertEqual(pricing.count('aria-hidden="true">✓</span>'), 11)
+        self.assertEqual(pricing.count('aria-hidden="true">✓</span>'), 10)
 
     def test_commercial_content_and_links_are_present(self):
         self.assertEqual(HTML.count('class="faq-item '), 6)
@@ -199,12 +199,14 @@ class LandingSourceTest(unittest.TestCase):
                 "Snapshot 2026-11-30", "72,760 company records in this snapshot",
                 "6,453,175 job postings in this snapshot", "+18 more in API docs →",
                 'id="curl-example"', 'id="plan-comparison"',
-                "Daily full-index export · 0 credits",
+                'id="pricing" class="py-20 border-t border-slate-900/5 scroll-mt-24"',
+                "Applies to supported ATS boards; custom HTML career sites are scoped separately.",
                 "Plan credits reset at each billing cycle and unused plan credits do not roll over.",
                 "Raw dataset resale or redistribution requires Enterprise rights.",
                 'const SUGS=["SAP","Snowflake","Python","Salesforce","Kubernetes","Power BI","Workday","PostgreSQL"]',
                 "Up to 500K jobs or 166K company lookups", "Up to 1.5M jobs or 500K company lookups"):
             self.assertIn(marker, HTML)
+        self.assertNotIn("Daily full-index export", HTML)
         for marker in ("Agirc", "Arrco", "Ircantec", "chariot élévateur", "cône beam", "IV pumps", "Medit", "3Shape"):
             self.assertNotIn(marker, HTML)
         for marker in ("${escDemo(o.t)}", "${escDemo(t)}"):
@@ -379,14 +381,20 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertGreater(page.locator("#json-azienda .k").count(), 0)
                         self.assertEqual(page.locator("#json-offerta .b").evaluate_all("els => els.map(el => el.innerText)"), ["false", "true"])
                         self.assertEqual(page.locator("#json-azienda").evaluate("el => parseFloat(getComputedStyle(el).height)"), 260)
-                        self.assertEqual(page.locator("#plan-comparison tbody tr").count(), 5)
+                        self.assertEqual(page.locator("#plan-comparison tbody tr").count(), 4)
+                        page.locator("#pricing").evaluate("el => el.scrollIntoView()")
+                        badge_nav = page.evaluate("""() => ({
+                          badgeTop:document.getElementById('billing-year').getBoundingClientRect().top,
+                          navBottom:document.getElementById('site-nav').getBoundingClientRect().bottom
+                        })""")
+                        self.assertGreaterEqual(badge_nav["badgeTop"], badge_nav["navBottom"] - 1)
                         self.assertEqual(page.locator(".plan-addons-grid").count(), 0)
                         self.assertEqual(page.locator("#use-cases .reveal").first.evaluate("el => getComputedStyle(el).textAlign"), "center")
                         self.assertNotIn("People Data Labs", page.locator("footer").inner_text())
                         if width >= 1280:
                             feature_lines = page.locator(".pricing-grid [data-plan-card] ul li").evaluate_all(
                                 "els => els.map(el => ({text:el.innerText, height:el.getBoundingClientRect().height}))")
-                            self.assertEqual(len(feature_lines), 11)
+                            self.assertEqual(len(feature_lines), 10)
                             self.assertTrue(all(item["height"] <= 24 for item in feature_lines), feature_lines)
                         hero_feeds = page.evaluate("""() => [...document.querySelectorAll('.hero-feed-card')].flatMap(card => {
                           const cardRect = card.getBoundingClientRect();
@@ -632,14 +640,13 @@ class LandingChromiumTest(unittest.TestCase):
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
             page.goto(self.base_url + "docs/", wait_until="networkidle", timeout=60000)
             page.get_by_role("heading", name="Search live job postings", exact=True).wait_for(timeout=30000)
-            for group in ("Companies", "Delta Feed", "Exports", "Account & Coverage", "Public Demo"):
+            for group in ("Companies", "Delta Feed", "Account & Coverage", "Public Demo"):
                 page.get_by_role("button", name=f"Open Group - {group}", exact=True).click()
             page.get_by_text("Legacy alias for the anonymous sample export", exact=False).last.wait_for(timeout=15000)
             text = page.locator("body").inner_text()
             for marker in (
                     "Search live job postings", "Search company records", "Get one company record",
-                    "Delta feed: new, updated and closed events", "Get the latest export manifest",
-                    "Download the latest bulk export", "Coverage for documented fields",
+                    "Delta feed: new, updated and closed events", "Coverage for documented fields",
                     "Get current credit usage", "Anonymous technology demo",
                     "Anonymous dataset statistics", "Download an anonymous sample export",
                     "Legacy alias for the anonymous sample export"):

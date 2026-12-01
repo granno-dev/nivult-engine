@@ -132,6 +132,12 @@ console.log(JSON.stringify(cases.map(([left,total]) => [creditProgressState(left
                 "CURRENT"):
             self.assertIn(marker, HTML)
 
+    def test_full_index_export_is_absent_from_account_ui(self):
+        for marker in ("Daily bulk", "Daily full-index", "daily-bulk", "scaricaDaily",
+                       "/portale/export/offerte", "/v1/exports/latest"):
+            self.assertNotIn(marker, HTML)
+        self.assertIn("Available on every plan: you only spend credits for rows you download.", HTML)
+
 
 if __name__ == "__main__":
     unittest.main()

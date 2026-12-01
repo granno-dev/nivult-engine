@@ -4,9 +4,9 @@ Il contratto pubblico usa nomi di campi inglesi; le rimozioni privacy sono
 deliberate. L'autenticazione e' separata dall'addebito per non consumare crediti
 su errori del cliente, entitlement mancante, file assente o errori del database.
 Jobs e changes costano un credito per record, companies tre. Usage, coverage,
-manifest e download Daily Bulk costano zero e restano soggetti ad auth,
-rate-limit ed entitlement. Il saldo limita solo gli endpoint dati a pagamento;
-risultati vuoti, errori e guasti del contatore non producono dati gratuiti.
+manifest e download full-index non sono disponibili sui piani self-serve.
+Il saldo limita solo gli endpoint dati a pagamento; risultati vuoti, errori e
+guasti del contatore non producono dati gratuiti.
 """
 from __future__ import annotations
 
@@ -36,8 +36,6 @@ LIMITE_FREE = 25
 TIER_FREE_MASSIMO = 1_000
 RATE_FREE, BURST_FREE = 2, 5
 RATE_PAGANTI, BURST_PAGANTI = 15, 30
-NOMI_EXPORT = ("offerte", "aziende")
-SOGLIA_BULK = 500_000
 SOGLIA_DELTA = 100_000
 _rate_limiter = RateLimiter()
 
@@ -369,45 +367,20 @@ def changes(request: Request, since: str | None = None, cursor: str | None = Non
     return {"data": righe, "next_cursor": prossimo, "count_page": len(righe)}
 
 
-_ALIAS_EXPORT = {"jobs": "offerte", "companies": "aziende"}
-_NOMI_FILE_EXPORT = {"offerte": "nivult-jobs.jsonl.gz",
-                     "aziende": "nivult-companies.jsonl.gz"}
-
-
-def _manifest_pubblico(stato: dict) -> dict:
-    pubblico = {k: v for k, v in stato.items()
-                if k not in ("file_offerte", "file_aziende")}
-    pubblico["file"] = {nome: f"/v1/exports/latest/{nome}" for nome in NOMI_EXPORT}
-    return pubblico
+def _rifiuta_full_index_export() -> None:
+    raise HTTPException(
+        403, "full-index exports are unavailable on self-serve plans; "
+             "use paid filtered JSONL exports")
 
 
 @router.get("/exports/latest")
 def export_latest(request: Request, cliente=CLIENTE):
-    _richiedi_volume(cliente, SOGLIA_BULK, "the daily bulk export")
-    stato = _manifest_pubblico(dati.stato_export())
-    _servizio(cliente)
-    return JSONResponse(stato, headers={} if cliente.get("via") == "rapidapi"
-                        else {"X-Credits-Charged": "0"})
+    _rifiuta_full_index_export()
 
 
 @router.get("/exports/latest/{nome}")
 def export_file(request: Request, nome: str, cliente=CLIENTE):
-    if cliente.get("via") == "rapidapi":
-        raise HTTPException(403, "the daily bulk export is not part of the "
-                                 "RapidAPI plans — write to hello@nivult.com")
-    canonico = _ALIAS_EXPORT.get(nome, nome)
-    if canonico not in NOMI_EXPORT:
-        raise HTTPException(404, "unknown export: allowed values are "
-                                 + ", ".join((*NOMI_EXPORT, *_ALIAS_EXPORT)))
-    _richiedi_volume(cliente, SOGLIA_BULK, "the daily bulk export")
-    stato = dati.stato_export()
-    percorso = (stato.get("file") or {}).get(canonico)
-    if not percorso or not os.path.isfile(percorso):
-        raise HTTPException(404, f"export '{nome}' is not available today")
-    _servizio(cliente)
-    response = _risposta_export(percorso, _NOMI_FILE_EXPORT[canonico])
-    response.headers["X-Credits-Charged"] = "0"
-    return response
+    _rifiuta_full_index_export()
 
 
 @router.get("/coverage")

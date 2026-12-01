@@ -112,19 +112,19 @@ def test_changes_use_per_record_metering_and_active_growth_entitlement(monkeypat
 def test_bulk_requires_active_scale_and_scheduled_cancel_respects_period_end():
     active = {"monthly_tier": 500_000, "subscription_status": "active",
               "creem_subscription_id": "sub"}
-    v1._richiedi_volume(active, v1.SOGLIA_BULK, "bulk")
+    v1._richiedi_volume(active, 500_000, "bulk")
     with pytest.raises(Exception) as exc:
         v1._richiedi_volume({**active, "monthly_tier": 100_000},
-                            v1.SOGLIA_BULK, "bulk")
+                            500_000, "bulk")
     assert exc.value.status_code == 403
 
     future = datetime.now(UTC) + timedelta(days=2)
     scheduled = {**active, "subscription_status": "scheduled_cancel",
                  "current_period_end": future}
-    v1._richiedi_volume(scheduled, v1.SOGLIA_BULK, "bulk")
+    v1._richiedi_volume(scheduled, 500_000, "bulk")
     expired = {**scheduled, "current_period_end": future - timedelta(days=3)}
     with pytest.raises(Exception) as exc:
-        v1._richiedi_volume(expired, v1.SOGLIA_BULK, "bulk")
+        v1._richiedi_volume(expired, 500_000, "bulk")
     assert exc.value.status_code == 403
 
 
@@ -140,7 +140,7 @@ def test_rapidapi_cannot_access_direct_only_delta_or_exports():
                  "/v1/exports/latest", "/v1/exports/latest/offerte"):
         response = client.get(path)
         assert response.status_code == 403
-        assert "RapidAPI" in response.json()["detail"] or "direct Nivult" in response.json()["detail"]
+        assert "RapidAPI" in response.json()["detail"] or "direct Nivult" in response.json()["detail"] or "self-serve" in response.json()["detail"]
 
 
 def test_annual_subscription_resets_monthly_but_trial_does_not():
@@ -187,7 +187,7 @@ def test_usage_and_coverage_are_free_at_zero_balance(monkeypatch):
 
 
 @pytest.mark.parametrize("balance", [0, 250])
-def test_scale_manifest_and_download_are_free_at_any_balance(monkeypatch, tmp_path, balance):
+def test_full_index_export_is_forbidden_at_any_balance(monkeypatch, tmp_path, balance):
     path = tmp_path / "offerte.jsonl.gz"
     path.write_bytes(b"preview")
     monkeypatch.setattr(dati, "stato_export", lambda: {"file": {"offerte": str(path)}})
@@ -195,11 +195,10 @@ def test_scale_manifest_and_download_are_free_at_any_balance(monkeypatch, tmp_pa
     calls = _stub_service(monkeypatch, 500_000, 500_000 - balance)
     client = _client(saldo=balance, quota=500_000, status="active", subscription_id="sub")
     manifest = client.get("/v1/exports/latest")
-    assert manifest.status_code == 200 and manifest.headers["X-Credits-Charged"] == "0"
+    assert manifest.status_code == 403
     response = client.get("/v1/exports/latest/offerte")
-    assert response.status_code == 200 and response.content == b"preview"
-    assert response.headers["X-Credits-Charged"] == "0"
-    assert calls["service"] == 2 and calls["charges"] == []
+    assert response.status_code == 403
+    assert calls["service"] == 0 and calls["charges"] == []
 
 
 @pytest.mark.parametrize("quota,status,subscription_id,balance", [
@@ -263,7 +262,8 @@ def test_service_endpoints_keep_rate_limit_at_zero_balance(monkeypatch, tmp_path
         limiter.calls = 0
         first = client.get(path_url, headers={"X-Api-Key": "scale"})
         second = client.get(path_url, headers={"X-Api-Key": "scale"})
-        assert first.status_code == 200
+        expected = 403 if path_url.startswith("/v1/exports/") else 200
+        assert first.status_code == expected
         assert second.status_code == 429 and second.headers["Retry-After"] == "1"
     assert calls["charges"] == []
 
@@ -308,22 +308,21 @@ def _stub_portal_export(monkeypatch, tmp_path, active=True):
     return calls
 
 
-def test_portal_daily_bulk_is_free_at_zero_and_rate_limited(monkeypatch, tmp_path):
+def test_portal_full_index_export_is_disabled_before_quota_or_file_access(monkeypatch, tmp_path):
     calls = _stub_portal_export(monkeypatch, tmp_path)
     hits = 0
 
     def quota(*_):
         nonlocal hits
         hits += 1
-        if hits > 20:
-            raise chiavi.QuotaExplorer(60, "user_minute")
+        raise AssertionError("disabled full-index exports must not consume Explorer quota")
 
     monkeypatch.setattr(chiavi, "consuma_quota_explorer", quota)
     client = _portal_export_client()
     responses = [client.get("/portale/export/offerte") for _ in range(21)]
-    assert [r.status_code for r in responses] == [200] * 20 + [429]
-    assert responses[-1].headers["Retry-After"] == "60"
-    assert calls["service"] == 20 and calls["charges"] == []
+    assert [r.status_code for r in responses] == [403] * 21
+    assert hits == 0
+    assert calls["service"] == 0 and calls["charges"] == []
 
 
 def test_portal_daily_bulk_still_requires_active_scale(monkeypatch, tmp_path):

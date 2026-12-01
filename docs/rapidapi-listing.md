@@ -21,7 +21,7 @@ Typical uses include labor-market analytics, talent intelligence, sales prospect
 
 ### Enterprise and high-volume use cases
 
-For **Daily Delta feeds, Daily bulk JSONL exports, more than 50K–100K credits per month, missing-company requests across the 66 supported source platforms, historical backfill, custom company lists including non-standard career sites, or redistribution rights**, use the direct API at [nivult.com](https://nivult.com). These capabilities are not included in RapidAPI plans. Direct Scale and Business plans include missing-company requests; Enterprise covers custom sourcing, backfill, redistribution licensing, and volumes from 5M credits per month.
+For **Daily Delta feeds, paid filtered JSONL exports, more than 50K–100K credits per month, missing-company requests across supported source platforms, historical backfill, custom company lists including non-standard career sites, or redistribution rights**, use the direct API at [nivult.com](https://nivult.com). These capabilities are not included in RapidAPI plans. Direct Scale and Business plans include missing-company requests; Enterprise covers custom sourcing, backfill, redistribution licensing, and volumes from 5M credits per month. Full-index exports are not included in self-serve plans.
 
 ---
 
@@ -165,20 +165,19 @@ Direct usage costs 0 credits, does not change usage, and returns 200 at zero bal
 ## Not included on RapidAPI
 
 - `GET /v1/changes` — Daily Delta feed; direct Growth and higher only, 1 direct credit per returned event.
-- `GET /v1/exports/latest` — daily export manifest; direct Scale and higher only, 0 direct credits including at zero balance.
-- `GET /v1/exports/latest/{nome}` — Daily bulk JSONL download; direct Scale and higher only, 0 direct credits including at zero balance.
+- Full-index exports — unavailable on self-serve plans.
 - Missing-company onboarding, custom company lists, historical backfill, and redistribution rights — direct plans or Enterprise agreements as applicable.
 
-These endpoints return 403 through RapidAPI. One-time direct top-ups do not unlock Delta or Daily Bulk entitlements.
+The Delta endpoint returns 403 through RapidAPI. One-time direct top-ups do not unlock Delta entitlements.
 
 ## Errors
 
 - **400** — invalid date, cursor, source type, boolean, salary bound, more than 15 `q_any` terms, missing `since`, or an expired Delta retention window on the direct API.
 - **401** — missing, invalid, or revoked credentials.
 - **403** — the channel or direct subscription does not include the requested resource.
-- **404** — company, export name, or file not found.
+- **404** — company or requested resource not found.
 - **422** — FastAPI parameter validation failed, such as `limit=0`, `limit=501`, or a non-integer limit. Its `detail` is an array.
-- **429** — RapidAPI plan quota/rate limit, backend rate limit, or exhausted direct credits on paid-data endpoints. Direct Usage, coverage, and Daily Bulk never return 429 for zero balance.
+- **429** — RapidAPI plan quota/rate limit, backend rate limit, or exhausted direct credits on paid-data endpoints. Direct Usage and coverage never return 429 for zero balance.
 - **503** — the direct credit counter or database is temporarily unavailable; the request fails closed.
 
 Authenticated RapidAPI application errors below 500 include `X-RapidAPI-Billing: Credits=0`. Server errors do not set the billing header.

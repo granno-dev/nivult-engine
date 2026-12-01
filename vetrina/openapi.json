@@ -3,7 +3,7 @@
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
     "version": "1.3.0",
-    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage, coverage, export manifest and Daily Bulk are unmetered service endpoints; authentication, rate limits and entitlements still apply. Public demo endpoints are explicitly marked as anonymous.",
+    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; authentication and rate limits still apply. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
   "servers": [{ "url": "https://api.nivult.com", "description": "Direct Nivult API" }],
@@ -12,7 +12,6 @@
     { "name": "Jobs", "description": "Search active job postings with filters and cursor pagination." },
     { "name": "Companies", "description": "Company records and employer details." },
     { "name": "Delta Feed", "description": "New, updated and closed postings since a cursor or timestamp." },
-    { "name": "Exports", "description": "Daily JSONL export manifest and downloads." },
     { "name": "Account & Coverage", "description": "Credit usage and field-level coverage." },
     { "name": "Public Demo", "description": "Anonymous samples, previews and dataset statistics." }
   ],
@@ -228,65 +227,6 @@
           "422": { "$ref": "#/components/responses/PaidValidationError" },
           "429": { "$ref": "#/components/responses/PaidTooManyRequests" },
           "503": { "$ref": "#/components/responses/PaidCounterUnavailable" }
-        }
-      }
-    },
-    "/v1/exports/latest": {
-      "get": {
-        "summary": "Get the latest export manifest",
-        "operationId": "exportManifest",
-        "tags": ["Exports"],
-        "description": "Returns the latest export manifest for 0 direct credits, including at zero balance. Requires an active Scale subscription or higher with at least 500,000 credits/month.",
-        "responses": {
-          "200": {
-            "description": "Latest export manifest with API-relative download paths; X-Credits-Charged is 0",
-            "headers": { "X-Credits-Charged": { "$ref": "#/components/headers/CreditsCharged" } },
-            "content": { "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExportManifest" },
-              "example": {
-                "stato": "ok", "data_export": "2026-11-27", "offerte": 6372345, "aziende": 73008,
-                "flusso": 150000, "flusso_giorni": 7, "flusso_dal": "2026-11-20T00:00:00+00:00",
-                "generato_at": "2026-11-27T05:30:00+00:00", "data": "2026-11-27",
-                "righe": { "offerte": 6372345, "aziende": 73008, "flusso": 150000 },
-                "file": {
-                  "offerte": "/v1/exports/latest/offerte",
-                  "aziende": "/v1/exports/latest/aziende"
-                }
-              }
-            } }
-          },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "429": { "$ref": "#/components/responses/RateLimited" },
-          "503": { "$ref": "#/components/responses/CounterUnavailable" }
-        }
-      }
-    },
-    "/v1/exports/latest/{nome}": {
-      "get": {
-        "summary": "Download the latest bulk export",
-        "operationId": "exportFile",
-        "tags": ["Exports"],
-        "description": "Downloads gzip JSONL for 0 direct credits. jobs and companies are recommended; offerte and aziende are fully backward-compatible aliases with identical content and filenames. Requires an active Scale subscription or higher with at least 500,000 credits/month.",
-        "parameters": [{
-          "name": "nome", "in": "path", "required": true,
-          "schema": { "type": "string", "enum": ["jobs", "companies", "offerte", "aziende"] },
-          "description": "jobs/offerte download nivult-jobs.jsonl.gz; companies/aziende download nivult-companies.jsonl.gz"
-        }],
-        "responses": {
-          "200": {
-            "description": "The gzip export; X-Credits-Charged is 0 and Content-Disposition contains the uniform filename",
-            "headers": {
-              "X-Credits-Charged": { "$ref": "#/components/headers/CreditsCharged" },
-              "Content-Disposition": { "$ref": "#/components/headers/DownloadDisposition" }
-            },
-            "content": { "application/gzip": { "schema": { "type": "string", "format": "binary" } } }
-          },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "429": { "$ref": "#/components/responses/RateLimited" },
-          "503": { "$ref": "#/components/responses/CounterUnavailable" }
         }
       }
     },
@@ -750,35 +690,6 @@
           "data": { "type": "array", "items": { "$ref": "#/components/schemas/Change" } },
           "next_cursor": { "type": ["string", "null"] }, "count_page": { "type": "integer", "minimum": 0 }
         }
-      },
-      "ExportManifest": {
-        "type": "object",
-        "required": ["data", "righe", "file"],
-        "properties": {
-          "stato": { "type": ["string", "null"] }, "data_export": { "type": ["string", "null"] },
-          "offerte": { "type": ["integer", "null"] }, "aziende": { "type": ["integer", "null"] },
-          "flusso": { "type": ["integer", "null"] }, "flusso_giorni": { "type": ["integer", "null"] },
-          "flusso_dal": { "type": ["string", "null"] }, "generato_at": { "type": ["string", "null"] },
-          "data": { "type": ["string", "null"] },
-          "righe": {
-            "type": "object",
-            "required": ["offerte", "aziende", "flusso"],
-            "properties": {
-              "offerte": { "type": ["integer", "null"] }, "aziende": { "type": ["integer", "null"] },
-              "flusso": { "type": ["integer", "null"] }
-            }
-          },
-          "file": {
-            "type": "object",
-            "required": ["offerte", "aziende"],
-            "properties": {
-              "offerte": { "type": "string", "example": "/v1/exports/latest/offerte" },
-              "aziende": { "type": "string", "example": "/v1/exports/latest/aziende" }
-            },
-            "description": "API-relative paths to append to https://api.nivult.com, not filesystem paths"
-          }
-        },
-        "additionalProperties": true
       },
       "Coverage": {
         "type": "object",

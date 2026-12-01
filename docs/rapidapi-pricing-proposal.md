@@ -5,9 +5,9 @@ This is an internal proposal for RapidAPI Studio. No plan, quota, price, or live
 ## Current state and constraints
 
 - No RapidAPI plan or price configuration is versioned in this repository. Check the live tiers in RapidAPI Studio before applying this proposal.
-- Direct API metering is pay per result: jobs 1 credit, companies 3 credits, changes 1 credit. Direct usage, coverage, export manifest, and Daily Bulk cost 0 credits and retain authentication, rate limits, and entitlements.
+- Direct API metering is pay per result: jobs 1 credit, companies 3 credits, changes 1 credit. Usage and coverage cost 0 credits and retain authentication and rate limits. Full-index exports are unavailable on self-serve plans.
 - The backend change prepared here emits `X-RapidAPI-Billing: Credits=N` only for requests authenticated through the RapidAPI proxy. Jobs bill per returned record, companies bill 3 per returned record, and empty results and application errors below 500 bill 0. Coverage and usage bill 0 custom credits. Server errors do not set the header; direct API calls never receive it.
-- Delta feed, export manifest, and bulk files are direct-only. Missing-company onboarding, historical backfill, custom company lists, and redistribution remain direct/Enterprise offerings.
+- Delta feed is direct-only. Full-index exports are unavailable on self-serve plans. Missing-company onboarding, historical backfill, custom company lists, and redistribution remain direct/Enterprise offerings.
 
 ## Direct reference prices
 
