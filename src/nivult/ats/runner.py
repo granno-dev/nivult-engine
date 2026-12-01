@@ -700,7 +700,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                                       dq_normalized_at)
                                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now()),%s,%s,(%s::timestamptz IS NULL),
                                       %s,%s,%s,%s,%s,
-                                      CASE WHEN %s IS NOT NULL THEN now() ELSE NULL END)
+                                      CASE WHEN %s::text IS NOT NULL THEN now() ELSE NULL END)
                                     ON CONFLICT (platform_id, slug, external_id) DO UPDATE SET
                                       title = EXCLUDED.title, url = EXCLUDED.url,
                                       location = EXCLUDED.location,
