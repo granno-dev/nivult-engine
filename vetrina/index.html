@@ -193,9 +193,24 @@ body.menu-open { overflow: hidden; }
 #hamburger { width: 44px; height: 44px; align-items: center; justify-content: center; }
 .pricing-grid, .plan-addons-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .plan-addons-grid { max-width: none; }
-.demo-row { min-width: 0; flex-wrap: wrap; }
-.demo-row > div { min-width: 0; overflow-wrap: anywhere; }
-.demo-tech { min-width: 0; }
+.demo-select { position: relative; }
+.demo-select::after { content:""; position:absolute; right:11px; top:12px; width:5px; height:5px; border-right:1.5px solid #64748b; border-bottom:1.5px solid #64748b; transform:rotate(45deg); pointer-events:none; }
+.demo-select select { height:30px; max-width:160px; appearance:none; border:0; border-radius:999px; background:#f1f5f9; padding:0 27px 0 11px; color:#475569; font-size:11px; font-weight:700; line-height:30px; cursor:pointer; transition:background .18s,color .18s; }
+.demo-select select:hover { background:#e2e8f0; color:#0f172a; }
+.demo-select select:focus-visible { outline:3px solid #5e8bff; outline-offset:2px; }
+.demo-row { display:grid; grid-template-columns:30px minmax(0,1fr) 122px minmax(120px,auto) 70px; min-width:0; gap:12px; min-height:42px; padding:4px 10px; border-bottom:1px solid #f1f5f9; transition:background .18s; }
+.demo-row:hover { background:#f8fafc; }
+.demo-row:last-child { border-bottom:0; }
+.demo-row > div { min-width:0; overflow-wrap:anywhere; }
+.demo-tech { min-width:0; flex-wrap:nowrap; justify-content:flex-start; align-items:center; padding-left:12px; border-left:1px solid #e2e8f0; }
+.demo-company-logo { display:grid; place-items:center; width:30px; height:30px; flex:0 0 30px; overflow:hidden; border:1px solid #e2e8f0; border-radius:9px; background:#fff; color:#475569; font-size:10px; font-weight:900; }
+.demo-company-logo > * { grid-area:1/1; }
+.demo-company-logo img { width:23px; height:23px; object-fit:contain; background:#fff; }
+.demo-ats-badge { display:inline-flex; align-items:center; justify-self:start; gap:4px; white-space:nowrap; border:1px solid #e2e8f0; border-radius:999px; background:#fff; padding:2px 6px; color:#64748b; font-size:9.5px; font-weight:700; }
+.demo-ats-badge img { width:12px; height:12px; object-fit:contain; }
+.demo-activity { display:flex; min-width:70px; flex-direction:column; align-items:flex-end; text-align:right; white-space:nowrap; color:#64748b; font-size:9px; line-height:1.2; font-variant-numeric:tabular-nums; padding-left:10px; border-left:1px solid #e2e8f0; }
+.demo-activity b { display:block; color:#0f172a; font-size:12px; font-variant-numeric:tabular-nums; }
+[data-demo-teaser] { height:22px; }
 .delta-code-head { flex-wrap: wrap; }
 .delta-code-label { white-space: normal; overflow-wrap: anywhere; }
 .stat-num { overflow-wrap: anywhere; }
@@ -223,6 +238,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   #mobile-menu a { min-height: 44px; display: flex; align-items: center; }
   button, [role="button"], .faq-trigger { min-height: 44px; }
   #q, #query-widget select { font-size: 16px; }
+  .demo-select select { height:44px; line-height:44px; }
+  .demo-select::after { top:19px; }
   #tab-tec, #tab-off, #tab-preview, #tab-json, #tab-curl, #sugs button { min-height: 44px; }
   #demo-conversion a { min-height: 44px; display: inline-flex; align-items: center; }
 }
@@ -253,8 +270,10 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   .provenance-table td:first-child { display: block; padding-bottom: .5rem; font-family: 'JetBrains Mono', monospace; text-align: left; }
   .provenance-table td:first-child::before { display: none; }
   .provenance-table code { max-width: 65%; white-space: normal; overflow-wrap: anywhere; }
-  .demo-row { align-items: flex-start; }
-  .demo-tech { justify-content: flex-start !important; }
+  .demo-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
+  .demo-row .demo-company-main { flex:1 1 170px; }
+  .demo-tech { margin-left:38px; justify-content:flex-start !important; padding-left:0; border-left:0; }
+  .demo-activity { margin-left:auto; padding-left:0; border-left:0; }
   .delta-stats { gap: .75rem; }
   .delta-stats b { font-size: clamp(1.05rem, 5.4vw, 1.5rem); overflow-wrap: anywhere; }
   .stat-num { font-size: clamp(1.65rem, 7.5vw, 2.25rem); }
@@ -601,69 +620,66 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       </div>
     </div>
 
-    <div id="query-widget" class="reveal mt-12 rounded-2xl border border-slate-900/10 bg-white overflow-hidden shadow-xl shadow-slate-900/10">
-      <div class="flex flex-wrap items-center gap-4 border-b border-slate-100 px-5 sm:px-6 py-4 bg-gradient-to-r from-brand-50/60 via-white to-mint-500/5">
-        <div class="h-11 w-11 shrink-0 rounded-xl bg-gradient-to-br from-brand-500 to-mint-500 grid place-items-center shadow-lg shadow-brand-500/25" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+    <div id="query-widget" class="reveal mt-10 overflow-hidden rounded-[24px] border border-slate-200/80 bg-white/95 shadow-[0_20px_60px_-32px_rgba(15,23,42,.24)] backdrop-blur">
+      <div class="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-2 sm:px-5">
+        <div class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
         </div>
-        <div>
-          <h3 id="query-title" class="text-lg font-bold tracking-tight flex items-center gap-2.5">Query the live index
-            <span class="relative flex h-2 w-2" aria-hidden="true"><span class="live-dot absolute inline-flex h-full w-full rounded-full bg-mint-400"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-mint-500"></span></span>
-          </h3>
-          <p class="mt-0.5 text-[13px] font-semibold text-brand-600">Five real records, direct sources and a production-ready API query</p>
+        <div class="min-w-0">
+          <h3 id="query-title" class="flex flex-wrap items-center gap-2 text-[16px] font-extrabold tracking-tight">Query the live index <span id="demo-fonte" role="status" class="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-slate-400"><span id="demo-live-dot" class="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true"></span><span id="demo-fonte-label">connecting</span></span></h3>
+          <p class="mt-0.5 text-[11.5px] font-medium text-slate-500">Real companies. Direct ATS. One production query.</p>
         </div>
-        <span id="demo-fonte" role="status" class="ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold bg-slate-100 text-slate-500">connecting</span>
-      </div>
-      <div class="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 pt-4">
-        <div class="flex flex-wrap gap-2" role="tablist" aria-label="Live index dataset" data-demo-tabs="dataset">
-          <button type="button" id="tab-tec" role="tab" aria-selected="true" aria-controls="panel-preview" tabindex="0" class="rounded-lg bg-brand-500 text-white px-4 py-2 text-[13px] font-bold transition">Companies by technology</button>
-          <button type="button" id="tab-off" role="tab" aria-selected="false" aria-controls="panel-preview" tabindex="-1" class="rounded-lg bg-slate-100 text-slate-600 px-4 py-2 text-[13px] font-bold transition hover:bg-slate-200">Postings</button>
-        </div>
-        <div class="inline-flex rounded-lg bg-slate-100 p-1" role="tablist" aria-label="Response view" data-demo-tabs="view">
-          <button type="button" id="tab-preview" role="tab" aria-selected="true" aria-controls="panel-preview" tabindex="0" class="rounded-md bg-white px-3 py-1.5 text-[12px] font-bold text-brand-600 shadow-sm">Preview</button>
-          <button type="button" id="tab-json" role="tab" aria-selected="false" aria-controls="panel-json" tabindex="-1" class="rounded-md px-3 py-1.5 text-[12px] font-bold text-slate-600">JSON</button>
-          <button type="button" id="tab-curl" role="tab" aria-selected="false" aria-controls="panel-curl" tabindex="-1" class="rounded-md px-3 py-1.5 text-[12px] font-bold text-slate-600">cURL</button>
+        <div class="ml-auto flex flex-wrap items-center gap-3">
+          <div class="inline-flex rounded-full bg-slate-100 p-1" role="tablist" aria-label="Response view" data-demo-tabs="view">
+            <button type="button" id="tab-preview" role="tab" aria-selected="true" aria-controls="panel-preview" tabindex="0" class="rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow-sm">Preview</button>
+            <button type="button" id="tab-json" role="tab" aria-selected="false" aria-controls="panel-json" tabindex="-1" class="rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500">JSON</button>
+            <button type="button" id="tab-curl" role="tab" aria-selected="false" aria-controls="panel-curl" tabindex="-1" class="rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500">cURL</button>
+          </div>
         </div>
       </div>
-      <form id="demo-form" class="p-5 sm:px-6" role="search" aria-labelledby="query-title">
-        <label for="q" class="sr-only">Search the live index</label>
-        <div class="relative">
-          <svg class="absolute left-4 top-1/2 -translate-y-1/2 h-[18px] w-[18px] text-slate-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
-          <input id="q" type="search" autocomplete="off" maxlength="80" placeholder="Search a company name…"
-            class="w-full rounded-xl border border-slate-200 bg-white pl-11 pr-12 py-3.5 text-[15px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-brand-500 focus:ring-4 focus:ring-brand-500/10 transition">
-          <svg id="spin" class="spinner hidden absolute right-5 top-1/2 -translate-y-1/2 h-5 w-5 text-brand-500" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity=".2" stroke-width="3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      <form id="demo-form" class="px-4 pb-1 pt-2 sm:px-5" role="search" aria-labelledby="query-title">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex shrink-0 rounded-full bg-slate-100 p-1" role="tablist" aria-label="Live index dataset" data-demo-tabs="dataset">
+            <button type="button" id="tab-tec" role="tab" aria-selected="true" aria-controls="panel-preview" tabindex="0" class="rounded-full bg-white px-3.5 py-1.5 text-[11.5px] font-bold text-brand-600 shadow-sm ring-1 ring-slate-200">Companies</button>
+            <button type="button" id="tab-off" role="tab" aria-selected="false" aria-controls="panel-preview" tabindex="-1" class="rounded-full px-3.5 py-1.5 text-[11.5px] font-bold text-slate-500">Postings</button>
+          </div>
+          <div class="relative min-w-[220px] flex-1">
+            <label for="q" class="sr-only">Search the live index</label>
+            <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+            <input id="q" type="search" autocomplete="off" maxlength="80" placeholder="Search the live index…" class="h-9 w-full rounded-full border border-slate-200 bg-slate-50/70 pl-10 pr-10 text-[13px] text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:ring-4 focus:ring-slate-900/5">
+            <svg id="spin" class="spinner absolute right-4 top-1/2 hidden h-4 w-4 -translate-y-1/2 text-slate-500" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity=".2" stroke-width="3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+          </div>
         </div>
-        <div class="mt-4 grid gap-3 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-end">
-          <div><label for="demo-country" class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Country</label><select id="demo-country" class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] font-semibold text-slate-700"><option value="">All countries</option><option>US</option><option>DE</option><option>FR</option><option>GB</option><option>IT</option><option>CA</option><option>NL</option><option>ES</option></select></div>
-          <div><label for="demo-ats" class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-500">ATS</label><select id="demo-ats" class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] font-semibold text-slate-700"><option value="">All platforms</option><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="workday">Workday</option><option value="ashby">Ashby</option><option value="smartrecruiters">SmartRecruiters</option></select></div>
-          <div id="demo-recency-wrap" hidden><label for="demo-recency" class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Recency</label><select id="demo-recency" class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] font-semibold text-slate-700"><option value="">Any date</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></div>
-          <div id="demo-work-wrap" hidden><label for="demo-work" class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Work mode</label><select id="demo-work" class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] font-semibold text-slate-700"><option value="">All modes</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select></div>
-        </div>
-        <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <div id="sugs" class="flex flex-wrap gap-2" aria-label="Technology quick filters"></div>
-          <span class="text-[11px] font-semibold text-slate-500">Select up to 2 technologies</span>
+        <div class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-2 py-1">
+          <div class="demo-select"><label for="demo-country" class="sr-only">Country</label><select id="demo-country"><option value="">All countries</option><option>US</option><option>DE</option><option>FR</option><option>GB</option><option>IT</option><option>CA</option><option>NL</option><option>ES</option></select></div>
+          <div class="demo-select"><label for="demo-ats" class="sr-only">ATS platform</label><select id="demo-ats"><option value="">All ATS</option><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="workday">Workday</option><option value="ashby">Ashby</option><option value="smartrecruiters">SmartRecruiters</option></select></div>
+          <div id="demo-recency-wrap" class="demo-select" hidden><label for="demo-recency" class="sr-only">Recency</label><select id="demo-recency"><option value="">Any date</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></div>
+          <div id="demo-work-wrap" class="demo-select" hidden><label for="demo-work" class="sr-only">Work mode</label><select id="demo-work"><option value="">All work modes</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select></div>
+          <span class="mx-1 hidden h-4 w-px bg-slate-200 sm:block" aria-hidden="true"></span>
+          <div id="sugs" class="flex flex-wrap items-center gap-0.5" aria-label="Technology quick filters"></div>
+          <span class="ml-auto pl-3 text-[10px] font-semibold text-slate-400">2 tech max</span>
         </div>
       </form>
-      <div class="px-5 sm:px-6 pb-5">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <p id="demo-total" class="text-[13px] font-semibold text-slate-600 tabular-nums" aria-live="polite">Loading live matches…</p>
-          <button type="button" id="demo-reset" class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px] font-bold text-slate-600 hover:border-brand-500 hover:text-brand-600">Reset filters</button>
+      <div class="px-4 pb-2 sm:px-5">
+        <div class="flex items-center justify-between border-t border-slate-100 py-1">
+          <p id="demo-total" class="text-[11.5px] font-semibold text-slate-500 tabular-nums" aria-live="polite">Loading live matches…</p>
+          <button type="button" id="demo-reset" class="px-2 py-1 text-[11px] font-bold text-slate-400 transition hover:text-slate-950">Reset</button>
         </div>
         <p id="demo-status" class="sr-only" role="status" aria-live="polite"></p>
         <section id="panel-preview" role="tabpanel" aria-labelledby="tab-preview">
-          <div id="risultati" class="grid gap-2" role="list" aria-busy="true" aria-label="Live index results">
-            <div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100"></div><div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100"></div><div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100"></div><div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100"></div><div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100"></div>
+          <div id="risultati" class="overflow-hidden rounded-xl border border-slate-100" role="list" aria-busy="true" aria-label="Live index results">
+            <div class="demo-skeleton h-10 animate-pulse border-b border-slate-100 bg-slate-50"></div><div class="demo-skeleton h-10 animate-pulse border-b border-slate-100 bg-slate-50"></div><div class="demo-skeleton h-10 animate-pulse border-b border-slate-100 bg-slate-50"></div><div class="demo-skeleton h-10 animate-pulse border-b border-slate-100 bg-slate-50"></div><div class="demo-skeleton h-10 animate-pulse bg-slate-50"></div>
           </div>
-          <div id="demo-conversion" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-100 bg-brand-50/70 px-4 py-3" hidden>
-            <p id="demo-showing" class="text-[13px] font-semibold text-slate-600 tabular-nums"></p>
-            <div class="flex flex-wrap items-center gap-3"><a href="/account" class="rounded-lg bg-brand-500 px-4 py-2 text-[12.5px] font-bold text-white hover:bg-brand-600">Get free API key (500 credits) →</a><a href="/docs/" class="text-[12.5px] font-bold text-brand-600 underline decoration-brand-200 underline-offset-4">Explore API docs</a></div>
+          <div id="demo-conversion" class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-100 bg-brand-50/70 px-3 py-1.5" hidden>
+            <p id="demo-showing" class="text-[11.5px] font-semibold text-slate-600 tabular-nums"></p>
+            <div class="flex flex-wrap items-center gap-3"><a href="/docs/" class="text-[11px] font-bold text-brand-600 transition hover:text-brand-700">Explore API docs</a><a href="/account" class="inline-flex items-center gap-2 rounded-full bg-mint-500 px-3.5 py-1.5 text-[11px] font-extrabold text-slate-950 transition hover:bg-mint-400">Get free API key (500 credits) <span aria-hidden="true">↗</span></a></div>
           </div>
         </section>
         <section id="panel-json" role="tabpanel" aria-labelledby="tab-json" hidden>
-          <div class="rounded-xl bg-slate-950 overflow-hidden"><div class="flex items-center justify-between border-b border-white/10 px-4 py-2"><span class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Sanitized live response</span><button type="button" id="copy-json" class="rounded-md px-3 py-1.5 text-[12px] font-bold text-mint-400 hover:bg-white/10">Copy JSON</button></div><pre id="demo-json" class="codebox max-h-[520px] overflow-auto p-4 font-mono text-[12px] leading-6 text-slate-300">Loading the live response…</pre></div>
+          <div class="overflow-hidden rounded-xl bg-slate-950"><div class="flex items-center justify-between border-b border-white/10 px-4 py-2"><span class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Sanitized live response</span><button type="button" id="copy-json" class="rounded-full px-3 py-1.5 text-[11px] font-bold text-mint-400 hover:bg-white/10">Copy JSON</button></div><pre id="demo-json" class="codebox max-h-[420px] overflow-auto p-4 font-mono text-[12px] leading-6 text-slate-300">Loading the live response…</pre></div>
         </section>
         <section id="panel-curl" role="tabpanel" aria-labelledby="tab-curl" hidden>
-          <div class="rounded-xl bg-slate-950 overflow-hidden"><div class="flex items-center justify-between border-b border-white/10 px-4 py-2"><span class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Authenticated API · 25 records</span><button type="button" id="copy-curl" class="rounded-md px-3 py-1.5 text-[12px] font-bold text-mint-400 hover:bg-white/10">Copy cURL</button></div><pre id="demo-curl" class="codebox max-h-[520px] overflow-auto p-4 font-mono text-[12px] leading-6 text-slate-300">Loading your authenticated query…</pre></div>
+          <div class="overflow-hidden rounded-xl bg-slate-950"><div class="flex items-center justify-between border-b border-white/10 px-4 py-2"><span class="text-[10px] font-bold uppercase tracking-wide text-slate-400">Authenticated API · 25 records</span><button type="button" id="copy-curl" class="rounded-full px-3 py-1.5 text-[11px] font-bold text-mint-400 hover:bg-white/10">Copy cURL</button></div><pre id="demo-curl" class="codebox max-h-[420px] overflow-auto p-4 font-mono text-[12px] leading-6 text-slate-300">Loading your authenticated query…</pre></div>
         </section>
       </div>
     </div>
@@ -1191,7 +1207,7 @@ const API_DEMO="https://api.nivult.com/v1/demo";
 const SUGS=["SAP","Snowflake","Python","Salesforce","Kubernetes","Power BI","Workday","PostgreSQL"];
 const q=document.getElementById('q'),ris=document.getElementById('risultati'),
       sugs=document.getElementById('sugs'),spin=document.getElementById('spin'),
-      fonte=document.getElementById('demo-fonte');
+      fonte=document.getElementById('demo-fonte'),fonteLabel=document.getElementById('demo-fonte-label');
 const tabTec=document.getElementById('tab-tec'),tabOff=document.getElementById('tab-off');
 const demoTotal=document.getElementById('demo-total'),demoStatus=document.getElementById('demo-status'),
       demoConversion=document.getElementById('demo-conversion'),demoShowing=document.getElementById('demo-showing');
@@ -1203,47 +1219,70 @@ function escDemo(s){
   d.textContent=String(s??'');
   return d.innerHTML;
 }
+function setDemoFonte(state){
+  fonteLabel.textContent=state;
+  fonte.classList.toggle('text-mint-600',state==='live');
+  fonte.classList.toggle('text-slate-400',state!=='live');
+  document.getElementById('demo-live-dot').classList.toggle('live-dot',state==='live');
+}
 function demoDate(value){
   if(!value)return '';
   const d=new Date(value);
   return Number.isNaN(d.getTime())?String(value):new Intl.DateTimeFormat('en',{year:'numeric',month:'short',day:'numeric'}).format(d);
 }
 function techTags(technologies){
-  const selected=selectedTech.map(t=>t.toLowerCase());
-  return (technologies||[]).slice(0,5).map(t=>`<span class="rounded-lg px-2 py-0.5 text-[11.5px] font-bold ${selected.includes(String(t).toLowerCase())?'bg-amber-100 text-amber-800 ring-1 ring-amber-300':'bg-mint-500/10 text-mint-600'}">${escDemo(t)}</span>`).join('');
+  const selected=selectedTech.map(t=>t.toLowerCase()),all=Array.isArray(technologies)?technologies:[];
+  const visible=all.slice(0,3).map(t=>`<span class="rounded-md px-1.5 py-0.5 text-[10px] font-bold ${selected.includes(String(t).toLowerCase())?'bg-brand-100 text-brand-700':'bg-slate-100 text-slate-500'}">${escDemo(t)}</span>`).join('');
+  const overflow=all.length>3?`<span class="rounded-md bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-400" data-tech-overflow title="${escDemo(all.slice(3).join(', '))}">+${all.length-3}</span>`:'';
+  return visible+overflow;
 }
+const ATS_LOGOS=new Set(['arbetsformedlingen','ashby','bamboohr','breezy','bundesanstellung','catsone','francetravail','greenhouse','icims','jazzhr','lever','oracle','phenom','pinpoint','recruitee','smartrecruiters','successfactors','teamtailor','workable','workday','zohorecruit']);
+const ATS_NAMES={smartrecruiters:'SmartRecruiters',zohorecruit:'Zoho Recruit',successfactors:'SuccessFactors',francetravail:'France Travail',bundesanstellung:'Bundesagentur'};
 function atsBadge(ats,sourceType){
   if(!ats&&!sourceType)return '';
-  const label=[ats,sourceType==='direct'?'Direct':sourceType].filter(Boolean).join(' · ');
-  return `<span class="inline-flex rounded-md bg-brand-50 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-brand-600">${escDemo(label)}</span>`;
+  const slug=String(ats||'').toLowerCase(),logo=ATS_LOGOS.has(slug)?`<img src="/loghi-ats/${slug}.png" alt="" width="12" height="12" loading="lazy" data-ats-logo>`:'';
+  const name=ATS_NAMES[slug]||slug.split(/[-_]/).map(part=>part?part[0].toUpperCase()+part.slice(1):'').join(' ');
+  const source=sourceType?String(sourceType).replaceAll('_',' ').replace(/^./,char=>char.toUpperCase()):'';
+  const label=[name,source].filter(Boolean).join(' · ');
+  return `<span class="demo-ats-badge">${logo}${escDemo(label)}</span>`;
+}
+function companyLogo(company,logoUrl){
+  const initials=String(company||'?').split(/\s+/).filter(Boolean).slice(0,2).map(word=>word[0]).join('').toUpperCase()||'?';
+  const image=logoUrl?`<img src="${escDemo(logoUrl)}" alt="" width="24" height="24" loading="lazy" data-company-logo onerror="this.remove()">`:'';
+  return `<span class="demo-company-logo" aria-hidden="true"><span>${escDemo(initials)}</span>${image}</span>`;
 }
 function domainLink(domain){
   if(!domain)return '';
   const safe=String(domain).replace(/^https?:\/\//,'').replace(/[^\w.-]+/g,'');
-  return safe?`<a href="https://${escDemo(safe)}" target="_blank" rel="noopener noreferrer nofollow" class="font-semibold text-brand-600 hover:underline">${escDemo(domain)}</a>`:escDemo(domain);
+  return safe?`<a href="https://${escDemo(safe)}" target="_blank" rel="noopener noreferrer nofollow" class="font-medium text-slate-500 hover:text-slate-950">${escDemo(domain)}</a>`:escDemo(domain);
 }
+function demoDateShort(value){return demoDate(value).replace(/, \d{4}$/,'');}
 function riga(az){
-  const active=az.active_postings_count==null?null:`${numberFmt.format(az.active_postings_count)} active postings`;
-  const recent=az.posted_30d_count==null?null:`${numberFmt.format(az.posted_30d_count)} posted in 30d`;
-  const meta=[az.country,az.employee_range?az.employee_range+' employees':null,active,recent,az.snapshot_date?'Snapshot '+demoDate(az.snapshot_date):null].filter(Boolean);
-  return `<div class="demo-row flex items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/60 px-4 py-3" role="listitem" data-demo-real-row>
-    <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><b class="text-[14.5px]">${escDemo(az.company)}</b>${atsBadge(az.ats,az.source_type)}</div><div class="mt-1 text-[12.5px] text-slate-500">${domainLink(az.domain)}${az.domain&&meta.length?'<span aria-hidden="true"> · </span>':''}${escDemo(meta.join(' · '))}</div></div>
-    <div class="demo-tech flex flex-wrap justify-end gap-1.5">${techTags(az.technologies)}</div>
+  const active=az.active_postings_count==null?'—':numberFmt.format(az.active_postings_count);
+  const recent=az.posted_30d_count==null?'':`${numberFmt.format(az.posted_30d_count)} posted in 30d`;
+  const meta=[az.country,az.employee_range?az.employee_range+' employees':null].filter(Boolean);
+  return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
+    ${companyLogo(az.company,az.logo_url)}
+    <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(az.company)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${domainLink(az.domain)}${az.domain&&meta.length?'<span aria-hidden="true"> · </span>':''}${escDemo(meta.join(' · '))}</div></div>
+    ${atsBadge(az.ats,az.source_type)}
+    <div class="demo-tech flex gap-1">${techTags(az.technologies)}</div>
+    <div class="demo-activity" title="${escDemo(recent)}"><b>${escDemo(active)} <span class="font-medium">active</span></b><span>${escDemo(az.snapshot_date?demoDateShort(az.snapshot_date):'')}</span></div>
   </div>`;
 }
 function rigaOff(o){
   const location=[o.city,o.country].filter(Boolean).join(', ');
-  const meta=[o.company,o.company_domain,location,o.posted_at?'Posted '+demoDate(o.posted_at):null,o.last_seen_at?'Seen '+demoDate(o.last_seen_at):null,o.work_mode].filter(Boolean);
-  return `<div class="demo-row flex items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/60 px-4 py-3" role="listitem" data-demo-real-row>
-    <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><b class="text-[14.5px]">${escDemo(o.title)}</b>${atsBadge(o.ats,o.source_type)}</div><div class="mt-1 text-[12.5px] text-slate-500">${escDemo(meta.join(' · '))}</div></div>
-    <div class="demo-tech flex flex-wrap justify-end gap-1.5">${techTags(o.technologies)}</div>
+  const meta=[o.company,o.company_domain,location,o.work_mode].filter(Boolean);
+  return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
+    ${companyLogo(o.company,null)}
+    <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(o.title)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${escDemo(meta.join(' · '))}</div></div>
+    ${atsBadge(o.ats,o.source_type)}
+    <div class="demo-tech flex gap-1">${techTags(o.technologies)}</div>
+    <div class="demo-activity"><b>${escDemo(o.posted_at?demoDateShort(o.posted_at):'—')}</b><span>${escDemo(o.last_seen_at?'seen '+demoDateShort(o.last_seen_at):'')}</span></div>
   </div>`;
 }
 function demoTeaser(){
-  return `<div class="relative rounded-xl border border-slate-100 overflow-hidden" role="listitem" data-demo-teaser aria-label="Additional record available through the authenticated API">
-    <div class="blur-sm select-none pointer-events-none px-4 py-3 flex items-center justify-between" aria-hidden="true">
-      <div><b class="text-[14.5px]">████████████</b><div class="mt-1 text-[12.5px] text-slate-500">████ · ████████</div></div><div class="flex gap-1.5"><span class="rounded-lg bg-slate-100 px-3 py-1">████</span><span class="rounded-lg bg-slate-100 px-3 py-1">█████</span></div>
-    </div><div class="absolute inset-0 grid place-items-center bg-white/60 backdrop-blur-[2px]"><span class="rounded-md bg-white px-3 py-1 text-[11px] font-bold text-slate-600 shadow-sm">API key required</span></div>
+  return `<div class="relative overflow-hidden border-b border-slate-100" role="listitem" data-demo-teaser aria-label="Additional record available through the authenticated API">
+    <div class="flex h-full items-center justify-between px-3 blur-sm select-none pointer-events-none" aria-hidden="true"><span class="text-[10px] tracking-widest text-slate-400">███████&nbsp;&nbsp; ████████</span><span class="text-[9px] tracking-widest text-slate-300">████&nbsp;&nbsp; █████</span></div>
   </div>`;
 }
 function shellQuote(value){return "'"+String(value).replace(/'/g,'\'"\'"\'')+"'";}
@@ -1263,8 +1302,7 @@ function mostraPayload(d){
   wave3FiltersEnabled=d.meta?.wave3_filters_enabled===true;
   document.getElementById('demo-work-wrap').hidden=modoDemo!=='jobs'||!wave3FiltersEnabled;
   if(!wave3FiltersEnabled)document.getElementById('demo-work').value='';
-  fonte.textContent='live';
-  fonte.className='ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold bg-mint-500/10 text-mint-600';
+  setDemoFonte('live');
   const total=Math.max(0,Number(d.total)||0),label=modoDemo==='companies'?'companies':'postings';
   demoTotal.textContent=`${numberFmt.format(total)} matching ${label}`;
   ris.setAttribute('aria-busy','false');
@@ -1284,13 +1322,12 @@ function mostraPayload(d){
 function demoSkeleton(){
   demoPayload=null;
   ris.setAttribute('aria-busy','true');
-  ris.innerHTML=Array.from({length:5},()=>'<div class="demo-skeleton h-[76px] animate-pulse rounded-xl bg-slate-100" aria-hidden="true"></div>').join('');
+  ris.innerHTML=Array.from({length:5},()=>'<div class="demo-skeleton h-10 animate-pulse border-b border-slate-100 bg-slate-50" aria-hidden="true"></div>').join('');
   demoConversion.hidden=true;
   document.getElementById('demo-json').textContent='Loading the live response…';
   document.getElementById('demo-curl').textContent='Loading your authenticated query…';
   spin.classList.remove('hidden');
-  fonte.textContent='connecting';
-  fonte.className='ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold bg-slate-100 text-slate-500';
+  setDemoFonte('connecting');
 }
 function demoParams(){
   const params=new URLSearchParams({limit:'5'});
@@ -1322,6 +1359,7 @@ async function eseguiCerca(seq){
     if(seq!==demoSeq)return;
     ris.setAttribute('aria-busy','false');
     demoConversion.hidden=true;
+    setDemoFonte('unavailable');
     const message=error.retry?`The public demo is busy. Try again in ${error.retry} seconds; no results were hidden.`:'The live index is temporarily unavailable. Check your connection or retry in a moment.';
     demoTotal.textContent='Live results unavailable';
     ris.innerHTML=`<div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-6 text-center" role="alert"><p class="text-sm font-semibold text-amber-900">${escDemo(message)}</p><button type="button" id="demo-retry" class="mt-3 rounded-lg bg-white px-4 py-2 text-[13px] font-bold text-amber-900 border border-amber-300">Retry</button></div>`;
@@ -1343,7 +1381,7 @@ function dipingeSugs(){
   sugs.querySelectorAll('button').forEach(button=>{
     const selected=selectedTech.includes(button.textContent),disabled=!selected&&selectedTech.length>=2;
     button.setAttribute('aria-pressed',String(selected));button.disabled=disabled;
-    button.className=`rounded-full px-3.5 py-1.5 text-[13px] font-bold transition ${selected?'bg-brand-500 text-white':'bg-brand-50 text-brand-600 hover:bg-brand-100'} ${disabled?'opacity-40 cursor-not-allowed':''}`;
+    button.className=`rounded-md px-2 py-1 text-[10.5px] font-bold transition ${selected?'bg-brand-100 text-brand-700':'text-slate-500 hover:bg-slate-100 hover:text-slate-950'} ${disabled?'opacity-35 cursor-not-allowed':''}`;
   });
 }
 SUGS.forEach(s=>{
@@ -1353,8 +1391,8 @@ SUGS.forEach(s=>{
   sugs.appendChild(b);
 });
 function dipingeTab(){
-  const on='rounded-lg bg-brand-500 text-white px-4 py-2 text-[13px] font-bold transition';
-  const off='rounded-lg bg-slate-100 text-slate-600 px-4 py-2 text-[13px] font-bold transition hover:bg-slate-200';
+  const on='rounded-full bg-white px-3.5 py-1.5 text-[11.5px] font-bold text-brand-600 shadow-sm ring-1 ring-slate-200 transition';
+  const off='rounded-full px-3.5 py-1.5 text-[11.5px] font-bold text-slate-500 transition hover:bg-slate-200 hover:text-slate-950';
   for(const [button,selected] of [[tabTec,modoDemo==='companies'],[tabOff,modoDemo==='jobs']]){
     button.className=selected?on:off;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
   }
@@ -1365,7 +1403,7 @@ function setVista(view){
   for(const name of ['preview','json','curl']){
     const selected=name===view,tab=document.getElementById('tab-'+name),panel=document.getElementById('panel-'+name);
     tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;panel.hidden=!selected;
-    tab.className=selected?'rounded-md bg-white px-3 py-1.5 text-[12px] font-bold text-brand-600 shadow-sm':'rounded-md px-3 py-1.5 text-[12px] font-bold text-slate-600';
+    tab.className=selected?'rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow-sm':'rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500';
   }
 }
 tabTec.onclick=()=>{modoDemo='companies';q.placeholder='Search a company name…';dipingeTab();setVista('preview');cerca(true);};

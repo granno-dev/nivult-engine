@@ -7,6 +7,7 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from . import dati, vivo
 from .explorer import clean_company_name
@@ -193,6 +194,19 @@ def _technologies(value) -> list[str]:
     return out
 
 
+def _logo_url(value) -> str | None:
+    value = _text(value, 2048)
+    if not value or any(char.isspace() for char in value):
+        return None
+    if re.fullmatch(r"/loghi/[A-Za-z0-9._-]+\.(?:png|svg|webp|jpe?g)", value):
+        return value
+    parsed = urlsplit(value)
+    if (parsed.scheme == "https" and parsed.hostname
+            and not parsed.username and not parsed.password):
+        return value
+    return None
+
+
 def company_dto(row: dict, snapshot_date: str | None) -> dict:
     source = dati._senza_pii(row)
     active = source.get("active_jobs")
@@ -204,6 +218,7 @@ def company_dto(row: dict, snapshot_date: str | None) -> dict:
     out = {
         "company": clean_company_name(source.get("company") or source.get("name")),
         "domain": _text(source.get("domain") or source.get("website"), 255),
+        "logo_url": _logo_url(source.get("logo") or source.get("logo_url")),
         "country": _text(source.get("country"), 2),
         "employee_range": _text(source.get("size_range") or source.get("employee_range"), 40),
         "ats": _text(source.get("ats"), 64),

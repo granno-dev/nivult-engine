@@ -320,7 +320,7 @@
             "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DemoCompanyPage" },
               "example": {
-                "data": [{ "company": "Example GmbH", "domain": "example.com", "country": "DE", "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct", "active_postings_count": 18, "posted_30d_count": 6, "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30" }],
+                "data": [{ "company": "Example GmbH", "domain": "example.com", "logo_url": "/loghi/greenhouse.png", "country": "DE", "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct", "active_postings_count": 18, "posted_30d_count": 6, "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30" }],
                 "count_page": 1, "total": 42,
                 "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "technology": ["sap"] }, "limit": 5 }
               }
@@ -911,6 +911,7 @@
         "required": ["company", "technologies"],
         "properties": {
           "company": { "type": "string" }, "domain": { "type": "string" },
+          "logo_url": { "type": "string", "description": "Company logo from an HTTPS URL or a Nivult /loghi/ asset; unsafe URLs are omitted" },
           "country": { "type": "string", "minLength": 2, "maxLength": 2 },
           "employee_range": { "type": "string" }, "ats": { "type": "string" },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },

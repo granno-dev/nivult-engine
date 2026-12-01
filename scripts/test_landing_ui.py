@@ -56,8 +56,10 @@ def demo_payload(kind: str, wave3: bool = False) -> dict:
         rows = [{
             "company": f"Acme {i}", "domain": f"acme{i}.example", "country": "DE",
             "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct",
+            "logo_url": "/loghi/greenhouse.png",
             "active_postings_count": 20 + i, "posted_30d_count": i,
-            "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30",
+            "technologies": ["SAP", "Python", "Snowflake", "Salesforce"],
+            "snapshot_date": "2026-11-30",
         } for i in range(1, 7)]
         rows[-1]["company"] = "CANARY_COMPANY"
     else:
@@ -190,7 +192,7 @@ class LandingSourceTest(unittest.TestCase):
                 "How teams use Nivult", "Delivery and limits by plan",
                 "48h request priority", "Slack &amp; email support",
                 "Unlimited missing-company requests &amp; custom sources",
-                "Query the live index", "Get free API key (500 credits) →", "Also available on",
+                "Query the live index", "Get free API key (500 credits)", "Also available on",
                 "https://apify.com/nivult/global-job-postings",
                 "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
                 'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"',
@@ -259,13 +261,17 @@ class LandingSourceTest(unittest.TestCase):
                 "d.data.slice(0,5)", "demoTeaser()+demoTeaser()",
                 "d.meta?.wave3_filters_enabled===true", "shellQuote('limit=25')",
                 "shellQuote('X-Api-Key: YOUR_API_KEY')", "setVista('preview');cerca(true);",
-                'id="demo-work-wrap" hidden', 'id="demo-recency-wrap" hidden',
+                'id="demo-work-wrap" class="demo-select" hidden',
+                'id="demo-recency-wrap" class="demo-select" hidden',
                 'aria-label="Live index results"', 'aria-live="polite"',
+                'data-company-logo', 'data-ats-logo', '/loghi-ats/', 'class="demo-select"',
                 "Showing ${rows.length} of ${numberFmt.format(total)}"):
             self.assertIn(marker, HTML)
         teaser = source("function demoTeaser()", "function shellQuote")
         self.assertNotIn("demoPayload", teaser)
-        self.assertIn("████████████", teaser)
+        self.assertNotIn("API key", teaser)
+        self.assertIn("██████", teaser)
+        self.assertIn("classList.toggle('live-dot'", HTML)
         preview = source('<section id="panel-preview"', '</section>')
         self.assertEqual(preview.count('class="demo-skeleton '), 5)
         self.assertIn("Array.from({length:5}", HTML)
@@ -617,9 +623,32 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertIn("Acme 1", page.locator("#risultati").inner_text())
                         self.assertNotIn("CANARY", page.locator("#query-widget").inner_text())
                         self.assertEqual(page.locator("#demo-showing").inner_text(), "Showing 5 of 42")
-                        self.assertEqual(page.locator("#demo-fonte").inner_text(), "live")
-                        self.assertTrue(page.get_by_role("link", name="Get free API key (500 credits) →").is_visible())
+                        self.assertEqual(page.locator("#demo-fonte").inner_text().lower(), "live")
+                        self.assertTrue(page.get_by_role("link", name="Get free API key (500 credits)").is_visible())
                         self.assertTrue(page.get_by_role("link", name="Explore API docs").is_visible())
+                        page.locator("#query-widget").scroll_into_view_if_needed()
+                        page.wait_for_function("[...document.querySelectorAll('[data-company-logo],[data-ats-logo]')].every(img => img.complete && img.naturalWidth > 0)")
+                        self.assertEqual(page.locator("[data-company-logo]").count(), 5)
+                        self.assertEqual(page.locator("[data-ats-logo]").count(), 5)
+                        self.assertIn("Greenhouse · Direct", page.locator("#risultati").inner_text())
+                        self.assertNotIn("greenhouse · Direct", page.locator("#risultati").inner_text())
+                        self.assertIn("live-dot", page.locator("#demo-live-dot").get_attribute("class"))
+                        self.assertEqual(page.locator("[data-tech-overflow]").count(), 5)
+                        self.assertEqual(page.locator("[data-tech-overflow]").first.inner_text(), "+1")
+                        self.assertTrue(page.evaluate("""() => {
+                          const rows = [...document.querySelectorAll('[data-demo-real-row]')];
+                          return demoPayload.data.every((row, index) => {
+                            const item = rows[index];
+                            return item.innerText.includes(row.company)
+                              && item.innerText.includes(row.domain)
+                              && item.innerText.includes(String(row.active_postings_count))
+                              && item.querySelector('[data-company-logo]').getAttribute('src') === row.logo_url;
+                          });
+                        }"""))
+                        widget_height = page.locator("#query-widget").bounding_box()["height"]
+                        result["widgetHeight"] = widget_height
+                        if width >= 1280:
+                            self.assertLessEqual(widget_height, 520)
                         chips = page.locator("#sugs button").all_inner_texts()
                         self.assertEqual(chips, ["SAP", "Snowflake", "Python", "Salesforce", "Kubernetes", "Power BI", "Workday", "PostgreSQL"])
                         page.get_by_role("button", name="Filter by SAP").click()
@@ -631,6 +660,8 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertTrue(page.locator("#panel-json").is_visible())
                         self.assertIn("Acme 1", page.locator("#demo-json").inner_text())
                         self.assertNotIn("CANARY", page.locator("#demo-json").inner_text())
+                        for marker in ("Snowflake", "Salesforce", "logo_url", "active_postings_count"):
+                            self.assertIn(marker, page.locator("#demo-json").inner_text())
                         page.evaluate("window.__copied='';navigator.clipboard.writeText=text=>{window.__copied=text;return Promise.resolve();}")
                         page.locator("#copy-json").click()
                         page.wait_for_function("window.__copied.includes('Acme 1')")
@@ -641,6 +672,10 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertIn("limit=25", curl)
                         self.assertIn("technology=sap,python", curl)
                         self.assertNotIn("limit=5", curl)
+                        curl_style = page.locator("#demo-curl").evaluate(
+                            "el => ({whiteSpace:getComputedStyle(el).whiteSpace,overflowX:getComputedStyle(el).overflowX})")
+                        self.assertEqual(curl_style, {"whiteSpace": "pre", "overflowX": "auto"})
+                        self.assertTrue(all(line.strip() for line in curl.splitlines()))
                         page.locator("#copy-curl").click()
                         page.wait_for_function("window.__copied.includes('limit=25')")
                         page.locator("#tab-curl").focus()

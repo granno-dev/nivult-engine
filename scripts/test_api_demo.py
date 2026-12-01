@@ -46,6 +46,7 @@ def live_demo(tmp_path, monkeypatch):
             "id": f"internal-company-{i}", "company": f"Acme {i:02d}",
             "company_slug": f"acme-{i}", "domain": f"acme{i}.example",
             "country": country, "ats": ats, "source_type": "direct",
+            "logo": f"/loghi/{ats}.png",
             "size_range": "201-500", "active_jobs": i * 10,
             "jobs_posted_30d": i,
             "technologies": [{"technology": technology, "active_jobs": i}
@@ -103,6 +104,7 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert payload["data"][0]["domain"] == "acme7.example"
     assert payload["data"][0]["active_postings_count"] == 70
     assert payload["data"][0]["technologies"] == ["SAP", "Python"]
+    assert payload["data"][0]["logo_url"] == "/loghi/lever.png"
     assert payload["data"][0]["snapshot_date"] == "2026-11-30"
     assert payload["meta"]["wave3_filters_enabled"] is False
     assert payload["meta"]["source"] == "daily_snapshot"
@@ -353,3 +355,17 @@ def test_zero_counts_are_not_dropped_from_company_dto():
                             "jobs_posted_30d": 0, "technologies": []}, None)
     assert row["active_postings_count"] == 0
     assert row["posted_30d_count"] == 0
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("/loghi/lever.png", "/loghi/lever.png"),
+    ("https://cdn.example/company.svg", "https://cdn.example/company.svg"),
+    ("http://cdn.example/company.svg", None),
+    ("javascript:alert(1)", None),
+    ("https://user:secret@example.com/logo.png", None),
+    ("/../secret.png", None),
+    ("/loghi/../../secret.png", None),
+])
+def test_company_logo_url_allowlist(value, expected):
+    row = demo.company_dto({"company": "Logo", "logo": value, "technologies": []}, None)
+    assert row.get("logo_url") == expected
