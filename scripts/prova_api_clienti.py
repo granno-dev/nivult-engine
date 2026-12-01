@@ -17,6 +17,8 @@ import types
 from datetime import date
 from pathlib import Path
 
+os.environ["NIVULT_TRUSTED_PROXY_IPS"] = "testclient"
+
 from nivult.api_clienti import dati as dati_reali
 
 _TMP_DIR = tempfile.TemporaryDirectory(prefix="nivult-banco-")

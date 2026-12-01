@@ -80,6 +80,7 @@ def live_demo(tmp_path, monkeypatch):
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps({"date": "2026-11-30"}))
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
     monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
     dati.apri(str(path))
     demo.clear_cache()
     v1._demo_rate_limiter.clear()
@@ -350,6 +351,28 @@ def test_pool_connection_applies_local_statement_timeout(monkeypatch):
     timeout_calls = [call for call in statements if "set_config" in call[0]]
     assert len(timeout_calls) == 3
     assert all(call[1] == {"timeout": "3000ms"} for call in timeout_calls)
+
+
+def _request_with_ip(peer, forwarded=None):
+    headers = [(b"cf-connecting-ip", forwarded.encode())] if forwarded else []
+    return v1.Request({"type": "http", "method": "GET", "path": "/v1/demo/jobs",
+                       "headers": headers, "client": (peer, 12345)})
+
+
+def test_cf_connecting_ip_is_accepted_only_from_trusted_proxy(monkeypatch):
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    trusted = _request_with_ip("127.0.0.1", "203.0.113.10")
+    untrusted = _request_with_ip("198.51.100.20", "203.0.113.10")
+    invalid = _request_with_ip("127.0.0.1", "not-an-ip")
+    assert v1._ip(trusted) == "203.0.113.10"
+    assert v1._ip(untrusted) == "198.51.100.20"
+    assert v1._ip(invalid) == "127.0.0.1"
+
+
+def test_custom_trusted_proxy_supports_test_client(monkeypatch):
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
+    request = _request_with_ip("testclient", "203.0.113.11")
+    assert v1._ip(request) == "203.0.113.11"
 
 
 def test_zero_counts_are_not_dropped_from_company_dto():

@@ -432,10 +432,17 @@ _demo_rate_limiter = SlidingWindowRateLimiter()
 
 
 def _ip(request: Request) -> str | None:
-    host = (request.headers.get("cf-connecting-ip")
-            or (request.client.host if request.client else None))
+    peer = request.client.host if request.client else None
+    trusted = {value.strip() for value in os.environ.get(
+        "NIVULT_TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",") if value.strip()}
+    forwarded = request.headers.get("cf-connecting-ip")
+    if forwarded and peer in trusted:
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
     try:
-        return str(ipaddress.ip_address(host)) if host else None
+        return str(ipaddress.ip_address(peer)) if peer else None
     except ValueError:
         return None
 
