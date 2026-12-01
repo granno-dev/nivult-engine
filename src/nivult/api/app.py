@@ -495,7 +495,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
         expose_headers=["Content-Disposition", "X-Credits-Charged",
-                        "X-Export-Rows", "X-Download-Id"])
+                        "X-Export-Rows", "X-Download-Id", "Retry-After",
+                        "X-RateLimit-Limit", "X-RateLimit-Remaining",
+                        "X-RateLimit-Reset", "X-RateLimit-Window"])
 
     @app.middleware("http")
     async def intestazioni_sicurezza(request: Request, call_next):

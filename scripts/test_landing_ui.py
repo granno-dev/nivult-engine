@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML_PATH = ROOT / "vetrina" / "index.html"
@@ -48,6 +49,44 @@ DEMO_STATS = {
         "lei": 0.4, "languages": 94.4,
     },
 }
+
+
+def demo_payload(kind: str, wave3: bool = False) -> dict:
+    if kind == "companies":
+        rows = [{
+            "company": f"Acme {i}", "domain": f"acme{i}.example", "country": "DE",
+            "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct",
+            "active_postings_count": 20 + i, "posted_30d_count": i,
+            "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30",
+        } for i in range(1, 7)]
+        rows[-1]["company"] = "CANARY_COMPANY"
+    else:
+        rows = [{
+            "title": f"Data Engineer {i}", "company": f"Acme {i}",
+            "company_domain": f"acme{i}.example", "country": "DE", "city": "Berlin",
+            "ats": "greenhouse", "source_type": "direct", "technologies": ["SAP", "Python"],
+            "posted_at": "2026-11-29T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00",
+            **({"work_mode": "remote"} if wave3 else {}),
+        } for i in range(1, 7)]
+        rows[-1]["title"] = "CANARY_JOB"
+    return {
+        "data": rows, "count_page": 6, "total": 42,
+        "meta": {"source": "daily_snapshot", "snapshot_date": "2026-11-30",
+                 "wave3_filters_enabled": wave3, "filters": {}, "limit": 5},
+    }
+
+
+def fulfill_demo(route, kind: str, wave3: bool = False):
+    query = parse_qs(urlsplit(route.request.url).query)
+    payload = demo_payload(kind, wave3)
+    for key in ("q", "country", "ats", "recency", "remote", "remote_scope"):
+        if key in query:
+            payload["meta"]["filters"][key] = query[key][0]
+    if "technology" in query:
+        payload["meta"]["filters"]["technology"] = query["technology"][0].lower().split(",")
+    if "recency" in query:
+        payload["meta"]["filters"]["posted_after"] = "2026-11-23T00:00:00+00:00"
+    route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
 
 
 class Scripts(HTMLParser):
@@ -151,7 +190,7 @@ class LandingSourceTest(unittest.TestCase):
                 "How teams use Nivult", "Delivery and limits by plan",
                 "48h request priority", "Slack &amp; email support",
                 "Unlimited missing-company requests &amp; custom sources",
-                "Preview the live index. Sign in to reveal company names.", "Also available on",
+                "Query the live index", "Get free API key (500 credits) →", "Also available on",
                 "https://apify.com/nivult/global-job-postings",
                 "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
                 'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"',
@@ -209,8 +248,27 @@ class LandingSourceTest(unittest.TestCase):
         self.assertNotIn("Daily full-index export", HTML)
         for marker in ("Agirc", "Arrco", "Ircantec", "chariot élévateur", "cône beam", "IV pumps", "Medit", "3Shape"):
             self.assertNotIn(marker, HTML)
-        for marker in ("${escDemo(o.t)}", "${escDemo(t)}"):
+        for marker in ("${escDemo(o.title)}", "${escDemo(t)}", "${escDemo(az.company)}"):
             self.assertIn(marker, HTML)
+
+    def test_live_index_has_zero_click_and_no_hidden_fallback(self):
+        for removed in ("Hidden company", "const AZIENDE", "const OFFERTE", "mostraLocale",
+                        "mostraOfferte", "Preview the live index. Sign in", "Daily full-index export"):
+            self.assertNotIn(removed, HTML)
+        for marker in (
+                "d.data.slice(0,5)", "demoTeaser()+demoTeaser()",
+                "d.meta?.wave3_filters_enabled===true", "shellQuote('limit=25')",
+                "shellQuote('X-Api-Key: YOUR_API_KEY')", "setVista('preview');cerca(true);",
+                'id="demo-work-wrap" hidden', 'id="demo-recency-wrap" hidden',
+                'aria-label="Live index results"', 'aria-live="polite"',
+                "Showing ${rows.length} of ${numberFmt.format(total)}"):
+            self.assertIn(marker, HTML)
+        teaser = source("function demoTeaser()", "function shellQuote")
+        self.assertNotIn("demoPayload", teaser)
+        self.assertIn("████████████", teaser)
+        preview = source('<section id="panel-preview"', '</section>')
+        self.assertEqual(preview.count('class="demo-skeleton '), 5)
+        self.assertIn("Array.from({length:5}", HTML)
 
 
 @unittest.skipUnless(os.environ.get("NIVULT_LANDING_BROWSER") == "1",
@@ -327,13 +385,10 @@ class LandingChromiumTest(unittest.TestCase):
                     try:
                         page.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
                             status=200, content_type="application/json", body=json.dumps(DEMO_STATS)))
-                        page.route("https://api.nivult.com/v1/demo/tecnologie?*", lambda route: route.fulfill(
-                            status=200, content_type="application/json",
-                            body=json.dumps({
-                                "query": "SAP",
-                                "data": [{"country": "FR", "industry": "consumer goods", "technologies": ["SAP"]}],
-                                "altre": True,
-                            })))
+                        page.route("https://api.nivult.com/v1/demo/companies?*",
+                                   lambda route: fulfill_demo(route, "companies"))
+                        page.route("https://api.nivult.com/v1/demo/jobs?*",
+                                   lambda route: fulfill_demo(route, "jobs"))
                         page.goto(self.base_url, wait_until="networkidle", timeout=45000)
                         initial = page.evaluate("""() => ({
                           scrollWidth: document.documentElement.scrollWidth,
@@ -556,19 +611,58 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertEqual(page.locator("#pill-booking").get_attribute("aria-hidden"), "true" if width <= 768 else "false")
                         self.assertEqual(page.locator("#pill-booking").evaluate("el => getComputedStyle(el).opacity"), "0" if width <= 768 else "1")
 
-                        page.locator("#q").fill("SAP")
-                        page.wait_for_function("document.querySelector('#demo-fonte').textContent === 'live'")
-                        self.assertGreater(page.locator("#risultati").get_by_text("Hidden company", exact=True).count(), 0)
-                        self.assertTrue(page.get_by_text("Preview the live index. Sign in to reveal company names.").is_visible())
+                        self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
+                        self.assertEqual(page.locator("[data-demo-teaser]").count(), 2)
+                        self.assertEqual(page.evaluate("demoPayload.data.length"), 5)
+                        self.assertIn("Acme 1", page.locator("#risultati").inner_text())
+                        self.assertNotIn("CANARY", page.locator("#query-widget").inner_text())
+                        self.assertEqual(page.locator("#demo-showing").inner_text(), "Showing 5 of 42")
+                        self.assertEqual(page.locator("#demo-fonte").inner_text(), "live")
+                        self.assertTrue(page.get_by_role("link", name="Get free API key (500 credits) →").is_visible())
+                        self.assertTrue(page.get_by_role("link", name="Explore API docs").is_visible())
                         chips = page.locator("#sugs button").all_inner_texts()
                         self.assertEqual(chips, ["SAP", "Snowflake", "Python", "Salesforce", "Kubernetes", "Power BI", "Workday", "PostgreSQL"])
-                        for chip in chips:
-                            page.evaluate("term => {document.querySelector('#q').value=term;mostraLocale(term);}", chip)
-                            self.assertGreater(page.locator("#risultati .demo-row").count(), 0, chip)
-                            self.assertNotIn("No match", page.locator("#risultati").inner_text())
+                        page.get_by_role("button", name="Filter by SAP").click()
+                        page.wait_for_function("demoPayload?.meta.filters.technology?.includes('sap')")
+                        page.get_by_role("button", name="Filter by Python").click()
+                        page.wait_for_function("demoPayload?.meta.filters.technology?.length === 2")
+                        self.assertTrue(page.get_by_role("button", name="Filter by Salesforce").is_disabled())
+                        page.locator("#tab-json").click()
+                        self.assertTrue(page.locator("#panel-json").is_visible())
+                        self.assertIn("Acme 1", page.locator("#demo-json").inner_text())
+                        self.assertNotIn("CANARY", page.locator("#demo-json").inner_text())
+                        page.evaluate("window.__copied='';navigator.clipboard.writeText=text=>{window.__copied=text;return Promise.resolve();}")
+                        page.locator("#copy-json").click()
+                        page.wait_for_function("window.__copied.includes('Acme 1')")
+                        page.locator("#tab-curl").click()
+                        curl = page.locator("#demo-curl").inner_text()
+                        self.assertIn("https://api.nivult.com/v1/companies", curl)
+                        self.assertIn("X-Api-Key: YOUR_API_KEY", curl)
+                        self.assertIn("limit=25", curl)
+                        self.assertIn("technology=sap,python", curl)
+                        self.assertNotIn("limit=5", curl)
+                        page.locator("#copy-curl").click()
+                        page.wait_for_function("window.__copied.includes('limit=25')")
+                        page.locator("#tab-curl").focus()
+                        page.keyboard.press("ArrowRight")
+                        self.assertTrue(page.locator("#panel-preview").is_visible())
                         page.locator("#tab-off").click()
+                        page.wait_for_function("demoPayload?.data[0]?.title === 'Data Engineer 1'")
+                        self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
+                        self.assertEqual(page.locator("[data-demo-teaser]").count(), 2)
+                        self.assertNotIn("CANARY", page.locator("#demo-json").inner_text())
                         self.assertEqual(page.locator("#tab-off").get_attribute("aria-selected"), "true")
-                        self.assertIn("Data Engineer", page.locator("#q").get_attribute("placeholder"))
+                        self.assertIn("Search job titles", page.locator("#q").get_attribute("placeholder"))
+                        self.assertTrue(page.locator("#demo-recency-wrap").is_visible())
+                        self.assertFalse(page.locator("#demo-work-wrap").is_visible())
+                        page.locator("#demo-recency").select_option("7d")
+                        page.wait_for_function("demoPayload?.meta.filters.recency === '7d'")
+                        page.locator("#tab-curl").click()
+                        curl = page.locator("#demo-curl").inner_text()
+                        self.assertIn("https://api.nivult.com/v1/jobs", curl)
+                        self.assertIn("posted_after=2026-11-23T00:00:00+00:00", curl)
+                        self.assertNotIn("recency=7d", curl)
+                        page.locator("#tab-preview").click()
                         schema_toggle = page.locator('button[aria-controls="json-azienda"]')
                         self.assertEqual(schema_toggle.get_attribute("aria-expanded"), "false")
                         schema_toggle.click()
@@ -628,6 +722,65 @@ class LandingChromiumTest(unittest.TestCase):
                         page.close()
             browser.close()
 
+    def test_wave3_empty_state_and_429_recovery(self):
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+            page.route("https://api.nivult.com/v1/demo/companies?*",
+                       lambda route: fulfill_demo(route, "companies", wave3=True))
+            page.route("https://api.nivult.com/v1/demo/jobs?*",
+                       lambda route: fulfill_demo(route, "jobs", wave3=True))
+            page.goto(self.base_url, wait_until="networkidle", timeout=45000)
+            page.locator("#tab-off").click()
+            page.wait_for_function("demoPayload?.data[0]?.title === 'Data Engineer 1'")
+            self.assertTrue(page.locator("#demo-work-wrap").is_visible())
+            page.locator("#demo-work").select_option("remote")
+            page.wait_for_function("demoPayload?.meta.filters.remote === 'remote'")
+            page.locator("#tab-curl").click()
+            self.assertIn("remote=remote", page.locator("#demo-curl").inner_text())
+            page.close()
+
+            page = browser.new_page(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+            page.route("https://api.nivult.com/v1/demo/companies?*",
+                       lambda route: fulfill_demo(route, "companies"))
+
+            def empty(route):
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "data": [], "count_page": 0, "total": 0,
+                    "meta": {"source": "daily_snapshot", "snapshot_date": "2026-11-30",
+                             "wave3_filters_enabled": False, "filters": {"q": "nothing"}, "limit": 5},
+                }))
+
+            page.route("https://api.nivult.com/v1/demo/companies?*", empty)
+            page.goto(self.base_url, wait_until="networkidle", timeout=45000)
+            self.assertIn("No live companies", page.locator("#risultati").inner_text())
+            self.assertFalse(page.locator("#demo-conversion").is_visible())
+            page.unroute("https://api.nivult.com/v1/demo/companies?*", empty)
+            page.locator("#demo-empty-reset").click()
+            page.wait_for_function("demoPayload?.data[0]?.company === 'Acme 1'")
+            self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
+
+            def limited(route):
+                route.fulfill(status=429, headers={
+                                  "Retry-After": "17",
+                                  "Access-Control-Expose-Headers": "Retry-After"},
+                              content_type="application/json",
+                              body=json.dumps({"detail": "demo rate limit exceeded"}))
+
+            page.route("https://api.nivult.com/v1/demo/companies?*", limited)
+            page.locator("#q").fill("rate")
+            page.locator("#demo-retry").wait_for()
+            self.assertIn("Try again in 17 seconds", page.locator("#risultati").inner_text())
+            self.assertEqual(page.locator("[data-demo-real-row]").count(), 0)
+            page.unroute("https://api.nivult.com/v1/demo/companies?*", limited)
+            page.get_by_role("button", name="Retry").click()
+            page.wait_for_function("demoPayload?.data[0]?.company === 'Acme 1'")
+            self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
+            page.close()
+            browser.close()
+
     def test_static_api_docs(self):
         from playwright.sync_api import sync_playwright
 
@@ -648,6 +801,7 @@ class LandingChromiumTest(unittest.TestCase):
                     "Search live job postings", "Search company records", "Get one company record",
                     "Delta feed: new, updated and closed events", "Coverage for documented fields",
                     "Get current credit usage", "Anonymous technology demo",
+                    "Query five live-index company previews", "Query five live-index posting previews",
                     "Anonymous dataset statistics", "Download an anonymous sample export",
                     "Legacy alias for the anonymous sample export"):
                 self.assertIn(marker, text)

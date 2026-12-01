@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
+import duckdb
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from nivult.api_clienti import dati, demo, v1, vivo
+from nivult.rate_limit import SlidingWindowRateLimiter
+
+
+def _all_keys(value):
+    if isinstance(value, dict):
+        return set(value) | {key for item in value.values() for key in _all_keys(item)}
+    if isinstance(value, list):
+        return {key for item in value for key in _all_keys(item)}
+    return set()
+
+
+@pytest.fixture
+def live_demo(tmp_path, monkeypatch):
+    path = tmp_path / "api-clienti.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute("""
+        CREATE TABLE aziende (
+            raw VARCHAR, company VARCHAR, ats VARCHAR, company_slug VARCHAR,
+            country VARCHAR, industry VARCHAR, employees INTEGER, technologies VARCHAR[]
+        );
+        CREATE TABLE offerte (
+            raw VARCHAR, id VARCHAR, title VARCHAR, company VARCHAR, ats VARCHAR,
+            country VARCHAR, category VARCHAR, seniority VARCHAR, language VARCHAR,
+            remote VARCHAR, technologies VARCHAR[], posted_at TIMESTAMP
+        )
+    """)
+    now = datetime.now(UTC).replace(microsecond=0)
+    for i in range(1, 8):
+        technologies = ["SAP", "Python"] if i % 3 == 1 else (
+            ["Snowflake"] if i % 3 == 2 else ["Salesforce", "Python"])
+        country = "DE" if i % 2 == 0 else "US"
+        ats = "greenhouse" if i % 2 == 0 else "lever"
+        company_raw = {
+            "id": f"internal-company-{i}", "company": f"Acme {i:02d}",
+            "company_slug": f"acme-{i}", "domain": f"acme{i}.example",
+            "country": country, "ats": ats, "source_type": "direct",
+            "size_range": "201-500", "active_jobs": i * 10,
+            "jobs_posted_30d": i,
+            "technologies": [{"technology": technology, "active_jobs": i}
+                             for technology in technologies],
+            "description": "private full profile", "recruiter": "private@example.com",
+            "contact_email": "private@example.com",
+        }
+        conn.execute(
+            "INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [json.dumps(company_raw), f"Acme {i:02d}", ats, f"acme-{i}",
+             country, "Software", 250, technologies])
+        posted = now - timedelta(days=i)
+        job_raw = {
+            "id": f"internal-job-{i}", "title": f"Data Engineer {i}",
+            "company": f"Acme {i:02d}", "company_slug": f"acme-{i}",
+            "company_domain": f"acme{i}.example", "country": country,
+            "city": "Berlin" if country == "DE" else "New York", "ats": ats,
+            "source_type": "direct", "technologies": technologies,
+            "posted_at": posted.isoformat(), "last_seen": (now - timedelta(hours=i)).isoformat(),
+            "remote": "remote" if i % 2 == 0 else "onsite",
+            "description": "private full description", "url": f"https://jobs.example/{i}",
+            "recruiter": "private@example.com", "contact_email": "private@example.com",
+        }
+        conn.execute(
+            "INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [json.dumps(job_raw), f"job-{i}", f"Data Engineer {i}", f"Acme {i:02d}",
+             ats, country, "Data & Analytics", "mid", "en",
+             "remote" if i % 2 == 0 else "onsite", technologies,
+             posted.replace(tzinfo=None)])
+    conn.close()
+    (tmp_path / "manifest-ultimo.json").write_text(json.dumps({"date": "2026-11-30"}))
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
+    dati.apri(str(path))
+    demo.clear_cache()
+    v1._demo_rate_limiter.clear()
+    app = FastAPI()
+    app.include_router(v1.router)
+    client = TestClient(app)
+    yield client
+    client.close()
+    demo.clear_cache()
+    v1._demo_rate_limiter.clear()
+    dati.apri(str(path))
+
+
+def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
+    response = live_demo.get("/v1/demo/companies")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count_page"] == len(payload["data"]) == 5
+    assert payload["total"] == 7
+    assert [row["company"] for row in payload["data"]] == [
+        "Acme 07", "Acme 06", "Acme 05", "Acme 04", "Acme 03"]
+    assert payload["data"][0]["domain"] == "acme7.example"
+    assert payload["data"][0]["active_postings_count"] == 70
+    assert payload["data"][0]["technologies"] == ["SAP", "Python"]
+    assert payload["data"][0]["snapshot_date"] == "2026-11-30"
+    assert payload["meta"]["wave3_filters_enabled"] is False
+    assert payload["meta"]["source"] == "daily_snapshot"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-RateLimit-Limit"] == "20"
+    assert response.headers["X-RateLimit-Remaining"] == "19"
+    forbidden = {"id", "company_slug", "description", "recruiter", "contact_email",
+                 "url", "next_cursor", "reveal_token", "reveal_group"}
+    assert _all_keys(payload).isdisjoint(forbidden)
+    assert "private@example.com" not in response.text
+    assert live_demo.get("/v1/demo/companies?limit=1").json()["count_page"] == 1
+
+
+def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
+    first = live_demo.get("/v1/demo/jobs")
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["count_page"] == 5 and payload["total"] == 7
+    assert [row["title"] for row in payload["data"]] == [
+        "Data Engineer 1", "Data Engineer 2", "Data Engineer 3",
+        "Data Engineer 4", "Data Engineer 5"]
+    assert payload["data"][0]["last_seen_at"]
+    assert "work_mode" not in payload["data"][0]
+    assert _all_keys(payload).isdisjoint({
+        "id", "company_slug", "description", "recruiter", "contact_email",
+        "url", "job_sources", "next_cursor", "reveal_token"})
+    demo.clear_cache()
+    assert live_demo.get("/v1/demo/jobs").json() == payload
+
+
+@pytest.mark.parametrize("query", [
+    "limit=0", "limit=6", "limit=5.0", "limit=many", "page=1", "offset=5",
+    "cursor=abc", "sort=random", "unknown=value", "technology=sap,python,snowflake",
+    "country=US,DE", "country=USA", "ats=greenhouse,lever", "q=one&q=two",
+])
+def test_demo_rejects_scraping_and_invalid_parameters(live_demo, query):
+    response = live_demo.get(f"/v1/demo/companies?{query}")
+    assert response.status_code == 400
+    assert isinstance(response.json()["detail"], str)
+
+
+def test_filters_allow_two_technologies_one_country_and_one_ats(live_demo):
+    response = live_demo.get(
+        "/v1/demo/companies?technology=SAP,Python&country=DE&ats=greenhouse")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == payload["count_page"] == 2
+    assert payload["meta"]["filters"] == {
+        "technology": ["sap", "python"], "country": "DE", "ats": "greenhouse"}
+    assert all(row["country"] == "DE" and row["ats"] == "greenhouse"
+               for row in payload["data"])
+
+
+def test_recency_maps_to_posted_after(live_demo):
+    response = live_demo.get("/v1/demo/jobs?recency=7d&limit=5")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 6
+    assert payload["meta"]["filters"]["recency"] == "7d"
+    datetime.fromisoformat(payload["meta"]["filters"]["posted_after"])
+    with pytest.raises(ValueError, match="recency"):
+        demo.normalize_filters("jobs", {"recency": "90d"})
+
+
+def test_cache_canonicalizes_filters_expires_and_stores_only_payload(monkeypatch, live_demo):
+    clock = [100.0]
+    monkeypatch.setattr(demo, "_cache", demo.DemoCache(clock=lambda: clock[0]))
+    calls = []
+    original = dati.demo_companies
+
+    def counted(filters, limit):
+        calls.append((filters, limit))
+        return original(filters, limit)
+
+    monkeypatch.setattr(dati, "demo_companies", counted)
+    first = live_demo.get("/v1/demo/companies?technology=SAP,Python")
+    second = live_demo.get("/v1/demo/companies?technology=python,sap")
+    assert first.json() == second.json()
+    assert len(calls) == 1
+    assert live_demo.get("/v1/demo/companies?technology=python,sap&country=DE").status_code == 200
+    assert len(calls) == 2
+    clock[0] += 601
+    assert live_demo.get("/v1/demo/companies?technology=SAP,Python").status_code == 200
+    assert len(calls) == 3
+    cached = demo._cache.get(demo._cache_key("companies", {
+        "technologies": ["sap", "python"], "limit": 5}, False))
+    assert cached is not None
+    assert _all_keys(cached).isdisjoint({"raw", "company_slug", "description"})
+
+
+def test_cached_requests_consume_sliding_minute_quota(monkeypatch, live_demo):
+    clock = [1000.0]
+    monkeypatch.setattr(v1, "_demo_rate_limiter", SlidingWindowRateLimiter(clock=lambda: clock[0]))
+    calls = []
+    monkeypatch.setattr(dati, "demo_companies",
+                        lambda filters, limit: calls.append(filters) or ([], 0, None))
+    headers = {"CF-Connecting-IP": "203.0.113.10"}
+    for expected_remaining in range(19, -1, -1):
+        response = live_demo.get("/v1/demo/companies", headers=headers)
+        assert response.status_code == 200
+        assert response.headers["X-RateLimit-Remaining"] == str(expected_remaining)
+    assert len(calls) == 1
+    blocked = live_demo.get("/v1/demo/companies", headers=headers)
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "60"
+    assert blocked.headers["X-RateLimit-Limit"] == "20"
+    assert blocked.headers["X-RateLimit-Remaining"] == "0"
+    assert len(calls) == 1
+    assert live_demo.get("/v1/demo/companies", headers={
+        "CF-Connecting-IP": "203.0.113.11"}).status_code == 200
+    clock[0] += 60
+    assert live_demo.get("/v1/demo/companies", headers=headers).status_code == 200
+
+
+def test_hourly_sliding_window_is_independent_from_minute():
+    clock = [0.0]
+    limiter = SlidingWindowRateLimiter(clock=lambda: clock[0])
+    for _batch in range(10):
+        for _ in range(20):
+            assert limiter.allow("ip", ((20, 60), (200, 3600)))[0]
+        clock[0] += 61
+    allowed, headers = limiter.allow("ip", ((20, 60), (200, 3600)))
+    assert not allowed
+    assert headers["X-RateLimit-Limit"] == "200"
+    assert int(headers["Retry-After"]) > 60
+
+
+def test_wave3_is_off_by_default_and_work_mode_uses_real_remote(monkeypatch, live_demo):
+    def forbidden(*args):
+        raise AssertionError("PostgreSQL must not be read while Wave 3 is off")
+
+    monkeypatch.setattr(vivo, "demo_jobs", forbidden)
+    assert live_demo.get("/v1/demo/jobs?remote=remote").status_code == 400
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "true")
+    response = live_demo.get("/v1/demo/jobs?remote=remote")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["meta"]["wave3_filters_enabled"] is True
+    assert payload["total"] == 3
+    assert all(row["work_mode"] == "remote" for row in payload["data"])
+
+
+def test_wave3_remote_scope_uses_guarded_postgres_path(monkeypatch, live_demo):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+    captured = {}
+
+    def query(filters, limit):
+        captured.update(filters)
+        return [{"title": "Remote Engineer", "company": "Acme", "technologies": [],
+                 "remote_scope": "country"}], 1, None
+
+    monkeypatch.setattr(vivo, "demo_jobs", query)
+    response = live_demo.get("/v1/demo/jobs?remote_scope=country")
+    assert response.status_code == 200
+    assert captured["remote_scope"] == "country"
+    assert response.json()["meta"]["source"] == "postgres_wave3"
+    assert response.json()["data"][0]["remote_scope"] == "country"
+
+
+def test_wave3_adoption_contains_real_counts_without_invented_confidence(monkeypatch, live_demo):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "true")
+    monkeypatch.setattr(vivo, "demo_technology_adoption", lambda technologies: [{
+        "technology": "SAP", "job_count": 12, "mention_count": 18,
+        "first_verified_at": None, "last_verified_at": None}])
+    response = live_demo.get("/v1/demo/jobs?technology=sap")
+    assert response.status_code == 200
+    adoption = response.json()["meta"]["technology_adoption"]
+    assert adoption[0]["job_count"] == 12 and adoption[0]["mention_count"] == 18
+    assert "adoption_confidence" not in response.text
+
+
+def test_remote_scope_filter_is_parametrized():
+    where, params = vivo._dove({"remote_scope": "country"})
+    assert "j.remote_scope = ANY(%(remote_scope)s)" in where
+    assert params["remote_scope"] == ["country"]
+
+
+def test_remote_scope_and_text_search_share_a_guarded_cte(monkeypatch):
+    statements = []
+    timeouts = []
+
+    class Result:
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append((sql, params))
+            return Result()
+
+    @contextmanager
+    def connection(statement_timeout_ms=None):
+        timeouts.append(statement_timeout_ms)
+        yield Connection()
+
+    monkeypatch.setattr(vivo, "_conn", connection)
+    rows, cursor = vivo.offerte({"q": "engineer", "remote_scope": "country"}, None, 5)
+    assert rows == [] and cursor is None
+    assert timeouts == [3000]
+    assert "j.remote, j.remote_scope, j.city" in statements[0][0]
+    assert "j.remote_scope = ANY(%(remote_scope)s)" in statements[0][0]
+
+
+def test_pool_connection_applies_local_statement_timeout(monkeypatch):
+    statements = []
+
+    class Result:
+        def fetchone(self):
+            return {"statement_timeout": "8s"}
+
+        def fetchall(self):
+            return []
+
+    class Connection:
+        row_factory = None
+
+        def execute(self, sql, params=None):
+            statements.append((sql, params))
+            return Result()
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+    class Pool:
+        @contextmanager
+        def connection(self):
+            yield Connection()
+
+    monkeypatch.setattr(vivo, "_pool", Pool())
+    with vivo._conn(3000):
+        pass
+    assert statements == [(
+        "SELECT set_config('statement_timeout', %(timeout)s, true)", {"timeout": "3000ms"})]
+    monkeypatch.setattr(vivo, "_proiezione_cache", None)
+    monkeypatch.setattr(vivo, "_proiezione_controllo", 0.0)
+    monkeypatch.setattr(vivo, "carica_proiezione", lambda conn: None)
+    vivo._proiezione(3000)
+    monkeypatch.setattr(vivo, "_bench", None)
+    vivo._ricarica_bench(0.0, 3000)
+    timeout_calls = [call for call in statements if "set_config" in call[0]]
+    assert len(timeout_calls) == 3
+    assert all(call[1] == {"timeout": "3000ms"} for call in timeout_calls)
+
+
+def test_zero_counts_are_not_dropped_from_company_dto():
+    row = demo.company_dto({"company": "Zero", "active_jobs": 0,
+                            "jobs_posted_30d": 0, "technologies": []}, None)
+    assert row["active_postings_count"] == 0
+    assert row["posted_30d_count"] == 0

@@ -416,7 +416,7 @@ prova("il cap segue il monthly tier, incluso zero",
       and v1._limite_per_tier({"monthly_tier": 1001}, 500) == 500)
 
 v1._applica_rate_limit = _rate_originale
-v1._rate_limiter.clear()
+v1._rate_limiter = v1.RateLimiter(clock=lambda: 1000.0)
 prima = _consumi()
 rate_free = [client.get("/v1/jobs", params={"limit": 1}, headers={"X-Api-Key": RATE_FREE_KEY})
              for _ in range(6)]
@@ -449,18 +449,20 @@ booking._slot_giorno = lambda conn, giorno: []
 booking_app = FastAPI()
 booking.registra(booking_app)
 booking_client = TestClient(booking_app)
+booking._rate_limiter = booking.RateLimiter(clock=lambda: 1000.0)
 slot_ip = {"CF-Connecting-IP": "203.0.113.50"}
 slot_rate = [booking_client.get("/booking/slots", params={"day": "2026-11-23"},
                                 headers=slot_ip) for _ in range(6)]
-prova("booking slots: protocollo corrente senza il vecchio limiter",
-      [r.status_code for r in slot_rate] == [200] * 6)
+prova("booking slots: burst 5 e sesta richiesta 429",
+      [r.status_code for r in slot_rate] == [200] * 5 + [429])
+booking._rate_limiter.clear()
 post_ip = {"CF-Connecting-IP": "203.0.113.51"}
 honeypot = {"nome": "Bot", "email": "bot@example.com",
             "starts_at": "2027-01-01T10:00:00Z", "sito": "compilato"}
 post_rate = [booking_client.post("/booking", json=honeypot, headers=post_ip)
              for _ in range(6)]
-prova("booking POST: honeypot silenzioso e senza vecchio limiter",
-      [r.status_code for r in post_rate] == [200] * 6)
+prova("booking POST: honeypot silenzioso, burst 5 e sesta richiesta 429",
+      [r.status_code for r in post_rate] == [200] * 5 + [429])
 
 print("demo: IP e campioni EXPORT_DIR")
 def _campione(nome, valore):
@@ -495,16 +497,18 @@ prova("sample-export rifiuta type sconosciuto", r.status_code == 404)
 r = client.get("/v1/demo/export-campione?tipo=aziende")
 prova("legacy export-campione aziende resta attivo", r.status_code == 200
       and json.loads(gzip.decompress(r.content))["id"] == "azienda-nuova")
-v1._demo_finestra.clear()
-for _ in range(30):
+v1._demo_rate_limiter.clear()
+for _ in range(20):
     r = client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "203.0.113.10"})
-prova("trenta chiamate demo ammesse", r.status_code == 200)
-prova("trentunesima dallo stesso IP -> 429",
-      client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 429)
+prova("venti chiamate demo ammesse", r.status_code == 200
+      and r.headers["X-RateLimit-Remaining"] == "0")
+prova("ventunesima dallo stesso IP -> 429 con Retry-After",
+      client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 429
+      and client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "203.0.113.10"}).headers.get("Retry-After"))
 prova("altro IP valido ha finestra propria",
       client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "203.0.113.11"}).status_code == 200)
-v1._demo_finestra.clear()
-for _ in range(30):
+v1._demo_rate_limiter.clear()
+for _ in range(20):
     client.get("/v1/demo/stats", headers={"CF-Connecting-IP": "non-un-ip"})
 prova("CF-Connecting-IP invalido ricade sul bucket di fallback",
       client.get("/v1/demo/stats").status_code == 429)

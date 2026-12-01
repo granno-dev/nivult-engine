@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import copy
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
+
+from . import dati, vivo
+from .explorer import clean_company_name
+
+DEMO_LIMIT = 5
+DEMO_CACHE_TTL = 600
+_REMOTE = frozenset({"remote", "hybrid", "onsite"})
+_REMOTE_SCOPE = frozenset({"unknown", "worldwide", "country", "state", "city"})
+_ATS_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def wave3_filters_enabled() -> bool:
+    return os.environ.get("DEMO_WAVE3_FILTERS_ENABLED", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+class DemoCache:
+    def __init__(self, clock=time.monotonic, ttl: int = DEMO_CACHE_TTL,
+                 max_entries: int = 512) -> None:
+        self._clock = clock
+        self._ttl = ttl
+        self._max_entries = max_entries
+        self._items: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple) -> dict | None:
+        now = self._clock()
+        with self._lock:
+            item = self._items.get(key)
+            if item is None:
+                return None
+            expires, payload = item
+            if expires <= now:
+                del self._items[key]
+                return None
+            self._items.move_to_end(key)
+            return copy.deepcopy(payload)
+
+    def set(self, key: tuple, payload: dict) -> None:
+        with self._lock:
+            self._items[key] = (self._clock() + self._ttl, copy.deepcopy(payload))
+            self._items.move_to_end(key)
+            while len(self._items) > self._max_entries:
+                self._items.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+
+_cache = DemoCache()
+
+
+def clear_cache() -> None:
+    _cache.clear()
+
+
+def _single(params, key: str) -> str | None:
+    values = params.getlist(key) if hasattr(params, "getlist") else [params[key]] if key in params else []
+    if len(values) > 1:
+        raise ValueError(f"{key} accepts one value; use commas only for technology")
+    return values[0] if values else None
+
+
+def normalize_filters(kind: str, params) -> dict:
+    wave3 = wave3_filters_enabled()
+    allowed = {"q", "technology", "country", "ats", "limit"}
+    if kind == "jobs":
+        allowed.add("recency")
+        if wave3:
+            allowed.update(("remote", "remote_scope", "geoname_id"))
+    elif kind != "companies":
+        raise ValueError("unknown demo dataset")
+    unknown = sorted(set(params.keys()) - allowed)
+    if unknown:
+        if not wave3 and unknown[0] in {"remote", "remote_scope", "geoname_id"}:
+            raise ValueError("Wave 3 filters are not enabled")
+        raise ValueError(f"unsupported demo parameter: {unknown[0]}")
+
+    out: dict = {}
+    q = (_single(params, "q") or "").strip()
+    if len(q) > 80:
+        raise ValueError("q must be at most 80 characters")
+    if q:
+        out["q"] = q
+
+    raw_technologies = _single(params, "technology") or ""
+    technologies = []
+    seen = set()
+    for value in raw_technologies.split(","):
+        value = value.strip().lower()
+        if not value:
+            continue
+        if len(value) > 80:
+            raise ValueError("technology values must be at most 80 characters")
+        if value not in seen:
+            technologies.append(value)
+            seen.add(value)
+    if len(technologies) > 2:
+        raise ValueError("technology accepts at most 2 comma-separated values")
+    if technologies:
+        out["technologies"] = technologies
+
+    country = (_single(params, "country") or "").strip().upper()
+    if country:
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            raise ValueError("country must be one ISO 3166-1 alpha-2 code")
+        out["country"] = country
+
+    ats = (_single(params, "ats") or "").strip().lower()
+    if ats:
+        if not _ATS_RX.fullmatch(ats):
+            raise ValueError("ats must be one valid platform slug")
+        out["ats"] = "bundesanstellung" if ats == "bundesagentur" else ats
+
+    raw_limit = _single(params, "limit")
+    try:
+        limit = int(raw_limit) if raw_limit is not None else DEMO_LIMIT
+    except (TypeError, ValueError) as exc:
+        raise ValueError("limit must be an integer from 1 to 5") from exc
+    if isinstance(raw_limit, str) and str(limit) != raw_limit.strip():
+        raise ValueError("limit must be an integer from 1 to 5")
+    if not 1 <= limit <= DEMO_LIMIT:
+        raise ValueError("limit must be an integer from 1 to 5")
+    out["limit"] = limit
+
+    recency = (_single(params, "recency") or "").strip().lower()
+    if recency:
+        if recency not in {"7d", "30d"}:
+            raise ValueError("recency must be 7d or 30d")
+        out["recency"] = recency
+        days = 7 if recency == "7d" else 30
+        out["posted_after"] = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+    for field, allowed_values in (("remote", _REMOTE), ("remote_scope", _REMOTE_SCOPE)):
+        value = (_single(params, field) or "").strip().lower()
+        if value:
+            if value not in allowed_values:
+                raise ValueError(f"{field} has an unsupported value")
+            out[field] = value
+
+    geoname_id = _single(params, "geoname_id")
+    if geoname_id:
+        try:
+            out["geoname_id"] = int(geoname_id)
+        except ValueError as exc:
+            raise ValueError("geoname_id must be a positive integer") from exc
+        if out["geoname_id"] <= 0 or str(out["geoname_id"]) != geoname_id.strip():
+            raise ValueError("geoname_id must be a positive integer")
+    return out
+
+
+def _text(value, maximum: int = 500) -> str | None:
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value[:maximum] or None
+
+
+def _integer(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else _text(value, 64)
+
+
+def _technologies(value) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("technology") or item.get("name")
+        if isinstance(item, str) and (text := _text(item, 120)):
+            out.append(text)
+        if len(out) == 5:
+            break
+    return out
+
+
+def company_dto(row: dict, snapshot_date: str | None) -> dict:
+    source = dati._senza_pii(row)
+    active = source.get("active_jobs")
+    if active is None:
+        active = source.get("active_postings_count")
+    posted = source.get("jobs_posted_30d")
+    if posted is None:
+        posted = source.get("posted_30d_count")
+    out = {
+        "company": clean_company_name(source.get("company") or source.get("name")),
+        "domain": _text(source.get("domain") or source.get("website"), 255),
+        "country": _text(source.get("country"), 2),
+        "employee_range": _text(source.get("size_range") or source.get("employee_range"), 40),
+        "ats": _text(source.get("ats"), 64),
+        "source_type": _text(source.get("source_type"), 32),
+        "active_postings_count": _integer(active),
+        "posted_30d_count": _integer(posted),
+        "technologies": _technologies(source.get("technologies")),
+        "snapshot_date": _text(snapshot_date, 10),
+    }
+    return {key: value for key, value in out.items() if value is not None}
+
+
+def job_dto(row: dict, wave3: bool) -> dict:
+    source = dati._senza_pii(row)
+    out = {
+        "title": _text(source.get("title")),
+        "company": clean_company_name(source.get("company")),
+        "company_domain": _text(source.get("company_domain"), 255),
+        "country": _text(source.get("country"), 2),
+        "city": _text(source.get("city"), 160),
+        "ats": _text(source.get("ats"), 64),
+        "source_type": _text(source.get("source_type"), 32),
+        "technologies": _technologies(source.get("technologies")),
+        "posted_at": _iso(source.get("posted_at")),
+        "last_seen_at": _iso(source.get("last_seen") or source.get("updated_at")),
+    }
+    if wave3:
+        out["work_mode"] = _text(source.get("remote"), 16)
+        out["remote_scope"] = _text(source.get("remote_scope"), 16)
+    return {key: value for key, value in out.items() if value is not None}
+
+
+def _cache_key(kind: str, filters: dict, wave3: bool) -> tuple:
+    values = []
+    for key, value in sorted(filters.items()):
+        if key == "posted_after":
+            continue
+        if isinstance(value, list):
+            value = tuple(sorted(str(item).casefold() for item in value))
+        elif isinstance(value, str):
+            value = value.casefold()
+        values.append((key, value))
+    return kind, wave3, tuple(values)
+
+
+def _public_filters(filters: dict) -> dict:
+    out = {key: copy.deepcopy(value) for key, value in filters.items()
+           if key not in {"limit", "posted_after"}}
+    if "technologies" in out:
+        out["technology"] = out.pop("technologies")
+    if "recency" in filters:
+        out["posted_after"] = filters["posted_after"]
+    return out
+
+
+def _payload(kind: str, filters: dict, rows: list[dict], total: int,
+             snapshot_date: str | None, source: str) -> dict:
+    wave3 = wave3_filters_enabled()
+    if kind == "companies":
+        data = [company_dto(row, snapshot_date) for row in rows[:DEMO_LIMIT]]
+    else:
+        data = [job_dto(row, wave3) for row in rows[:DEMO_LIMIT]]
+    return {
+        "data": data,
+        "count_page": len(data),
+        "total": max(0, int(total)),
+        "meta": {
+            "source": source,
+            "snapshot_date": snapshot_date,
+            "wave3_filters_enabled": wave3,
+            "filters": _public_filters(filters),
+            "limit": filters["limit"],
+        },
+    }
+
+
+def _cached(kind: str, filters: dict, loader) -> dict:
+    wave3 = wave3_filters_enabled()
+    key = _cache_key(kind, filters, wave3)
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    payload = loader()
+    if kind == "jobs" and wave3 and filters.get("technologies"):
+        payload["meta"]["technology_adoption"] = vivo.demo_technology_adoption(
+            filters["technologies"])
+    _cache.set(key, payload)
+    return payload
+
+
+def companies(params) -> dict:
+    filters = normalize_filters("companies", params)
+    return _cached("companies", filters, lambda: _load_companies(filters))
+
+
+def _load_companies(filters: dict) -> dict:
+    rows, total, snapshot_date = dati.demo_companies(filters, filters["limit"])
+    return _payload("companies", filters, rows, total, snapshot_date, "daily_snapshot")
+
+
+def jobs(params) -> dict:
+    filters = normalize_filters("jobs", params)
+    return _cached("jobs", filters, lambda: _load_jobs(filters))
+
+
+def _load_jobs(filters: dict) -> dict:
+    wave3_path = bool(filters.get("remote_scope") or filters.get("geoname_id"))
+    loader = vivo.demo_jobs if wave3_path else dati.demo_jobs
+    rows, total, snapshot_date = loader(filters, filters["limit"])
+    source = "postgres_wave3" if wave3_path else "daily_snapshot"
+    return _payload("jobs", filters, rows, total, snapshot_date, source)

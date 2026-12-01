@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from nivult.api import app as app_module
-from nivult.api_clienti import chiavi, dati, opensearch, v1, vivo
+from nivult.api_clienti import chiavi, dati, demo, opensearch, v1, vivo
 
 
 def _client(monkeypatch, *, saldo=100_000, quota=500_000):
@@ -160,6 +160,70 @@ def test_cors_exposes_credits_charged(monkeypatch):
     assert "X-Credits-Charged" in response.headers["Access-Control-Expose-Headers"]
 
 
+def test_cors_exposes_demo_rate_limit_headers(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "https://portal.test")
+    monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
+    monkeypatch.setattr(dati, "demo_companies", lambda filters, limit: ([], 0, None))
+    demo.clear_cache()
+    v1._demo_rate_limiter.clear()
+    application = app_module.create_app()
+    response = TestClient(application).get(
+        "/v1/demo/companies", headers={"Origin": "https://portal.test"})
+    assert response.status_code == 200
+    assert response.json()["meta"]["wave3_filters_enabled"] is False
+    exposed = response.headers["Access-Control-Expose-Headers"]
+    for header in ("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining",
+                   "X-RateLimit-Reset", "X-RateLimit-Window"):
+        assert header in exposed
+    demo.clear_cache()
+    v1._demo_rate_limiter.clear()
+
+
+def test_remote_scope_is_gated_and_forces_postgres_without_charging_rejections(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    monkeypatch.setattr(chiavi, "addebita_chiave", lambda *args, **kwargs: {})
+    monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
+    calls = []
+
+    def postgres(filters, cursor, limit):
+        calls.append((filters, cursor, limit))
+        return [{"id": "job-1"}], None
+
+    monkeypatch.setattr(vivo, "offerte", postgres)
+    monkeypatch.setattr(opensearch, "offerte", lambda *args: (_ for _ in ()).throw(
+        AssertionError("remote_scope must not reach OpenSearch")))
+    rejected = client.get("/v1/jobs?remote_scope=country&limit=25")
+    assert rejected.status_code == 400
+    assert rejected.headers["X-Credits-Charged"] == "0"
+    assert calls == []
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "true")
+    response = client.get("/v1/jobs?remote_scope=country,worldwide&limit=25")
+    assert response.status_code == 200
+    assert calls[0][0]["remote_scope"] == "country,worldwide"
+    assert calls[0][2] == 25
+    assert response.headers["X-Credits-Charged"] == "1"
+    assert client.get("/v1/jobs?remote_scope=invalid").status_code == 400
+
+
+def test_companies_forward_ats_and_multiple_technologies_with_limit_25(monkeypatch):
+    client = _client(monkeypatch)
+    captured = {}
+
+    def query(filters, cursor, limit):
+        captured.update(filters)
+        assert cursor is None and limit == 25
+        return [], None
+
+    monkeypatch.setattr(dati, "aziende", query)
+    response = client.get(
+        "/v1/companies?technology=SAP,Python&ats=greenhouse&limit=25")
+    assert response.status_code == 200
+    assert captured["technology"] == "SAP,Python"
+    assert captured["ats"] == "greenhouse"
+    assert response.headers["X-Credits-Charged"] == "0"
+
+
 def test_bundesagentur_alias_is_normalized_token_by_token_in_both_parameters():
     filters = v1._filtri(
         ats="greenhouse,Bundesagentur,bUnDeSaGeNtUr",
@@ -222,6 +286,7 @@ def pg_vivo(monkeypatch):
         CREATE TABLE ats_jobs (
             id uuid PRIMARY KEY, title text, platform_id text, slug text, url text,
             country text, city text, location text, lang text, seniority text, remote text,
+            remote_scope text,
             skills text[], salary_min numeric, salary_max numeric, salary_currency text,
             posted_at timestamptz, created_at timestamptz, fetched_at timestamptz,
             raw jsonb, employment_type text, languages_required text[], external_id text,

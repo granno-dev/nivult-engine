@@ -361,16 +361,40 @@ class OpenApiTest(unittest.TestCase):
                         self.assertIn("name", parameter)
                         self.assertIn("schema", parameter)
 
-    def test_all_ten_v1_paths_are_documented(self):
+    def test_all_twelve_v1_paths_are_documented(self):
         self.assertEqual(set(OPENAPI["paths"]), {
             "/v1/jobs", "/v1/companies", "/v1/companies/{piattaforma}/{slug}",
-            "/v1/changes",
-            "/v1/coverage", "/v1/usage", "/v1/demo/tecnologie", "/v1/demo/stats",
+            "/v1/changes", "/v1/coverage", "/v1/usage",
+            "/v1/demo/companies", "/v1/demo/jobs", "/v1/demo/tecnologie", "/v1/demo/stats",
             "/v1/demo/sample-export", "/v1/demo/export-campione",
         })
         for path in OPENAPI["paths"]:
             if "/demo/" in path:
                 self.assertEqual(OPENAPI["paths"][path]["get"]["security"], [])
+
+    def test_live_index_demo_contract_is_capped_and_sanitized(self):
+        limit = self.resolve("#/components/parameters/DemoLimit")["schema"]
+        self.assertEqual((limit["default"], limit["minimum"], limit["maximum"]), (5, 1, 5))
+        for path, record_schema in (
+                ("/v1/demo/companies", "DemoCompany"), ("/v1/demo/jobs", "DemoJob")):
+            operation = OPENAPI["paths"][path]["get"]
+            self.assertEqual(operation["security"], [])
+            schema_name = "DemoCompanyPage" if path.endswith("companies") else "DemoJobPage"
+            schema = OPENAPI["components"]["schemas"][schema_name]
+            self.assertEqual(schema["properties"]["data"]["maxItems"], 5)
+            self.assertEqual(schema["properties"]["count_page"]["maximum"], 5)
+            self.assertFalse(schema["additionalProperties"])
+            record = OPENAPI["components"]["schemas"][record_schema]
+            self.assertFalse(record["additionalProperties"])
+            self.assertTrue(record["properties"]["company"])
+            for forbidden in ("id", "company_slug", "description", "url", "reveal_token"):
+                self.assertNotIn(forbidden, record["properties"])
+            example = self.response(path, "200")["content"]["application/json"]["example"]
+            self.assertIs(example["meta"]["wave3_filters_enabled"], False)
+            self.assertIn("X-RateLimit-Remaining", self.response(path, "200")["headers"])
+        job_text = json.dumps(OPENAPI["paths"]["/v1/demo/jobs"])
+        self.assertIn("3000ms", job_text)
+        self.assertIn("DEMO_WAVE3_FILTERS_ENABLED", job_text)
 
     def test_demo_stats_includes_export_metadata(self):
         schema = OPENAPI["components"]["schemas"]["DemoStats"]
@@ -390,7 +414,7 @@ class OpenApiTest(unittest.TestCase):
             parameter = self.resolve(parameter["$ref"]) if "$ref" in parameter else parameter
             names.add(parameter["name"])
         self.assertEqual(names, {
-            "country", "category", "ats", "exclude_ats", "seniority", "remote", "language",
+            "country", "category", "ats", "exclude_ats", "seniority", "remote", "remote_scope", "language",
             "q", "q_any", "title", "technology", "source_type", "company", "company_slug",
             "company_domain", "city", "state", "employment_type", "department", "skills",
             "salary_currency", "has_salary", "salary_min", "salary_max", "posted_after",
@@ -425,7 +449,10 @@ class OpenApiTest(unittest.TestCase):
                 headers = self.response(path, status).get("headers", {})
                 if status != "429":
                     self.assertNotIn("Retry-After", headers, path)
-        self.assertNotIn("Retry-After", self.response("/v1/demo/stats", "429").get("headers", {}))
+        for path in ("/v1/demo/stats", "/v1/demo/companies", "/v1/demo/jobs"):
+            headers = self.response(path, "429")["headers"]
+            self.assertIn("Retry-After", headers)
+            self.assertIn("X-RateLimit-Limit", headers)
         self.assertIn("Retry-After", self.response("/v1/jobs", "429")["headers"])
         self.assertIn("only for rate limits", self.response("/v1/jobs", "429")["description"])
 
@@ -484,6 +511,7 @@ class OpenApiTest(unittest.TestCase):
             "/v1/jobs": "Jobs", "/v1/companies": "Companies",
             "/v1/companies/{piattaforma}/{slug}": "Companies", "/v1/changes": "Delta Feed",
             "/v1/coverage": "Account & Coverage", "/v1/usage": "Account & Coverage",
+            "/v1/demo/companies": "Public Demo", "/v1/demo/jobs": "Public Demo",
             "/v1/demo/tecnologie": "Public Demo", "/v1/demo/stats": "Public Demo",
             "/v1/demo/sample-export": "Public Demo", "/v1/demo/export-campione": "Public Demo",
         }

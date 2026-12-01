@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; authentication and rate limits still apply. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
@@ -29,6 +29,7 @@
           { "name": "exclude_ats", "in": "query", "schema": { "type": "string", "example": "jsonld,indeed" }, "description": "Source slugs to exclude, with the same bundesagentur normalization as ats. If a slug appears in both parameters, directly or through the alias, exclusion wins." },
           { "name": "seniority", "in": "query", "schema": { "type": "string", "example": "mid,senior" }, "description": "intern, junior, mid, senior, lead or head; comma-separated OR" },
           { "name": "remote", "in": "query", "schema": { "type": "string", "example": "remote,hybrid" }, "description": "remote, hybrid or onsite; comma-separated OR" },
+          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Wave 3 remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true and uses PostgreSQL with a 3000ms statement timeout." },
           { "name": "language", "in": "query", "schema": { "type": "string", "example": "en,it" }, "description": "Posting language; comma-separated OR" },
           { "name": "q", "in": "query", "schema": { "type": "string", "example": "MBSE SysML" }, "description": "Full-text search over title and description; all terms are required (AND)" },
           { "name": "q_any", "in": "query", "schema": { "type": "string", "example": "MBSE,SysML,CATIA" }, "description": "At least one comma-separated keyword must match title or description (OR); maximum 15. Can be combined with q." },
@@ -85,12 +86,13 @@
         "summary": "Search company records",
         "operationId": "companies",
         "tags": ["Companies"],
-        "description": "Company records keyed by ATS + company_slug. Direct accounts pay 3 credits per returned company. Filters are single-value and ANDed.",
+        "description": "Company records keyed by ATS + company_slug. Direct accounts pay 3 credits per returned company. Filters are ANDed; technology accepts comma-separated OR values.",
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "DE" }, "description": "Exact country of the company record" },
           { "name": "industry", "in": "query", "schema": { "type": "string" }, "description": "Exact industry value" },
           { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Case-insensitive company-name substring search" },
-          { "name": "technology", "in": "query", "schema": { "type": "string", "example": "Kubernetes" }, "description": "Case-insensitive exact match on the company-level technology aggregate" },
+          { "name": "technology", "in": "query", "schema": { "type": "string", "example": "Kubernetes,Python" }, "description": "Case-insensitive exact match on the company-level technology aggregate; comma-separated OR" },
+          { "name": "ats", "in": "query", "schema": { "type": "string", "example": "greenhouse" }, "description": "Exact ATS platform slug, case-insensitive" },
           { "name": "employees_min", "in": "query", "schema": { "type": "integer", "minimum": 0, "example": 500 }, "description": "employees >= N. Negative, non-integer and inverted ranges return 400 with a string detail." },
           { "name": "employees_max", "in": "query", "schema": { "type": "integer", "minimum": 0, "example": 5000 }, "description": "employees <= N and >= employees_min when both are present. Negative, non-integer and inverted ranges return 400 with a string detail." },
           { "$ref": "#/components/parameters/PageLimit" },
@@ -293,6 +295,84 @@
         }
       }
     },
+    "/v1/demo/companies": {
+      "get": {
+        "summary": "Query five live-index company previews",
+        "operationId": "demoCompanies",
+        "tags": ["Public Demo"],
+        "security": [],
+        "description": "Five real company records from the daily snapshot with an exact filtered total. No pagination or internal identifiers. Unknown parameters, cursor, page, offset and sort return 400. Responses include rate-limit status headers and Cache-Control: no-store.",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoQuery" },
+          { "$ref": "#/components/parameters/DemoTechnology" },
+          { "$ref": "#/components/parameters/DemoCountry" },
+          { "$ref": "#/components/parameters/DemoAts" },
+          { "$ref": "#/components/parameters/DemoLimit" }
+        ],
+        "responses": {
+          "200": {
+            "description": "At most five sanitized company records and the exact number of matches",
+            "headers": {
+              "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
+              "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "19" } },
+              "X-RateLimit-Reset": { "schema": { "type": "string", "example": "60" } }
+            },
+            "content": { "application/json": {
+              "schema": { "$ref": "#/components/schemas/DemoCompanyPage" },
+              "example": {
+                "data": [{ "company": "Example GmbH", "domain": "example.com", "country": "DE", "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct", "active_postings_count": 18, "posted_30d_count": 6, "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30" }],
+                "count_page": 1, "total": 42,
+                "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "technology": ["sap"] }, "limit": 5 }
+              }
+            } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "429": { "$ref": "#/components/responses/DemoRateLimited" },
+          "503": { "$ref": "#/components/responses/DemoUnavailable" }
+        }
+      }
+    },
+    "/v1/demo/jobs": {
+      "get": {
+        "summary": "Query five live-index posting previews",
+        "operationId": "demoJobs",
+        "tags": ["Public Demo"],
+        "security": [],
+        "description": "Five real active postings with an exact filtered total. recency=7d or 30d maps to posted_after in the authenticated API. Work mode and other Wave 3 parameters require DEMO_WAVE3_FILTERS_ENABLED=true. Wave 3 PostgreSQL queries use a 3000ms statement timeout. No pagination, descriptions or internal identifiers.",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoQuery" },
+          { "$ref": "#/components/parameters/DemoTechnology" },
+          { "$ref": "#/components/parameters/DemoCountry" },
+          { "$ref": "#/components/parameters/DemoAts" },
+          { "name": "recency", "in": "query", "schema": { "type": "string", "enum": ["7d", "30d"] }, "description": "Rolling 7-day or 30-day window" },
+          { "name": "remote", "in": "query", "schema": { "type": "string", "enum": ["remote", "hybrid", "onsite"] }, "description": "Wave 3 work mode; disabled by default" },
+          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "enum": ["unknown", "worldwide", "country", "state", "city"] }, "description": "Wave 3 normalized remote scope; disabled by default" },
+          { "name": "geoname_id", "in": "query", "schema": { "type": "integer", "minimum": 1 }, "description": "Wave 3 location resolved through ats_geo_registry; disabled by default" },
+          { "$ref": "#/components/parameters/DemoLimit" }
+        ],
+        "responses": {
+          "200": {
+            "description": "At most five sanitized postings and the exact number of matches",
+            "headers": {
+              "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
+              "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "19" } },
+              "X-RateLimit-Reset": { "schema": { "type": "string", "example": "60" } }
+            },
+            "content": { "application/json": {
+              "schema": { "$ref": "#/components/schemas/DemoJobPage" },
+              "example": {
+                "data": [{ "title": "Data Engineer", "company": "Example GmbH", "company_domain": "example.com", "country": "DE", "city": "Berlin", "ats": "greenhouse", "source_type": "direct", "technologies": ["Python", "Snowflake"], "posted_at": "2026-11-28T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00" }],
+                "count_page": 1, "total": 128,
+                "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "recency": "30d", "posted_after": "2026-10-31T00:00:00+00:00" }, "limit": 5 }
+              }
+            } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "429": { "$ref": "#/components/responses/DemoRateLimited" },
+          "503": { "$ref": "#/components/responses/DemoUnavailable" }
+        }
+      }
+    },
     "/v1/demo/tecnologie": {
       "get": {
         "summary": "Anonymous technology demo",
@@ -414,6 +494,26 @@
       }
     },
     "parameters": {
+      "DemoQuery": {
+        "name": "q", "in": "query", "schema": { "type": "string", "maxLength": 80 },
+        "description": "Company-name substring for companies; title and description full text for jobs"
+      },
+      "DemoTechnology": {
+        "name": "technology", "in": "query", "schema": { "type": "string", "example": "sap,python" },
+        "description": "At most two case-insensitive exact technologies, comma-separated OR"
+      },
+      "DemoCountry": {
+        "name": "country", "in": "query", "schema": { "type": "string", "pattern": "^[A-Za-z]{2}$", "example": "DE" },
+        "description": "One ISO 3166-1 alpha-2 country code"
+      },
+      "DemoAts": {
+        "name": "ats", "in": "query", "schema": { "type": "string", "example": "greenhouse" },
+        "description": "One ATS platform slug"
+      },
+      "DemoLimit": {
+        "name": "limit", "in": "query", "schema": { "type": "integer", "default": 5, "minimum": 1, "maximum": 5 },
+        "description": "Hard demo cap. Values above 5 return 400; authenticated examples use limit=25 instead."
+      },
       "PageLimit": {
         "name": "limit", "in": "query",
         "schema": { "type": "integer", "default": 100, "minimum": 1, "maximum": 500 },
@@ -490,7 +590,17 @@
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
       },
       "DemoRateLimited": {
-        "description": "More than 30 anonymous demo requests in one minute from this IP; the demo response does not include Retry-After",
+        "description": "More than 20 anonymous demo requests in one minute or 200 in one hour from this IP. Retry-After and X-RateLimit-* identify the active sliding window.",
+        "headers": {
+          "Retry-After": { "$ref": "#/components/headers/RetryAfter" },
+          "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
+          "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "0" } },
+          "X-RateLimit-Reset": { "schema": { "type": "string", "example": "42" } }
+        },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+      },
+      "DemoUnavailable": {
+        "description": "The demo snapshot or Wave 3 database is temporarily unavailable, or the 3000ms PostgreSQL statement timeout was reached",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
       },
       "CounterUnavailable": {
@@ -768,6 +878,81 @@
           "subscription_plan": { "type": ["string", "null"] },
           "subscription_interval": { "type": ["string", "null"] },
           "current_period_end": { "type": ["string", "null"] }
+        }
+      },
+      "DemoMeta": {
+        "type": "object",
+        "required": ["source", "snapshot_date", "wave3_filters_enabled", "filters", "limit"],
+        "additionalProperties": false,
+        "properties": {
+          "source": { "type": "string", "enum": ["daily_snapshot", "postgres_wave3"] },
+          "snapshot_date": { "type": ["string", "null"], "format": "date" },
+          "wave3_filters_enabled": { "type": "boolean", "default": false },
+          "filters": { "type": "object", "description": "Normalized active filters; recency also includes the derived posted_after timestamp" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "technology_adoption": {
+            "type": "array", "description": "Present only for Wave 3 technology queries; no synthetic confidence score",
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["technology", "job_count", "mention_count", "first_verified_at", "last_verified_at"],
+              "properties": {
+                "technology": { "type": "string" },
+                "job_count": { "type": "integer", "minimum": 0 },
+                "mention_count": { "type": "integer", "minimum": 0 },
+                "first_verified_at": { "type": ["string", "null"], "format": "date-time" },
+                "last_verified_at": { "type": ["string", "null"], "format": "date-time" }
+              }
+            }
+          }
+        }
+      },
+      "DemoCompany": {
+        "type": "object", "additionalProperties": false,
+        "required": ["company", "technologies"],
+        "properties": {
+          "company": { "type": "string" }, "domain": { "type": "string" },
+          "country": { "type": "string", "minLength": 2, "maxLength": 2 },
+          "employee_range": { "type": "string" }, "ats": { "type": "string" },
+          "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
+          "active_postings_count": { "type": "integer", "minimum": 0 },
+          "posted_30d_count": { "type": "integer", "minimum": 0 },
+          "technologies": { "type": "array", "maxItems": 5, "items": { "type": "string" } },
+          "snapshot_date": { "type": "string", "format": "date" }
+        }
+      },
+      "DemoJob": {
+        "type": "object", "additionalProperties": false,
+        "required": ["title", "company", "technologies"],
+        "properties": {
+          "title": { "type": "string" }, "company": { "type": "string" },
+          "company_domain": { "type": "string" }, "country": { "type": "string" },
+          "city": { "type": "string" }, "ats": { "type": "string" },
+          "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
+          "technologies": { "type": "array", "maxItems": 5, "items": { "type": "string" } },
+          "posted_at": { "type": "string", "format": "date-time" },
+          "last_seen_at": { "type": "string", "format": "date-time" },
+          "work_mode": { "type": "string", "enum": ["remote", "hybrid", "onsite"] },
+          "remote_scope": { "type": "string", "enum": ["unknown", "worldwide", "country", "state", "city"] }
+        }
+      },
+      "DemoCompanyPage": {
+        "type": "object", "required": ["data", "count_page", "total", "meta"],
+        "additionalProperties": false,
+        "properties": {
+          "data": { "type": "array", "maxItems": 5, "items": { "$ref": "#/components/schemas/DemoCompany" } },
+          "count_page": { "type": "integer", "minimum": 0, "maximum": 5 },
+          "total": { "type": "integer", "minimum": 0 },
+          "meta": { "$ref": "#/components/schemas/DemoMeta" }
+        }
+      },
+      "DemoJobPage": {
+        "type": "object", "required": ["data", "count_page", "total", "meta"],
+        "additionalProperties": false,
+        "properties": {
+          "data": { "type": "array", "maxItems": 5, "items": { "$ref": "#/components/schemas/DemoJob" } },
+          "count_page": { "type": "integer", "minimum": 0, "maximum": 5 },
+          "total": { "type": "integer", "minimum": 0 },
+          "meta": { "$ref": "#/components/schemas/DemoMeta" }
         }
       },
       "DemoTechnologies": {

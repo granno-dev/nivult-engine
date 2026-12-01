@@ -1063,9 +1063,10 @@ def aziende(filtri: dict, cursore: str | None,
     if filtri.get("q"):
         dove.append("company ILIKE $q ESCAPE '\\'")
         par["q"] = _like(str(filtri["q"]))
-    if filtri.get("technology"):
-        dove.append(_TEC.format(nome="technology"))
-        par["technology"] = str(filtri["technology"])
+    _where_tech(dove, par, filtri)
+    if filtri.get("ats"):
+        dove.append("lower(ats) = lower($ats)")
+        par["ats"] = str(filtri["ats"])
     if filtri.get("employees_min") is not None:
         dove.append("employees >= $employees_min")
         par["employees_min"] = int(filtri["employees_min"])
@@ -1167,6 +1168,71 @@ def catalogo_export(campo: str, q: str = "", limite: int = 25) -> list[dict]:
         if len(out) == limite:
             break
     return out
+
+
+def _demo_snapshot_date() -> str | None:
+    radice = os.environ.get("EXPORT_DIR", "/opt/nivult/exports")
+    try:
+        with open(os.path.join(radice, "manifest-ultimo.json"), encoding="utf-8") as f:
+            value = json.load(f).get("date")
+        return str(value) if value else None
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str | None]:
+    limite = max(1, min(int(limite or 5), 5))
+    dove = ["company IS NOT NULL", "trim(company) <> ''"]
+    par: dict = {}
+    if filtri.get("q"):
+        dove.append("company ILIKE $q ESCAPE '\\'")
+        par["q"] = _like(filtri["q"])
+    if filtri.get("country"):
+        dove.append("upper(country) = $country")
+        par["country"] = filtri["country"]
+    if filtri.get("ats"):
+        dove.append("lower(ats) = lower($ats)")
+        par["ats"] = filtri["ats"]
+    _where_tech(dove, par, filtri)
+    condizione = " AND ".join(dove)
+    with _lock:
+        conn = _conn()
+        totale = conn.execute(
+            f"SELECT count(*) FROM aziende WHERE {condizione}", par).fetchone()[0]
+        righe = conn.execute(f"""
+            SELECT raw FROM aziende
+             WHERE {condizione}
+             ORDER BY TRY_CAST(raw->>'active_jobs' AS BIGINT) DESC NULLS LAST,
+                      TRY_CAST(raw->>'jobs_posted_30d' AS BIGINT) DESC NULLS LAST,
+                      lower(company), ats, company_slug
+             LIMIT {limite}""", par).fetchall()
+    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
+            int(totale), _demo_snapshot_date())
+
+
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str | None]:
+    limite = max(1, min(int(limite or 5), 5))
+    mapped = {
+        "q": filtri.get("q"),
+        "country": filtri.get("country"),
+        "technologies": filtri.get("technologies"),
+        "ats": filtri.get("ats"),
+        "remote_values": [filtri["remote"]] if filtri.get("remote") else None,
+        "dal": filtri.get("posted_after"),
+    }
+    dove, par = _dove_export(mapped)
+    dove += " AND company IS NOT NULL AND trim(company) <> ''"
+    with _lock:
+        conn = _conn()
+        totale = conn.execute(
+            f"SELECT count(*) FROM offerte WHERE {dove}", par).fetchone()[0]
+        righe = conn.execute(f"""
+            SELECT raw FROM offerte
+             WHERE {dove}
+             ORDER BY posted_at DESC NULLS LAST, id DESC
+             LIMIT {limite}""", par).fetchall()
+    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
+            int(totale), _demo_snapshot_date())
 
 
 def demo_tecnologie(q: str) -> dict:

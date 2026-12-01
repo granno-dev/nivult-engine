@@ -73,14 +73,14 @@ def configura_pool(pool: psycopg_pool.ConnectionPool | None) -> None:
     _pool = pool
 
 
-def _proiezione():
+def _proiezione(statement_timeout_ms: int | None = None):
     global _proiezione_cache, _proiezione_controllo
     with _lock:
         adesso = time.monotonic()
         if _proiezione_cache is not None and adesso - _proiezione_controllo < 300:
             return _proiezione_cache
         try:
-            with _conn() as conn:
+            with _conn(statement_timeout_ms) as conn:
                 _proiezione_cache = carica_proiezione(conn)
         except Exception as exc:  # noqa: BLE001
             log.warning("proiezione tecnologie DB non disponibile: %s", exc)
@@ -90,18 +90,31 @@ def _proiezione():
 
 
 @contextmanager
-def _conn():
+def _conn(statement_timeout_ms: int | None = None):
     global _con
     if _pool is not None:
         with _pool.connection() as conn, conn.transaction():
             conn.row_factory = dict_row
+            if statement_timeout_ms is not None:
+                conn.execute("SELECT set_config('statement_timeout', %(timeout)s, true)",
+                             {"timeout": f"{int(statement_timeout_ms)}ms"})
             yield conn
         return
     with _lock:
         if _con is None or _con.closed:
             _con = psycopg.connect(_DSN, autocommit=True,
                                    row_factory=dict_row)
-        yield _con
+        if statement_timeout_ms is None:
+            yield _con
+            return
+        previous = _con.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
+        _con.execute("SELECT set_config('statement_timeout', %(timeout)s, false)",
+                     {"timeout": f"{int(statement_timeout_ms)}ms"})
+        try:
+            yield _con
+        finally:
+            _con.execute("SELECT set_config('statement_timeout', %(timeout)s, false)",
+                         {"timeout": previous})
 
 
 def _invalida_bench_stipendi() -> None:
@@ -112,12 +125,12 @@ def _invalida_bench_stipendi() -> None:
         _bench_controllo = 0.0
 
 
-def _ricarica_bench(adesso: float) -> None:
+def _ricarica_bench(adesso: float, statement_timeout_ms: int | None = None) -> None:
     global _bench, _bench_firma, _bench_controllo
     b = {}
     aggiornato = None
     righe = 0
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe_bench = conn.execute(
             "SELECT country, currency, family, seniority,"
             " p25, p50, p75, n, aggiornato FROM stipendi_benchmark").fetchall()
@@ -133,23 +146,23 @@ def _ricarica_bench(adesso: float) -> None:
     _bench_controllo = adesso
 
 
-def _bench_stipendi() -> dict:
+def _bench_stipendi(statement_timeout_ms: int | None = None) -> dict:
     """Il benchmark in cache, rivalidato al TTL e ricaricato se cambia."""
     global _bench_controllo
     with _lock:
         adesso = time.monotonic()
         if _bench is None:
-            _ricarica_bench(adesso)
+            _ricarica_bench(adesso, statement_timeout_ms)
             return _bench
         if adesso - _bench_controllo >= _BENCH_TTL_SECONDI:
             try:
-                with _conn() as conn:
+                with _conn(statement_timeout_ms) as conn:
                     r = conn.execute(
                         "SELECT max(aggiornato) AS aggiornato,"
                         " count(*) AS righe FROM stipendi_benchmark").fetchone()
                 firma = (r["aggiornato"], r["righe"])
                 if firma != _bench_firma:
-                    _ricarica_bench(adesso)
+                    _ricarica_bench(adesso, statement_timeout_ms)
                 else:
                     _bench_controllo = adesso
             except Exception as e:                   # noqa: BLE001
@@ -217,6 +230,8 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
              "    AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)"
              "        < (COALESCE(j.created_at, j.posted_at, j.fetched_at),"
              "           j.id))")]
+    if filtri.get("_demo_wave3"):
+        dove.append("NULLIF(btrim((" + COMPANY_SQL + "), ''), '') IS NOT NULL")
     par: dict = {}
     for campo, colonna, trasforma in (
             ("country", "j.country", str.upper), ("category", "x.family", None),
@@ -230,6 +245,9 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
         if isinstance(valore, bool):
             valore = "remote" if valore else "onsite"
         _keyword_sql(dove, par, "remote", "j.remote", valore, str.lower)
+    if filtri.get("remote_scope") is not None:
+        _keyword_sql(dove, par, "remote_scope", "j.remote_scope",
+                     filtri["remote_scope"], str.lower)
     for campo, colonna, trasforma in (
             ("company_slug", "j.slug", str.lower),
             ("city", "j.city", None),
@@ -376,11 +394,12 @@ def cerca_portale(filtri: dict, cursore: str | None,
              for r in righe], prossimo, None)
 
 
-def _riga_export(j: dict) -> dict:
+def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
     """La riga JSON dell'export, ricostruita identica dalle colonne."""
     stima: dict = {}
     if j["salary_min"] is None and j["salary_max"] is None and j.get("country") and j.get("category"):
-        bench = _bench_stipendi()
+        bench = (_bench_stipendi(statement_timeout_ms) if statement_timeout_ms is not None
+                 else _bench_stipendi())
         valuta = valuta_benchmark(j["country"], j["salary_currency"])
         cella = bench.get((j["country"], valuta, j["category"], j["seniority"] or ""))
         livello = f"{j['country']} x {valuta} x {j['category']} x {j['seniority']}"
@@ -401,7 +420,8 @@ def _riga_export(j: dict) -> dict:
     lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
     geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
     geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
-    proiezione = _proiezione()
+    proiezione = (_proiezione(statement_timeout_ms) if statement_timeout_ms is not None
+                  else _proiezione())
     riga = {
         "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
@@ -411,6 +431,7 @@ def _riga_export(j: dict) -> dict:
         "country": luogo["country"], "city": luogo["city"], "location": j["location"],
         "language": j["lang"], "seniority": normalizza_seniority(j["seniority"]),
         "remote": remote_da_localita(j["location"], j["remote"]),
+        "remote_scope": j.get("remote_scope"),
         "skills": _skills_pulite(j["skills"], proiezione),
         "has_salary": j["salary_min"] is not None or j["salary_max"] is not None,
         "salary_min": (float(j["salary_min"])
@@ -451,7 +472,7 @@ _COLONNE = f"""
     {COMPANY_SQL} AS company,
     {SOURCE_TYPE_SQL} AS source_type,
     NULLIF(ltrim(co.site_domain, ''''), '') AS company_domain,
-    j.url, j.country, j.city, j.location, j.lang, j.seniority, j.remote,
+    j.url, j.country, j.city, j.location, j.lang, j.seniority, j.remote, j.remote_scope,
     j.skills, j.salary_min, j.salary_max, j.salary_currency, j.posted_at,
     COALESCE(j.created_at, j.posted_at, j.fetched_at) AS first_seen,
     j.fetched_at AS last_seen, {_DESCR} AS description, x.family AS category,
@@ -472,10 +493,10 @@ _COLONNE = f"""
   LEFT JOIN offerte_dettagli d ON d.job_id = j.id"""
 
 
-def _fonti_per_righe(ids: list[str]) -> dict[str, list]:
+def _fonti_per_righe(ids: list[str], statement_timeout_ms: int | None = None) -> dict[str, list]:
     if not ids:
         return {}
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe = conn.execute("""
             WITH selezionate AS (
               SELECT id, duplicate_key FROM ats_jobs
@@ -501,6 +522,8 @@ def offerte(filtri: dict, cursore: str | None,
     """La pagina di offerte VIVE, per chiave: prima gli id via indice,
     poi le righe piene per quegli id — mai una scansione."""
     limite = max(1, min(int(limite or 50), 500))
+    statement_timeout_ms = (3000 if filtri.get("remote_scope")
+                            or filtri.get("_demo_wave3") else None)
     con_tecnologia = bool(filtri.get("technology"))
     testo_separato = bool(filtri.get("q")) and not con_tecnologia and not portale
     data_pubblicazione = "tr.posted_at" if con_tecnologia else "j.posted_at"
@@ -520,8 +543,9 @@ def offerte(filtri: dict, cursore: str | None,
             par["pts"] = _norm_ts(ts)
     # Con una tecnologia si parte dall'indice normalizzato gia' ordinato:
     # niente espansione JSONB e niente ordinamento di tutti i candidati.
-    serve_azienda = portale or any(filtri.get(campo) is not None for campo in (
-        "source_type", "company", "company_domain"))
+    serve_azienda = portale or filtri.get("_demo_wave3") or any(
+        filtri.get(campo) is not None for campo in (
+            "source_type", "company", "company_domain"))
     join_azienda = ("LEFT JOIN ats_companies co ON co.platform_id = j.platform_id "
                     "AND co.slug = j.slug" if serve_azienda else "")
     distinta = "DISTINCT " if con_tecnologia else ""
@@ -537,7 +561,7 @@ def offerte(filtri: dict, cursore: str | None,
         selezione = f"""WITH matched AS MATERIALIZED (
             SELECT j.id, j.title, j.posted_at, j.country, j.duplicate_key,
                    j.created_at, j.fetched_at, j.expired_at, j.platform_id,
-                   j.slug, j.seniority, j.lang, j.remote, j.city,
+                   j.slug, j.seniority, j.lang, j.remote, j.remote_scope, j.city,
                    j.employment_type, j.department, j.skills, j.salary_min,
                    j.salary_max, j.salary_currency, j.raw
               FROM ats_jobs j
@@ -552,7 +576,7 @@ def offerte(filtri: dict, cursore: str | None,
     elif filtri.get("q"):
         selezione = f"""WITH matched AS MATERIALIZED ({selezione})
                         SELECT id, posted_at FROM matched"""
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         chiavi = conn.execute(
             f"""{selezione}
                  ORDER BY posted_at DESC NULLS LAST, id
@@ -566,16 +590,101 @@ def offerte(filtri: dict, cursore: str | None,
         return [], prossimo
     # passo 2: le righe piene, per chiave primaria
     ids = [str(c["id"]) for c in chiavi]
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe = conn.execute(
             f"SELECT {_COLONNE} WHERE j.id = ANY(%(ids)s::uuid[])",
             {"ids": ids}).fetchall()
-    fonti = _fonti_per_righe(ids)
+    fonti = _fonti_per_righe(ids, statement_timeout_ms)
     for r in righe:
         r["job_sources"] = fonti.get(str(r["id"]))
     per_id = {str(r["id"]): r for r in righe}
-    return ([_riga_export(per_id[str(c["id"])]) for c in chiavi
+    return ([_riga_export(per_id[str(c["id"])], statement_timeout_ms) for c in chiavi
              if str(c["id"]) in per_id], prossimo)
+
+
+def _demo_filters(filtri: dict) -> tuple[dict, bool]:
+    mapped = {
+        "q": filtri.get("q"),
+        "country": filtri.get("country"),
+        "ats": filtri.get("ats"),
+        "technology": ",".join(filtri.get("technologies") or []) or None,
+        "remote": filtri.get("remote"),
+        "dal": filtri.get("posted_after"),
+        "remote_scope": filtri.get("remote_scope"),
+        "_demo_wave3": True,
+    }
+    geoname_id = filtri.get("geoname_id")
+    if not geoname_id:
+        return mapped, True
+    with _conn(3000) as conn:
+        geo = conn.execute("""
+            SELECT country, state, city FROM ats_geo_registry
+             WHERE geonameid = %(geoname_id)s""",
+             {"geoname_id": geoname_id}).fetchone()
+    if geo is None:
+        return mapped, False
+    for field in ("country", "state", "city"):
+        if geo[field] and mapped.get(field) and mapped[field] != geo[field]:
+            return mapped, False
+        if geo[field]:
+            mapped[field] = geo[field]
+    return mapped, True
+
+
+def _demo_count(filtri: dict) -> int:
+    con_tecnologia = bool(filtri.get("technology"))
+    sorgente = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
+                if con_tecnologia else "ats_jobs j")
+    dove, par = _dove(filtri)
+    distinta = "DISTINCT " if con_tecnologia else ""
+    with _conn(3000) as conn:
+        row = conn.execute(f"""
+            SELECT count(*) AS total FROM (
+              SELECT {distinta}j.id FROM {sorgente}
+              LEFT JOIN job_classifications x ON x.job_id = j.id
+              LEFT JOIN ats_companies co ON co.platform_id = j.platform_id
+                                        AND co.slug = j.slug
+              WHERE {dove}) AS demo_count""", par).fetchone()
+    return int(row["total"])
+
+
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], int, None]:
+    mapped, found = _demo_filters(filtri)
+    if not found:
+        return [], 0, None
+    limite = max(1, min(int(limite or 5), 5))
+    rows, _ = offerte(mapped, None, limite)
+    return rows[:limite], _demo_count(mapped), None
+
+
+def demo_technology_adoption(technologies: list[str]) -> list[dict]:
+    names = [str(value).strip().lower() for value in technologies if str(value).strip()]
+    if not names:
+        return []
+    with _conn(3000) as conn:
+        rows = conn.execute("""
+            SELECT c.canonical_name AS technology, a.job_count,
+                   a.first_verified_at, a.last_verified_at,
+                   COALESCE(m.mention_count, 0) AS mention_count
+              FROM technology_catalog c
+              LEFT JOIN technology_adoption a ON a.technology_id = c.technology_id
+              LEFT JOIN (
+                SELECT al.technology_id, count(*) AS mention_count
+                  FROM technology_aliases al
+                  JOIN technology_mentions tm ON lower(tm.mention) = al.alias_fold
+                 GROUP BY al.technology_id
+              ) m ON m.technology_id = c.technology_id
+             WHERE c.status = 'published'
+               AND (lower(c.public_slug) = ANY(%(names)s)
+                    OR lower(c.canonical_name) = ANY(%(names)s))
+             ORDER BY lower(c.canonical_name)""", {"names": names}).fetchall()
+    return [{
+        "technology": row["technology"],
+        "job_count": int(row["job_count"] or 0),
+        "mention_count": int(row["mention_count"] or 0),
+        "first_verified_at": _iso(row["first_verified_at"]),
+        "last_verified_at": _iso(row["last_verified_at"]),
+    } for row in rows]
 
 
 def rivela_offerta(offerta_id: str) -> dict | None:
