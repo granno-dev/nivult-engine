@@ -40,8 +40,24 @@ from nivult.ats.export_quality import (
     scrivi_indice,
     stratifica,
 )
+from nivult.ats.fx import valuta_benchmark
+from nivult.ats.normalizzazione import (
+    categoria_canonica,
+    geografia_pubblica,
+    normalizza_dominio,
+    normalizza_employment,
+    normalizza_seniority,
+    normalizza_source_type,
+    remote_da_localita,
+    titolo_pubblico,
+)
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
+from nivult.ats.tech_projection import (
+    carica_proiezione_sicura,
+    filtra_skills,
+    filtra_tecnologie,
+)
 from nivult.ats.testo import pulito
 
 log = logging.getLogger("nivult.ats.esporta")
@@ -123,13 +139,6 @@ def _chiudi(percorso: str, f, righe: int) -> None:
              os.path.getsize(percorso) / 1e6)
 
 
-# ── competenze: il campo `skills` e' un sacco di parole chiave, non una
-# lettura. Misurato il 21/09/2026 sulle attive: «dental» la piu' frequente
-# (218k, dalla frase «medical, dental, vision» dei benefit), «English» ed
-# «english» separate, «computer science» (una laurea), etichette ESCO con la
-# parentesi («Python (computer programming)»). Il compratore ha
-# `technologies` (misurato sul golden) e `languages_required`; qui si toglie
-# cio' che e' certamente un'altra cosa e si normalizza il resto.
 _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", "pto", "benefits",
              "english", "german", "french", "spanish", "italian", "dutch", "portuguese", "chinese", "japanese",
              "swedish", "norwegian", "danish", "finnish", "polish", "russian", "arabic", "georgian",
@@ -137,19 +146,15 @@ _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", 
 _SKILL_PAR_RX = re.compile(r"\s*\((computer programming|programming language|software|framework|database|tool|technology|methodology)\)\s*$", re.IGNORECASE)
 
 
-def _skills_pulite(valori) -> list[str]:
-    viste: set[str] = set()
-    out: list[str] = []
-    for v in valori or []:
-        if not isinstance(v, str):
+def _skills_pulite(valori, proiezione=None) -> list[str]:
+    ripulite = []
+    for valore in valori or []:
+        if not isinstance(valore, str):
             continue
-        t = _SKILL_PAR_RX.sub("", v.strip())
-        chiave = t.lower()
-        if not chiave or chiave in _SKILL_NO or chiave in viste or len(chiave) < 2:
-            continue
-        viste.add(chiave)
-        out.append(t if t.isupper() or any(ch.isupper() for ch in t[1:]) else chiave)
-    return out[:20]
+        testo = _SKILL_PAR_RX.sub("", valore.strip())
+        if len(testo) >= 2 and testo.casefold() not in _SKILL_NO:
+            ripulite.append(testo)
+    return filtra_skills(ripulite, proiezione)
 
 
 def _riga(**kv) -> str:
@@ -163,18 +168,19 @@ def _benchmark(conn) -> dict:
                               p25, p50, p75, n
                          FROM stipendi_benchmark""")
         for r in cur:
-            bench[(r[0], r[2], r[3])] = (r[1], r[4], r[5], r[6], r[7])
+            bench[(r[0], r[1], r[2], r[3])] = (r[1], r[4], r[5], r[6], r[7])
     return bench
 
 
-def _riga_attiva(r, bench: dict) -> dict:
+def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
     stima = {}
-    if r[13] is None and r[6] and r[20]:
-        cella = bench.get((r[6], r[20], r[10] or ""))
-        livello = f"{r[6]} x {r[20]} x {r[10]}"
+    if r[13] is None and r[14] is None and r[6] and r[20]:
+        valuta = valuta_benchmark(r[6], r[15])
+        cella = bench.get((r[6], valuta, r[20], r[10] or ""))
+        livello = f"{r[6]} x {valuta} x {r[20]} x {r[10]}"
         if not cella:
-            cella = bench.get((r[6], r[20], ""))
-            livello = f"{r[6]} x {r[20]}, all seniorities"
+            cella = bench.get((r[6], valuta, r[20], ""))
+            livello = f"{r[6]} x {valuta} x {r[20]}, all seniorities"
         if cella:
             val, p25, p50, p75, camp = cella
             stima = {
@@ -190,41 +196,47 @@ def _riga_attiva(r, bench: dict) -> dict:
      decisore, turni, ore, urgente, benefits, sal_testo,
      valid_through, state, cap, lat, lon, geo_da, candidati,
      easy, fonti) = r[23:49]
+    luogo = geografia_pubblica(r[8], r[6], state, r[7])
+    if lat is None and luogo["latitude"] is not None:
+        lat, lon, geo_da = luogo["latitude"], luogo["longitude"], "geonames"
     geo = ({"latitude": lat, "longitude": lon, "source": geo_da}
            if lat is not None else None)
     return {
-        "id": str(r[0]), "title": pulito(r[1]), "ats": r[2], "company_slug": r[3],
-        "company": pulito(r[4]), "url": r[5], "country": r[6], "city": r[7],
-        "location": r[8], "language": r[9], "seniority": r[10],
-        "remote": r[11], "skills": _skills_pulite(r[12]),
-        "company_domain": (str(r[51]).strip().lower()
-                           if len(r) > 51 and r[51] else None),
+        "id": str(r[0]), "title": titolo_pubblico(r[1], r[5]), "ats": r[2],
+        "company_slug": r[3],
+        "company": pulito(r[4]), "url": r[5],
+        "country": luogo["country"], "city": luogo["city"],
+        "location": r[8], "language": r[9],
+        "seniority": normalizza_seniority(r[10]),
+        "remote": remote_da_localita(r[8], r[11]),
+        "skills": _skills_pulite(r[12], proiezione),
+        "company_domain": normalizza_dominio(r[51] if len(r) > 51 else None),
         "has_salary": r[13] is not None or r[14] is not None,
         "salary_min": float(r[13]) if r[13] is not None else None,
         "salary_max": float(r[14]) if r[14] is not None else None,
         "salary_currency": r[15], "posted_at": r[16],
         "first_seen": r[17], "last_seen": r[18],
-        "description": pulito(r[19]), "category": r[20],
-        "employment_type": r[21],
+        "description": pulito(r[19]), "category": categoria_canonica(r[20]),
+        "employment_type": normalizza_employment(r[21]),
         "languages_required": list(r[22] or []), **stima,
         "external_id": ext_id, "department": department,
         "hours_type": orario, "duration_type": durata,
         "salary_period": sal_period, "salary_source": sal_da,
         "salary_text": pulito(sal_testo),
         "posted_at_estimated": True if posted_est else None,
-        "technologies": list(tecnologie or []),
+        "technologies": filtra_tecnologie(tecnologie, proiezione),
         "summary": pulito(sintesi), "summary_source": sintesi_da,
         "management_level": mgmt,
         "is_decision_maker": True if decisore else None,
         "shift_schedule": turni, "work_hours": ore,
         "is_urgently_hiring": True if urgente else None,
         "benefits": list(benefits or []), "valid_through": valid_through,
-        "state": state, "postal_code": cap, "geo": geo,
+        "state": luogo["state"], "postal_code": cap, "geo": geo,
         "applicants_count": candidati,
         "is_easy_apply": True if easy else None,
         "job_sources": list(fonti or []),
         "updated_at": r[49] if len(r) > 49 else None,
-        "source_type": r[50] if len(r) > 50 else "direct",
+        "source_type": normalizza_source_type(r[50] if len(r) > 50 else None) or "direct",
     }
 
 
@@ -328,6 +340,7 @@ def attive(dsn: str, campione: int | None = None) -> int:
 
     with psycopg.connect(dsn) as conn:
         bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
         with conn.cursor(name="esp_attive") as cur:
             cur.itersize = 2000
             cur.execute(f"""{_ATTIVE_SELECT}
@@ -338,11 +351,11 @@ def attive(dsn: str, campione: int | None = None) -> int:
                                       AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
                                           < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))""")
             if campione:
-                for riga in stratifica((_riga_attiva(r, bench) for r in cur), campione):
+                for riga in stratifica((_riga_attiva(r, bench, proiezione) for r in cur), campione):
                     scrivi(riga)
             else:
                 for r in cur:
-                    scrivi(_riga_attiva(r, bench))
+                    scrivi(_riga_attiva(r, bench, proiezione))
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
@@ -395,7 +408,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
                    ad.legal_form, ad.legal_form_code, ad.registration_id,
                    ad.founded, ad.hq_latitude, ad.hq_longitude,
                    ac.employees_reg, ac.employees_wd, ac.employees_site,
-                   ac.employees_self_n, ac.industry_mix_share, ad.founded_da,
+                   ac.employees_self, ac.industry_mix_share, ad.founded_da,
                    ac.pdl_size
               FROM ats_companies ac
               LEFT JOIN company_domains cd ON cd.domain = ac.logo_domain
@@ -427,7 +440,8 @@ def aziende(dsn: str, campione: int | None = None) -> int:
                "street": hq_via, "zipcode": hq_cap, "full_address": hq_indirizzo,
                "latitude": hq_lat, "longitude": hq_lon, "source": hq_da}
               if hq_da else None)
-        dominio = ((sito or "").lstrip("'") or r[4] or canon.get("domain"))
+        dominio = normalizza_dominio(
+            (sito or "").lstrip("'") or r[4] or canon.get("domain"))
         company = pulito(canon.get("company") or r[2])
         country = canon.get("country") or r[3]
         f.write(_riga(
@@ -441,7 +455,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
             legal_form=legal_form, legal_form_code=legal_form_code,
             registration_id=reg_id, founded=fondata,
             jobs_posted_30d=canon["jobs_posted_30d"],
-            languages=canon["languages"], top_skills=cime, website=sito, lei=lei,
+            languages=canon["languages"], top_skills=cime, website=dominio, lei=lei,
             company_name_source=nome_da, size_range=size_range,
             size_range_source=size_da, locations=list(sedi or []),
             n_locations=n_sedi, headquarters=hq, description=pulito(descr) or None,
@@ -671,6 +685,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         f = output.__enter__()
         da = _leggi_cursore(conn, da)
         bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
         bloccate = _chiusure_massive_delta(conn, da, adesso)
         if bloccate:
             dettaglio = ", ".join(f"{p}: {n}/{tot}" for p, n, tot in bloccate)
@@ -682,7 +697,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                    AND j.created_at <= %s::timestamptz
                    AND j.expired_at IS NULL""", (da, adesso))
             for r in cur:
-                record = _riga_attiva(r, bench)
+                record = _riga_attiva(r, bench, proiezione)
                 f.write(_riga(event="new", **record))
                 stats["nuove"] += 1
                 if not dry_run:
@@ -708,7 +723,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                                                       j.fetched_at), j.id))""",
                         (da, adesso, da))
             for r in cur:
-                record = _riga_attiva(r, bench)
+                record = _riga_attiva(r, bench, proiezione)
                 precedente = r[52] if len(r) > 52 else None
                 decisione = valuta_updated(precedente, record)
                 if decisione.motivo == "immutato":

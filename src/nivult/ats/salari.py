@@ -17,17 +17,17 @@ import re
 
 import psycopg
 
+from nivult.ats.fx import ISO4217, converti_o_none, normalizza_valuta, valuta_per_simbolo
+
 log = logging.getLogger("nivult.ats.salari")
 
-_VALUTE = {
-    "$": "USD", "us$": "USD", "usd": "USD",
-    "€": "EUR", "eur": "EUR",
-    "£": "GBP", "gbp": "GBP",
-    "chf": "CHF", "sek": "SEK", "nok": "NOK", "dkk": "DKK",
-    "pln": "PLN", "zł": "PLN", "czk": "CZK", "huf": "HUF",
-    "cad": "CAD", "c$": "CAD", "aud": "AUD", "a$": "AUD",
-    "inr": "INR", "₹": "INR", "brl": "BRL", "r$": "BRL",
-}
+_PREFISSI_VALUTA = ("HK$", "NZ$", "MX$", "US$", "C$", "A$", "R$", "S$")
+_RX_VALUTA = re.compile(
+    rf"(?<![\w$])(?:{'|'.join(re.escape(x) for x in _PREFISSI_VALUTA)})"
+    rf"|(?<!\w)(?:{'|'.join(sorted(ISO4217))})(?!\w)"
+    r"|[€£₹¥]|zł|\$",
+    re.IGNORECASE,
+)
 _PERIODI = [
     (r"hour|/\s*hr\b|hourly|all'ora|ora\b|heure|stunde", "hour"),
     (r"\bday\b|daily|giorno|jour|tag\b", "day"),
@@ -36,6 +36,8 @@ _PERIODI = [
     (r"year|/\s*yr\b|annum|annual|anno|an\b|jahr|annuo", "year"),
 ]
 _NUM = re.compile(r"(\d[\d.,  ]*\d|\d)\s*([kK])?")
+_PLAUSIBILE_EUR = {"hour": (4, 400), "day": (30, 3000), "week": (150, 20000),
+                   "month": (400, 60000), "year": (8000, 1000000)}
 
 
 def _numero(txt: str, kappa: str | None) -> float | None:
@@ -53,16 +55,50 @@ def _numero(txt: str, kappa: str | None) -> float | None:
     return v
 
 
-def parse_stringa(s: str):
-    """«$20 – $22 / hour» -> (20, 22, 'USD', 'hour'). None se ambigua."""
+def _valuta_stringa(s: str, country: str | None) -> str | None:
+    markers = [m.group(0) for m in _RX_VALUTA.finditer(s)]
+    explicit = {
+        code for marker in markers if marker != "$"
+        if (code := valuta_per_simbolo(marker, country)) is not None
+    }
+    if len(explicit) > 1:
+        return None
+    if explicit:
+        return explicit.pop()
+    if "$" in markers:
+        return valuta_per_simbolo("$", country)
+    return None
+
+
+def _plausibile_valuta_periodo(mn: float, mx: float, valuta: str, periodo: str) -> bool:
+    """Controlla in EUR senza modificare gli importi originali restituiti."""
+    mn_eur = converti_o_none(mn, valuta, "EUR")
+    mx_eur = converti_o_none(mx, valuta, "EUR")
+    if mn_eur is None or mx_eur is None:
+        return False
+    lo, hi = _PLAUSIBILE_EUR[periodo]
+    return lo <= mn_eur <= hi and lo <= mx_eur <= hi and mx_eur / mn_eur <= 20
+
+
+def _risultato_salario(mn, mx, valuta, periodo):
+    if mn is None and mx is None:
+        return None
+    mn, mx = (mn if mn is not None else mx), (mx if mx is not None else mn)
+    if mn > mx:
+        return None
+    if mx > 0 and mn / mx < 0.01:
+        return None
+    if periodo and not _plausibile_valuta_periodo(mn, mx, valuta, periodo):
+        return None
+    return mn, mx, valuta, periodo
+
+
+def parse_stringa(s: str, country: str | None = None):
+    """Importi e valuta originali; «$» senza paese resta ambiguo."""
     if not s or len(s) > 200:
         return None
     basso = s.lower()
-    valuta = None
-    for sym, code in _VALUTE.items():
-        if sym in basso:
-            valuta = code
-            break
+    valuta = _valuta_stringa(s, country)
     periodo = None
     for rx, p in _PERIODI:
         if re.search(rx, basso):
@@ -74,14 +110,10 @@ def parse_stringa(s: str):
         if v is not None and 0 < v < 10_000_000:
             numeri.append(v)
     if not numeri or not valuta:
-        return None            # senza valuta e' troppo ambiguo: scarta
-    if len(numeri) == 1:
-        mn = mx = numeri[0]
-    else:
-        mn, mx = min(numeri[:2]), max(numeri[:2])
-    if mx > 0 and mn / mx < 0.01:
-        return None            # range assurdo (es. «$1 - $500000»): scarta
-    return mn, mx, valuta, periodo
+        return None
+    mn = numeri[0]
+    mx = numeri[1] if len(numeri) > 1 else mn
+    return _risultato_salario(mn, mx, valuta, periodo)
 
 
 def _sano(v) -> float | None:
@@ -105,38 +137,36 @@ def _sano(v) -> float | None:
 #    contraddice il paese, si rinuncia alla riga invece di inventare: erano
 #    ~l'1% del campione.
 _UNITA_SCHEMA = {
-    "year": "year", "annual": "year", "annuale": "year", "annui": "year",
-    "annuo": "year", "yearly": "year", "anno": "year", "an": "year",
+    "year": "year", "annual": "year", "annually": "year", "annuale": "year",
+    "annui": "year", "annuo": "year", "yearly": "year", "anno": "year",
+    "an": "year", "yr": "year", "per-year-salary": "year",
     "month": "month", "mensile": "month", "mese": "month", "monthly": "month",
-    "week": "week", "settimanale": "week", "weekly": "week",
+    "week": "week", "settimanale": "week", "weekly": "week", "wk": "week",
     "day": "day", "giornaliero": "day", "daily": "day",
-    "hour": "hour", "oraria": "hour", "orario": "hour", "hourly": "hour", "ora": "hour",
+    "hour": "hour", "oraria": "hour", "orario": "hour", "hourly": "hour",
+    "ora": "hour", "hr": "hour", "per-hour-wage": "hour",
 }
 # la valuta che ci si aspetta in un paese: serve solo a smascherare le
 # contraddizioni, non a riempire da sola
 _ATTESA = {"US": "USD", "GB": "GBP", "CA": "CAD", "AU": "AUD", "NZ": "NZD",
+           "MX": "MXN", "BR": "BRL", "SG": "SGD", "HK": "HKD",
            "CH": "CHF", "SE": "SEK", "NO": "NOK", "DK": "DKK", "PL": "PLN",
            "CZ": "CZK", "HU": "HUF", "RO": "RON", "IN": "INR", "AE": "AED",
            "IT": "EUR", "FR": "EUR", "DE": "EUR", "ES": "EUR", "NL": "EUR",
            "BE": "EUR", "PT": "EUR", "IE": "EUR", "AT": "EUR", "FI": "EUR"}
 
 
-_SIMBOLO_VALUTA = {"€": "EUR", "£": "GBP", "$": "USD", "₹": "INR", "¥": "JPY",
-                   "CHF": "CHF", "zł": "PLN", "kr": None}
-
-
-def _valuta_schema(cur):
+def _valuta_schema(cur, paese: str | None = None):
     """La valuta di un MonetaryAmount: stringa, simbolo, entita' HTML o oggetto."""
-    if isinstance(cur, dict):     # a volte e' un oggetto e non una stringa
+    if isinstance(cur, dict):
         cur = next((v for v in cur.values()
-                    if isinstance(v, str) and len(v) <= 6), "")
+                    if isinstance(v, str) and len(v) <= 8), "")
     if not isinstance(cur, str):
         return None
-    cur = html.unescape(html.unescape(cur)).strip()   # «&amp;#36;» -> «$»
-    cur = _SIMBOLO_VALUTA.get(cur, cur.upper())
-    if not cur or len(cur) != 3 or not cur.isalpha():
-        return None
-    return cur
+    cur = html.unescape(html.unescape(cur)).strip()
+    if cur.casefold() == "kr":
+        return {"SE": "SEK", "NO": "NOK", "DK": "DKK"}.get((paese or "").upper())
+    return normalizza_valuta(cur) or valuta_per_simbolo(cur, paese)
 
 
 def _num_schema(v) -> float | None:
@@ -164,13 +194,14 @@ def da_base_salary(bs, paese: str | None):
     """(min, max, valuta, periodo) da uno schema.org MonetaryAmount, o None."""
     if not isinstance(bs, dict):
         return None
-    cur = _valuta_schema(bs.get("currency"))
+    raw_cur = bs.get("currency")
+    cur = _valuta_schema(raw_cur, paese)
+    if raw_cur not in (None, "") and cur is None:
+        return None
     attesa = _ATTESA.get((paese or "").upper())
     if cur and attesa and cur != attesa:
-        return None                  # la fonte si contraddice: non si indovina
-    cur = cur or attesa
-    if not cur:
         return None
+    cur = cur or attesa
     # gli importi stanno dentro `value`, ma un quarto delle fonti li mette
     # direttamente sul MonetaryAmount: si guarda in entrambi i posti
     val = bs.get("value")
@@ -179,21 +210,21 @@ def da_base_salary(bs, paese: str | None):
         str(dentro.get("unitText") or bs.get("unitText") or "").strip().lower())
     mn = _num_schema(dentro.get("minValue"))
     mx = _num_schema(dentro.get("maxValue"))
-    if mn or mx:
-        return (mn or mx), (mx or mn), cur, per
+    if (mn or mx) and cur:
+        return _risultato_salario(mn, mx, cur, per)
     se = dentro.get("value") if isinstance(val, dict) else val
-    if isinstance(se, list):         # «"value": ["51500", "71912"]»
+    if isinstance(se, list) and cur:
         nn = [x for x in (_num_schema(x) for x in se) if x]
         if nn:
-            return min(nn), max(nn), cur, per
+            return _risultato_salario(min(nn), max(nn), cur, per)
         return None
     v = _num_schema(se)
-    if v:
-        return v, v, cur, per
+    if v and cur:
+        return _risultato_salario(v, v, cur, per)
     if isinstance(se, str) and se.strip():
-        r = parse_stringa(se)        # «Up to £30.500 per annum»
-        if r:
-            return r[0], r[1], r[2] or cur, r[3] or per
+        r = parse_stringa(se, paese)
+        if r and (cur is None or r[2] == cur):
+            return _risultato_salario(r[0], r[1], r[2], r[3] or per)
     return None
 
 
@@ -206,31 +237,30 @@ def estrai(raw: dict, paese: str | None = None):
     if isinstance(sr, dict):
         mn, mx = sr.get("min"), sr.get("max")
         if isinstance(mn, (int, float)) or isinstance(mx, (int, float)):
-            cur = (sr.get("currency") or "").upper() or None
-            per = (sr.get("interval") or "").lower() or None
-            per = {"per-year-salary": "year", "per-hour-wage": "hour",
-                   "yearly": "year", "hourly": "hour", "annual": "year",
-                   "monthly": "month"}.get(per, per if per in
-                   ("hour", "day", "month", "year") else None)
+            raw_cur = sr.get("currency")
+            cur = normalizza_valuta(raw_cur) or valuta_per_simbolo(raw_cur, paese)
+            per = str(sr.get("interval") or "").lower()
+            per = _UNITA_SCHEMA.get(per)
             mn, mx = _sano(mn), _sano(mx)
             if cur and (mn or mx):
-                return (mn or mx), (mx or mn), cur, per
+                return _risultato_salario(mn, mx, cur, per)
     # 2) salary come oggetto {min,max,currency}
     sal = raw.get("salary")
     if isinstance(sal, dict):
         mn, mx = sal.get("min"), sal.get("max")
         if isinstance(mn, (int, float)) or isinstance(mx, (int, float)):
-            cur = (sal.get("currency") or "").upper() or None
+            raw_cur = sal.get("currency")
+            cur = normalizza_valuta(raw_cur) or valuta_per_simbolo(raw_cur, paese)
             mn, mx = _sano(mn), _sano(mx)
             if cur and (mn or mx):
-                return (mn or mx), (mx or mn), cur, None
+                return _risultato_salario(mn, mx, cur, None)
     # 3) salary come stringa (breezy: «$20 – $22 / hour»)
     if isinstance(sal, str):
-        return parse_stringa(sal)
+        return parse_stringa(sal, paese)
     # 4) compensation stringa (varie)
     comp = raw.get("compensation")
     if isinstance(comp, str):
-        return parse_stringa(comp)
+        return parse_stringa(comp, paese)
     # 5) schema.org baseSalary (jsonld, agenzie)
     return da_base_salary(raw.get("baseSalary"), paese)
 
@@ -255,17 +285,20 @@ def estrai(raw: dict, paese: str | None = None):
 # In dubbio si scarta: meglio un salario mancante che uno inventato.
 
 _VAL_PAESE = {
-    "$": {"US": "USD", "CA": "CAD", "AU": "AUD", "NZ": "NZD", "SG": "SGD", "HK": "HKD"},
     "kr": {"SE": "SEK", "NO": "NOK", "DK": "DKK", "IS": "ISK"},
     "£": {"GB": "GBP", "IE": "EUR"},
 }
-_SIMBOLO = r"(?:€|£|\$|kr|zł|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|CZK|HUF|CAD|AUD|RON|BGN)"
+_SIMBOLO = (
+    rf"(?:{'|'.join(re.escape(x) for x in _PREFISSI_VALUTA)}"
+    rf"|€|£|₹|¥|kr|zł|{'|'.join(sorted(ISO4217))}|\$)"
+)
 # la «k» di «45k» va presa solo se sta da sola: senza la guardia si
 # mangiava la k di «35 000 kr per manad» e la corona spariva
 _IMPORTO = r"\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?(?:\s*[kK](?![A-Za-z]))?"
 # valuta prima o dopo la cifra, ed eventuale secondo estremo del range
 _RX_SOLDI = re.compile(
-    rf"(?P<pre>{_SIMBOLO})?\s*(?P<a>{_IMPORTO})\s*(?P<post>{_SIMBOLO})?"
+    rf"(?P<pre>{_SIMBOLO})?\s*(?(pre)(?:{_SIMBOLO}\s*)?)"
+    rf"(?P<a>{_IMPORTO})\s*(?P<post>{_SIMBOLO})?"
     # «USD $16.10 - USD $19.25»: il secondo estremo puo' portare DUE
     # marcatori di valuta, il codice e il simbolo. Ammettendone uno solo
     # il range si spezzava e restava il massimo, cioe' il numero sbagliato.
@@ -276,7 +309,7 @@ _RX_SOLDI = re.compile(
     rf"\bog\b|\btil\b|\bet\b|\ba\b|\bà\b|\be\b|\by\b)\s*"
     rf"(?:{_SIMBOLO})?\s*(?:{_SIMBOLO})?\s*"
     rf"(?P<b>{_IMPORTO})\s*(?:{_SIMBOLO})?)?",
-    re.I)
+    re.IGNORECASE)
 _RX_PERIODO = re.compile(
     # fra la cifra e il periodo l'annuncio infila spesso una parola:
     # «12,02 € brut de l'heure», «45.000 € lordi all'anno», «$60k gross
@@ -292,7 +325,7 @@ _RX_PERIODO = re.compile(
     r"monthly|month|mensil\w*|mese|mesi|mois|mensuel\w*|monat\w*|monatlich|"
     r"m[åa]nad\w*|maand\w*|"
     r"yearly|year|yr\b|annum|annual\w*|annuel\w*|anno|annui?|an\b|jahr\w*|"
-    r"j[aä]hrlich|[åa]r\b|jaar\w*)", re.I)
+    r"j[aä]hrlich|[åa]r\b|jaar\w*)", re.IGNORECASE)
 _PER_NORM = {"hour": "hour", "hr": "hour", "ora": "hour", "ore": "hour", "heure": "hour",
              "stunde": "hour", "time": "hour",
              "day": "day", "giorno": "day", "jour": "day", "tag": "day", "dag": "day",
@@ -336,14 +369,12 @@ _RX_PAROLA_SAL = re.compile(
     r"\b(salar\w+|stipendi\w+|retribuzion\w+|remunerazion\w+|compenso|RAL\b|"
     r"gehalt\w*|verg[uü]tung|lohn\b|salaire\w*|r[ée]mun[ée]ration\w*|"
     r"l[oö]n\b|lønn\w*|sueldo\w*|salario\w*|sal[aá]rio\w*|"
-    r"wage\w*|pay\b|pay range|compensation|base pay|CCNL)\b", re.I)
+    r"wage\w*|pay\b|pay range|compensation|base pay|CCNL)\b", re.IGNORECASE)
 _RX_NON_SALARIO = re.compile(
     r"\b(bonus|premio|fatturat\w+|revenue|turnover|budget|investiment\w+|"
     r"clienti|customers|dipendenti|employees|founded|fondat\w+|"
     r"hours?\s+(?:per|a|/)\s*(?:week|settimana)|ore\s+settimanal\w+|"
-    r"shift|turn[oi]\b|orario di lavoro|working hours|schedule)\b", re.I)
-_PLAUSIBILE = {"hour": (4, 400), "day": (30, 3000), "week": (150, 20000),
-               "month": (400, 60000), "year": (8000, 1000000)}
+    r"shift|turn[oi]\b|orario di lavoro|working hours|schedule)\b", re.IGNORECASE)
 # Il rialzo: l'annuncio dice la base e POI quanto si arriva a fare con
 # premi, commissioni o ferie incluse. E' l'errore piu' frequente del
 # lettore (120 su 165 disaccordi, misurato il 09/09/2026 su 6.152
@@ -354,7 +385,7 @@ _RX_RIALZO = re.compile(
     r"(jusqu'?\s*[àa]|up\s+to|fino\s+a|bis\s+zu|hasta|soit\b|"
     r"prime\w*|premi\w*|bonus|commission\w*|OTE\b|on[- ]target|"
     r"incl\w*\s+(?:holiday|ferie|urlaub)|including\s+holiday|"
-    r"umbrella|inclusive\s+of|potential\w*|earn\s+up|can\s+earn)", re.I)
+    r"umbrella|inclusive\s+of|potential\w*|earn\s+up|can\s+earn)", re.IGNORECASE)
 
 
 def _valuta(sym: str | None, paese: str | None) -> str | None:
@@ -363,8 +394,8 @@ def _valuta(sym: str | None, paese: str | None) -> str | None:
     s = sym.lower().strip()
     if s in _VAL_PAESE:
         m = _VAL_PAESE[s]
-        return m.get((paese or "").upper()) or (None if s == "$" else m.get("SE"))
-    return _VALUTE.get(s) or (s.upper() if len(s) == 3 else None)
+        return m.get((paese or "").upper()) or m.get("SE")
+    return normalizza_valuta(s) or valuta_per_simbolo(s, paese)
 
 
 def _soldi_vicino(t: str, ancore: list[int], raggio: int = 150):
@@ -381,11 +412,6 @@ def _soldi_vicino(t: str, ancore: list[int], raggio: int = 150):
             fusi.append([ini, fin])
     for ini, fin in fusi:
         yield from _RX_SOLDI.finditer(t, ini, fin)
-
-
-def _plausibile(mn: float, mx: float, periodo: str) -> bool:
-    lo, hi = _PLAUSIBILE[periodo]
-    return lo <= mn <= hi and lo <= mx <= hi and mx / max(mn, 0.01) <= 20
 
 
 def parse_testo(testo: str, paese: str | None = None):
@@ -434,28 +460,31 @@ def parse_testo(testo: str, paese: str | None = None):
             continue                     # parla d'orari o di bonus, non di paga
         if not _RX_PAROLA_SAL.search(fin):
             continue                     # nessuna parola-salario intorno
-        a = _numero(m.group("a"), "k" if m.group("a").rstrip()[-1:] in "kK" else None)
-        b = _numero(m.group("b"), "k" if (m.group("b") or "").rstrip()[-1:] in "kK" else None) if m.group("b") else None
-        if a is None:
+        a_txt = m.group("a")
+        b_txt = m.group("b")
+        a = _numero(a_txt.rstrip("kK"), "k" if a_txt.rstrip()[-1:] in "kK" else None)
+        b = (_numero(b_txt.rstrip("kK"), "k" if b_txt.rstrip()[-1:] in "kK" else None)
+             if b_txt else None)
+        if a is None or (b is not None and b < a):
             continue
-        mn, mx = (min(a, b), max(a, b)) if b else (a, a)
-        if not _plausibile(mn, mx, per):
-            # «$50.000 and 3 years of experience»: il connettore ha unito
-            # due numeri che non c'entrano. Prima di buttare via tutto si
-            # riprova con la sola prima cifra, che spesso e' buona.
-            if b is not None and _plausibile(a, a, per):
-                mn = mx = a
-            else:
-                continue
         val = _valuta(sym, paese)
         if not val:
             continue
+        mn, mx = (a, b) if b is not None else (a, a)
+        if not _plausibile_valuta_periodo(mn, mx, val, per):
+            # «$50.000 and 3 years of experience»: il connettore ha unito
+            # due numeri che non c'entrano. Prima di buttare via tutto si
+            # riprova con la sola prima cifra, che spesso e' buona.
+            if b is not None and _plausibile_valuta_periodo(a, a, val, per):
+                mn = mx = a
+            else:
+                continue
         periodi_visti.add(per)
         dist = min(abs(m.start() - x) for x in ancore)
         if dist > 110:
             continue
         # bonus a chi dice esplicitamente «lordo»: e' il salario vero
-        lordo = 1 if re.search(r"\b(brut\w*|lord[oi]|gross|brutto)\b", fin, re.I) else 0
+        lordo = 1 if re.search(r"\b(brut\w*|lord[oi]|gross|brutto)\b", fin, re.IGNORECASE) else 0
         # e malus a chi e' introdotto da una formula di rialzo, in una
         # finestra STRETTA: larga, «bonus» in fondo all'annuncio bocciava
         # anche la base

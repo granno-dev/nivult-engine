@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from . import enums
 from .backfill import attendi
 from .riscoperta import _ATS_HOST
+
+SOURCE_TYPES = enums.SOURCE_TYPES
 
 PUBLIC_BOARD_PLATFORMS = frozenset({
     "francetravail", "bundesanstellung", "arbetsformedlingen", "eures",
@@ -9,7 +12,6 @@ PUBLIC_BOARD_PLATFORMS = frozenset({
 })
 STAFFING_PLATFORMS = frozenset({"agenzie"})
 STAFFING_JSONLD = frozenset({"randstad.de", "actief.be"})
-SOURCE_TYPES = frozenset({"direct", "aggregator", "staffing", "public_board"})
 
 COMPANY_SQL = """CASE WHEN co.source_type = 'aggregator'
     THEN NULLIF(btrim(j.raw->'company'->>'name'), '')
@@ -64,22 +66,22 @@ def _batch(conn, righe: list[tuple[str, str, str]]) -> None:
     if not righe:
         return
     attendi(conn)
+    parametri = [(tipo, platform_id, slug, tipo) for tipo, platform_id, slug in righe]
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
             "UPDATE ats_companies SET source_type=%s "
-            "WHERE platform_id=%s AND slug=%s", righe)
+            "WHERE platform_id=%s AND slug=%s AND source_type IS DISTINCT FROM %s",
+            parametri)
 
 
 def classifica_base(conn) -> dict[str, int]:
-    stats = {"public_board": 0, "staffing": 0, "aggregator": 0}
+    stats = {"direct": 0, "public_board": 0, "staffing": 0, "aggregator": 0}
     righe = conn.execute(
         "SELECT platform_id,slug FROM ats_companies "
         "ORDER BY platform_id,slug").fetchall()
     correnti: list[tuple[str, str, str]] = []
     for platform_id, slug in righe:
         tipo = classifica(platform_id, slug)
-        if tipo == "direct":
-            continue
         stats[tipo] += 1
         correnti.append((tipo, platform_id, slug))
         if len(correnti) >= 200:
@@ -140,7 +142,7 @@ WITH base AS (
                          from 'https?://([^/]+)'), ''), '^www\.', '')) AS host
       FROM ats_jobs j
       JOIN ats_companies co ON co.platform_id=j.platform_id AND co.slug=j.slug
-     WHERE j.platform_id='jsonld' AND co.source_type='direct'
+     WHERE j.platform_id='jsonld' AND co.source_type IN ('direct','aggregator')
        AND (%s::boolean IS FALSE OR co.last_fetch_at >= now() - interval '2 days')
 ), estesi AS (
     SELECT slug,nome,host,
@@ -166,10 +168,9 @@ def classifica_cardinalita(conn, solo_recenti: bool = False) -> dict[str, int]:
                           sameas_esterni=esterni,
                           offerte_sameas_esterno=offerte_esterno)
         stats[tipo] += 1
-        if tipo == "aggregator":
-            correnti.append((tipo, "jsonld", slug))
-            if len(correnti) >= 200:
-                _batch(conn, correnti)
-                correnti = []
+        correnti.append((tipo, "jsonld", slug))
+        if len(correnti) >= 200:
+            _batch(conn, correnti)
+            correnti = []
     _batch(conn, correnti)
     return stats

@@ -145,12 +145,12 @@ def _testo(v) -> str:
 
 _RX_CONTRATTO_GENERICO = (
     # l'ordine e' la priorita': un «Independent Contractor - Part-Time» e' contract
-    (re.compile(r"contractor|freelanc|self.?employ|1099|libero prof|autonom|independent", re.I), "contract"),
-    (re.compile(r"intern|stage|tirocin|praktik|trainee", re.I), "internship"),
-    (re.compile(r"apprenti|apprendist|alternance|ausbildung", re.I), "apprenticeship"),
-    (re.compile(r"temporary|\btemp\b|seasonal|stagional|interim|fixed.?term|determinato|cdd", re.I), "temporary"),
-    (re.compile(r"part.?time|tempo parziale|parttime", re.I), "part_time"),
-    (re.compile(r"full.?time|fulltime|tempo pieno|permanent|indeterminato|cdi", re.I), "full_time"),
+    (re.compile(r"contractor|freelanc|self.?employ|1099|libero prof|autonom|independent", re.IGNORECASE), "contract"),
+    (re.compile(r"intern|stage|tirocin|praktik|trainee", re.IGNORECASE), "internship"),
+    (re.compile(r"apprenti|apprendist|alternance|ausbildung", re.IGNORECASE), "apprenticeship"),
+    (re.compile(r"temporary|\btemp\b|seasonal|stagional|interim|fixed.?term|determinato|cdd", re.IGNORECASE), "temporary"),
+    (re.compile(r"part.?time|tempo parziale|parttime", re.IGNORECASE), "part_time"),
+    (re.compile(r"full.?time|fulltime|tempo pieno|permanent|indeterminato|cdi", re.IGNORECASE), "full_time"),
 )
 
 
@@ -468,12 +468,27 @@ def seniority(pid: str, r: dict) -> str | None:
 
 
 # ── remoto dichiarato ───────────────────────────────────────────────
+def _booleano_dichiarato(v) -> bool | None:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return {"true": True, "false": False}.get(v.strip().lower())
+    return None
+
+
 def remoto(pid: str, r: dict) -> str | None:
     if pid == "ashby":
         return {"Remote": "remote", "Hybrid": "hybrid", "OnSite": "onsite"}.get(r.get("workplaceType") or "")
     if pid == "recruitee":
-        rem, hyb = str(r.get("remote")).lower() == "true", str(r.get("hybrid")).lower() == "true"
-        return "hybrid" if hyb else ("remote" if rem else "onsite")
+        rem = _booleano_dichiarato(r.get("remote")) if "remote" in r else None
+        hyb = _booleano_dichiarato(r.get("hybrid")) if "hybrid" in r else None
+        if hyb is True:
+            return "hybrid"
+        if rem is True:
+            return "remote"
+        if rem is False or hyb is False:
+            return "onsite"
+        return None
     if pid == "workable":
         return {"remote": "remote", "hybrid": "hybrid", "on_site": "onsite", "onsite": "onsite"}.get(r.get("workplace") or "")
     if pid == "smartrecruiters":

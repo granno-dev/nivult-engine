@@ -20,28 +20,30 @@ import re
 
 import psycopg
 
+from .tech_projection import filtra_skills
+
 log = logging.getLogger("nivult.ats.profilo")
 
 # ── seniority dal titolo (l'ordine conta: dal grado piu' alto) ──────
 _SENIORITY = [
     ("head",   re.compile(r"\b(head of|director|vp\b|vice president|chief|"
                           r"cto|ceo|cfo|coo|direttore|directeur|leiter(in)?\b|"
-                          r"responsabile)\b", re.I)),
+                          r"responsabile)\b", re.IGNORECASE)),
     ("lead",   re.compile(r"\b(lead|principal|team ?lead|tech ?lead|"
-                          r"capo (squadra|progetto)|chef de projet)\b", re.I)),
-    ("senior", re.compile(r"\b(senior|sr\.?\b|expert(e)?\b|confirmé)\b", re.I)),
+                          r"capo (squadra|progetto)|chef de projet)\b", re.IGNORECASE)),
+    ("senior", re.compile(r"\b(senior|sr\.?\b|expert(e)?\b|confirmé)\b", re.IGNORECASE)),
     ("junior", re.compile(r"\b(junior|jr\.?\b|entry.?level|graduate|"
-                          r"berufseinsteiger|débutant)\b", re.I)),
+                          r"berufseinsteiger|débutant)\b", re.IGNORECASE)),
     ("intern", re.compile(r"\b(intern(ship)?|stage|stagiaire|stagista|"
                           r"tirocin\w+|praktik\w+|werkstudent\w*|trainee|"
                           r"apprenti\w*|alternan\w+|co-?op\b|"
-                          r"ausbildung|azubi|apprendist\w+)\b", re.I)),
+                          r"ausbildung|azubi|apprendist\w+)\b", re.IGNORECASE)),
 ]
 
 _REMOTE = re.compile(r"\b(remote|remoto|télétravail|teletravail|home ?office|"
                      r"smart ?working|work from home|wfh|100 ?% ?remote|"
-                     r"fully remote|da remoto)\b", re.I)
-_HYBRID = re.compile(r"\b(hybrid|ibrido|hybride|hibrido)\b", re.I)
+                     r"fully remote|da remoto)\b", re.IGNORECASE)
+_HYBRID = re.compile(r"\b(hybrid|ibrido|hybride|hibrido)\b", re.IGNORECASE)
 
 # ── lessico skill: mirato e verificabile (estendibile / sostituibile
 #    con ESCO in seguito). Match a parola intera, case-insensitive. ──
@@ -287,9 +289,9 @@ def deterministico(titolo: str, luogo: str, raw: dict):
                     skills.append(e)
                     viste.add(e.casefold())
             skills = skills[:30]
-        except Exception:                            # noqa: BLE001
-            pass
-    return seniority, remote, skills
+        except Exception as exc:  # noqa: BLE001
+            log.debug("estrazione opzionale non disponibile: %s", exc)
+    return seniority, remote, filtra_skills(skills)
 
 
 ESCO_ATTIVO = os.path.exists("/opt/nivult/esco-attivo")
@@ -316,7 +318,7 @@ def _glm_flash():
     tier a pagamento a costo zero. Ricade su GLM-flash da solo se le
     altre chiavi non ci sono. Il nome resta _glm_flash per non toccare
     i chiamanti."""
-    from nivult.matching.llm import PoolModello, GLM
+    from nivult.matching.llm import GLM, PoolModello
     try:
         return PoolModello()
     except SystemExit:
@@ -336,7 +338,7 @@ def col_flash(modello, titolo, luogo, descr):
     except Exception:                                # noqa: BLE001
         return None, None, False
     try:
-        j = json.loads(re.search(r"\{.*\}", r, re.S).group(0))
+        j = json.loads(re.search(r"\{.*\}", r, re.DOTALL).group(0))
         sen = j.get("seniority") if j.get("seniority") in _VAL_SEN else None
         rem = j.get("remote") if j.get("remote") in _VAL_REM else None
         return sen, rem, True
@@ -440,12 +442,12 @@ def paese_glm(dsn: str, limite: int = 300) -> dict:
                 continue
             ko_di_fila = 0
             try:
-                g = json.loads(re.search(r"\{.*\}", r, re.S)
+                g = json.loads(re.search(r"\{.*\}", r, re.DOTALL)
                                .group(0)).get("country", "XX").upper()
                 if _ISO2.match(g) and g != "XX":
                     paese = g
-            except Exception:                        # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.debug("paese GLM non disponibile: %s", exc)
             c.execute("UPDATE ats_jobs SET country = coalesce(country, %s), "
                       "country_glm_at = now() WHERE id = %s", (paese, jid))
             if paese:

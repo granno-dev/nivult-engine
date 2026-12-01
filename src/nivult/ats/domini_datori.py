@@ -24,12 +24,11 @@ import logging
 import os
 import re
 import time
-from urllib.parse import urlparse
 
 import httpx
 import psycopg
 
-from .riscoperta import _radice
+from .domini import normalizza_dominio
 from .registri_imprese import _combacia
 
 log = logging.getLogger("nivult.ats.domini")
@@ -64,8 +63,7 @@ def da_vanity(dsn: str) -> dict:
                AND ac.logo_domain IS NULL AND ac.site_domain IS NULL
              ORDER BY j.platform_id, j.slug""").fetchall()
         for pid, slug, url in righe:
-            host = urlparse(url).hostname or ""
-            radice = _radice(host)          # applica la denylist ATS
+            radice = normalizza_dominio(url)
             if not radice:
                 continue
             c.execute("""UPDATE ats_companies
@@ -110,8 +108,9 @@ def da_brandfetch(dsn: str, limite: int = 2000) -> dict:
             for v in voci[:3]:
                 if isinstance(v, dict) and v.get("domain") \
                         and _combacia(nome, [v.get("name")]):
-                    scelto = v["domain"]
-                    break
+                    scelto = normalizza_dominio(v["domain"])
+                    if scelto:
+                        break
             if scelto:
                 c.execute("""UPDATE ats_companies
                                 SET site_domain = %s,
@@ -158,12 +157,12 @@ def _pagina_linkedin(nome: str, cli: httpx.Client) -> dict | None:
     m = re.search(r'redir/redirect\?url=([^"&]+)', h)
     if m:
         from urllib.parse import unquote
-        host = (urlparse(unquote(m.group(1))).hostname or "").lower()
-        if host and "linkedin" not in host:
-            out["dominio"] = _radice(host)
+        dominio = normalizza_dominio(unquote(m.group(1)))
+        if dominio and dominio != "linkedin.com":
+            out["dominio"] = dominio
     for tid, chiave in (("about-us__industry", "settore"),
                         ("about-us__headquarters", "sede")):
-        m = re.search(tid + r'[^<]*<dd[^>]*>\s*([^<]+?)\s*</dd>', h, re.S)
+        m = re.search(tid + r'[^<]*<dd[^>]*>\s*([^<]+?)\s*</dd>', h, re.DOTALL)
         if m:
             out[chiave] = m.group(1).strip()[:80]
     return out
@@ -225,6 +224,7 @@ def da_linkedin(dsn: str, limite: int = 500) -> dict:
 
 def main() -> int:
     import argparse
+
     from .runner import ATS_DSN
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="nivult.ats.domini_datori")

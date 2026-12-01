@@ -33,6 +33,9 @@ DECLARE
     vecchia_chiave TEXT := NULL;
     nuova_chiave TEXT := NULL;
 BEGIN
+    IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
     IF TG_OP = 'UPDATE' THEN
         IF NOT (ROW(OLD.platform_id, OLD.slug, OLD.external_id, OLD.title, OLD.url,
                     OLD.location, OLD.country, OLD.city, OLD.posted_at, OLD.department,
@@ -84,6 +87,13 @@ CREATE OR REPLACE FUNCTION ats_jobs_search_collegato() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE job UUID := COALESCE(NEW.job_id, OLD.job_id);
 BEGIN
+    IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM ats_jobs WHERE id=job) THEN
+        PERFORM ats_jobs_search_enqueue_job(job, 'delete');
+        RETURN OLD;
+    END IF;
     PERFORM ats_jobs_search_enqueue_job(job, 'upsert');
     RETURN COALESCE(NEW, OLD);
 END;
@@ -119,8 +129,15 @@ DECLARE
     pid TEXT := COALESCE(NEW.platform_id, OLD.platform_id);
     s TEXT := COALESCE(NEW.slug, OLD.slug);
 BEGIN
+    IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+    IF TG_OP = 'INSERT' AND NEW.company_name IS NULL THEN
+        RETURN NEW;
+    END IF;
     INSERT INTO ats_jobs_search_outbox (job_id, op)
-    SELECT id, 'upsert' FROM ats_jobs WHERE platform_id=pid AND slug=s
+    SELECT id, 'upsert' FROM ats_jobs
+     WHERE platform_id = pid AND slug = s AND expired_at IS NULL
     ON CONFLICT (job_id) DO UPDATE SET op='upsert', queued_at=now();
     RETURN COALESCE(NEW, OLD);
 END;

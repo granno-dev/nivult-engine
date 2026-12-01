@@ -1,0 +1,92 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": 2,
+      "number_of_replicas": 0,
+      "refresh_interval": "5s",
+      "codec": "zstd_no_dict",
+      "codec.compression_level": 3,
+      "sort.field": ["posted_at", "id"],
+      "sort.order": ["desc", "desc"],
+      "sort.missing": ["_last", "_last"]
+    },
+    "analysis": {
+      "normalizer": {
+        "nivult_lowercase": {
+          "type": "custom",
+          "filter": ["lowercase"]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": false,
+    "_source": {
+      "enabled": true
+    },
+    "properties": {
+      "id": { "type": "keyword" },
+      "title": { "type": "text" },
+      "description": { "type": "text" },
+      "company": { "type": "text" },
+      "summary": { "type": "text" },
+      "salary_text": { "type": "text" },
+      "salary_estimate_basis": { "type": "text" },
+      "country": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "category": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "ats": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "seniority": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "language": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "remote": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "technologies": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "source_type": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "company_slug": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "company_domain": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "city": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "state": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "employment_type": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "department": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "skills": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "languages_required": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "salary_currency": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "salary_estimate_currency": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "salary_period": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "salary_source": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "summary_source": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "management_level": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "shift_schedule": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "work_hours": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "hours_type": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "duration_type": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "benefits": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "external_id": { "type": "keyword" },
+      "url": { "type": "keyword" },
+      "location": { "type": "text" },
+      "postal_code": { "type": "keyword" },
+      "has_salary": { "type": "boolean" },
+      "salary_is_estimate": { "type": "boolean" },
+      "posted_at_estimated": { "type": "boolean" },
+      "is_decision_maker": { "type": "boolean" },
+      "is_urgently_hiring": { "type": "boolean" },
+      "is_easy_apply": { "type": "boolean" },
+      "salary_min": { "type": "double" },
+      "salary_max": { "type": "double" },
+      "salary_estimate_min": { "type": "double" },
+      "salary_estimate_median": { "type": "double" },
+      "salary_estimate_max": { "type": "double" },
+      "applicants_count": { "type": "long" },
+      "posted_at": { "type": "date" },
+      "first_seen": { "type": "date" },
+      "last_seen": { "type": "date" },
+      "updated_at": { "type": "date" },
+      "valid_through": { "type": "date" },
+      "geo": {
+        "properties": {
+          "latitude": { "type": "double" },
+          "longitude": { "type": "double" },
+          "source": { "type": "keyword", "normalizer": "nivult_lowercase" }
+        }
+      }
+    }
+  }
+}

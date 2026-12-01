@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
@@ -32,7 +31,19 @@ import psycopg_pool
 from psycopg.rows import dict_row
 
 from nivult.ats.esporta import _skills_pulite
+from nivult.ats.fx import valuta_benchmark
+from nivult.ats.normalizzazione import (
+    categoria_canonica,
+    geografia_pubblica,
+    normalizza_dominio,
+    normalizza_employment,
+    normalizza_seniority,
+    normalizza_source_type,
+    remote_da_localita,
+    titolo_pubblico,
+)
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
+from nivult.ats.tech_projection import carica_proiezione, filtra_tecnologie
 from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
 
@@ -53,11 +64,29 @@ _bench_firma: tuple | None = None
 _bench_controllo = 0.0
 _BENCH_TTL_SECONDI = max(
     0.0, float(os.environ.get("API_BENCH_TTL_SECONDI", "300")))
+_proiezione_cache = None
+_proiezione_controllo = 0.0
 
 
 def configura_pool(pool: psycopg_pool.ConnectionPool | None) -> None:
     global _pool
     _pool = pool
+
+
+def _proiezione():
+    global _proiezione_cache, _proiezione_controllo
+    with _lock:
+        adesso = time.monotonic()
+        if _proiezione_cache is not None and adesso - _proiezione_controllo < 300:
+            return _proiezione_cache
+        try:
+            with _conn() as conn:
+                _proiezione_cache = carica_proiezione(conn)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("proiezione tecnologie DB non disponibile: %s", exc)
+            _proiezione_cache = False
+        _proiezione_controllo = adesso
+        return _proiezione_cache or None
 
 
 @contextmanager
@@ -93,7 +122,7 @@ def _ricarica_bench(adesso: float) -> None:
             "SELECT country, currency, family, seniority,"
             " p25, p50, p75, n, aggiornato FROM stipendi_benchmark").fetchall()
     for r in righe_bench:
-        b[(r["country"], r["family"], r["seniority"])] = (
+        b[(r["country"], r["currency"], r["family"], r["seniority"])] = (
             r["currency"], r["p25"], r["p50"], r["p75"], r["n"])
         if r["aggiornato"] is not None and (
                 aggiornato is None or r["aggiornato"] > aggiornato):
@@ -172,8 +201,7 @@ def _alias_ats(valore: str) -> str:
 
 
 def _dominio(valore: str) -> str:
-    dominio = re.sub(r"^https?://", "", valore.strip().lower())
-    return dominio.removeprefix("www.").split("/", 1)[0]
+    return normalizza_dominio(valore) or ""
 
 
 def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
@@ -351,13 +379,14 @@ def cerca_portale(filtri: dict, cursore: str | None,
 def _riga_export(j: dict) -> dict:
     """La riga JSON dell'export, ricostruita identica dalle colonne."""
     stima: dict = {}
-    if j["salary_min"] is None and j.get("country") and j.get("category"):
+    if j["salary_min"] is None and j["salary_max"] is None and j.get("country") and j.get("category"):
         bench = _bench_stipendi()
-        cella = bench.get((j["country"], j["category"], j["seniority"] or ""))
-        livello = f"{j['country']} x {j['category']} x {j['seniority']}"
+        valuta = valuta_benchmark(j["country"], j["salary_currency"])
+        cella = bench.get((j["country"], valuta, j["category"], j["seniority"] or ""))
+        livello = f"{j['country']} x {valuta} x {j['category']} x {j['seniority']}"
         if not cella:
-            cella = bench.get((j["country"], j["category"], ""))
-            livello = f"{j['country']} x {j['category']}, all seniorities"
+            cella = bench.get((j["country"], valuta, j["category"], ""))
+            livello = f"{j['country']} x {valuta} x {j['category']}, all seniorities"
         if cella:
             val, p25, p50, p75, camp = cella
             stima = {"salary_is_estimate": True, "salary_estimate_min": p25,
@@ -367,17 +396,22 @@ def _riga_export(j: dict) -> dict:
                      "salary_estimate_basis":
                          f"Nivult benchmark: {camp} observed postings, "
                          f"{livello}"}
-    geo = ({"latitude": j["latitude"], "longitude": j["longitude"],
-            "source": j["geo_da"]} if j.get("latitude") is not None else None)
+    luogo = geografia_pubblica(j["location"], j["country"], j["state"], j["city"])
+    lat = j["latitude"] if j.get("latitude") is not None else luogo["latitude"]
+    lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
+    geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
+    geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
+    proiezione = _proiezione()
     riga = {
-        "id": str(j["id"]), "title": pulito(pulisci_titolo(j["title"], j["url"])),
+        "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
         "company_slug": j["slug"], "company": pulito(j["company"]), "url": j["url"],
-        "source_type": j.get("source_type") or "direct",
-        "company_domain": j.get("company_domain"),
-        "country": j["country"], "city": j["city"], "location": j["location"],
-        "language": j["lang"], "seniority": j["seniority"],
-        "remote": j["remote"], "skills": _skills_pulite(j["skills"]),
+        "source_type": normalizza_source_type(j.get("source_type")) or "direct",
+        "company_domain": normalizza_dominio(j.get("company_domain")),
+        "country": luogo["country"], "city": luogo["city"], "location": j["location"],
+        "language": j["lang"], "seniority": normalizza_seniority(j["seniority"]),
+        "remote": remote_da_localita(j["location"], j["remote"]),
+        "skills": _skills_pulite(j["skills"], proiezione),
         "has_salary": j["salary_min"] is not None or j["salary_max"] is not None,
         "salary_min": (float(j["salary_min"])
                        if j["salary_min"] is not None else None),
@@ -387,21 +421,22 @@ def _riga_export(j: dict) -> dict:
         "posted_at": _iso(j["posted_at"]),
         "first_seen": _iso(j["first_seen"]), "last_seen": _iso(j["last_seen"]),
         "description": pulito(j["description"]),
-        "category": j["category"], "employment_type": j["employment_type"],
+        "category": categoria_canonica(j["category"]),
+        "employment_type": normalizza_employment(j["employment_type"]),
         "languages_required": list(j["languages_required"] or []), **stima,
         "external_id": j["external_id"], "department": j["department"],
         "hours_type": j["orario"], "duration_type": j["durata"],
         "salary_period": j["salary_period"], "salary_source": j["salary_da"],
         "salary_text": pulito(j["salary_text"]),
         "posted_at_estimated": True if j["posted_at_estimated"] else None,
-        "technologies": list(j["tecnologie"] or []),
+        "technologies": filtra_tecnologie(j["tecnologie"], proiezione),
         "summary": pulito(j["sintesi"]), "summary_source": j["sintesi_da"],
         "management_level": j["management_level"],
         "is_decision_maker": True if j["is_decision_maker"] else None,
         "shift_schedule": j["shift_schedule"], "work_hours": j["work_hours"],
         "is_urgently_hiring": True if j["is_urgently_hiring"] else None,
         "benefits": list(j["benefits"] or []),
-        "valid_through": j["valid_through"], "state": j["state"],
+        "valid_through": j["valid_through"], "state": luogo["state"],
         "postal_code": j["postal_code"], "geo": geo,
         "applicants_count": j["applicants_count"],
         "is_easy_apply": True if j["is_easy_apply"] else None,
