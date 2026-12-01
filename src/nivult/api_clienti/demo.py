@@ -196,7 +196,8 @@ def _technologies(value) -> list[str]:
 
 def _logo_url(value) -> str | None:
     value = _text(value, 2048)
-    if not value or any(char.isspace() for char in value):
+    if not value or any(char.isspace() or ord(char) < 32 or char in "\"'<>\\"
+                        for char in value):
         return None
     if re.fullmatch(r"/loghi/[A-Za-z0-9._-]+\.(?:png|svg|webp|jpe?g)", value):
         return value
@@ -276,7 +277,7 @@ def _public_filters(filters: dict) -> dict:
     return out
 
 
-def _payload(kind: str, filters: dict, rows: list[dict], total: int,
+def _payload(kind: str, filters: dict, rows: list[dict], has_more: bool,
              snapshot_date: str | None, source: str) -> dict:
     wave3 = wave3_filters_enabled()
     if kind == "companies":
@@ -286,7 +287,7 @@ def _payload(kind: str, filters: dict, rows: list[dict], total: int,
     return {
         "data": data,
         "count_page": len(data),
-        "has_more": max(0, int(total)) > len(data),
+        "has_more": bool(has_more),
         "meta": {
             "source": source,
             "snapshot_date": snapshot_date,
@@ -317,8 +318,8 @@ def companies(params) -> dict:
 
 
 def _load_companies(filters: dict) -> dict:
-    rows, total, snapshot_date = dati.demo_companies(filters, filters["limit"])
-    return _payload("companies", filters, rows, total, snapshot_date, "daily_snapshot")
+    rows, has_more, snapshot_date = dati.demo_companies(filters, filters["limit"])
+    return _payload("companies", filters, rows, has_more, snapshot_date, "daily_snapshot")
 
 
 def jobs(params) -> dict:
@@ -343,6 +344,6 @@ def _with_company_logos(rows: list[dict]) -> list[dict]:
 def _load_jobs(filters: dict) -> dict:
     wave3_path = bool(filters.get("remote_scope") or filters.get("geoname_id"))
     loader = vivo.demo_jobs if wave3_path else dati.demo_jobs
-    rows, total, snapshot_date = loader(filters, filters["limit"])
+    rows, has_more, snapshot_date = loader(filters, filters["limit"])
     source = "postgres_wave3" if wave3_path else "daily_snapshot"
-    return _payload("jobs", filters, _with_company_logos(rows), total, snapshot_date, source)
+    return _payload("jobs", filters, _with_company_logos(rows), has_more, snapshot_date, source)

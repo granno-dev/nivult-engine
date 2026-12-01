@@ -9,7 +9,8 @@ indirizzo, il link arriva per email, il sito lo riscambia qui contro un token
 di sessione da tenere e presentare come Bearer. Nessuna password, da nessuna
 parte, per costruzione dello schema.
 
-    uvicorn nivult.api.app:app --host 127.0.0.1 --port 8000
+    uvicorn nivult.api.app:app --host 127.0.0.1 --port 8000 --workers 1
+    Il limiter demo e' in-process: non aumentare i worker senza storage condiviso.
 """
 
 from __future__ import annotations

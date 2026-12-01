@@ -1229,7 +1229,7 @@ const numberFmt=new Intl.NumberFormat('en-US');
 function escDemo(s){
   const d=document.createElement('div');
   d.textContent=String(s??'');
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function setDemoFonte(state){
   fonteLabel.textContent=state;

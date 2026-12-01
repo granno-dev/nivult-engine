@@ -1180,7 +1180,7 @@ def _demo_snapshot_date() -> str | None:
         return None
 
 
-def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str | None]:
+def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
     limite = max(1, min(int(limite or 5), 5))
     dove = ["company IS NOT NULL", "trim(company) <> ''"]
     par: dict = {}
@@ -1196,21 +1196,18 @@ def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str 
     _where_tech(dove, par, filtri)
     condizione = " AND ".join(dove)
     with _lock:
-        conn = _conn()
-        totale = conn.execute(
-            f"SELECT count(*) FROM aziende WHERE {condizione}", par).fetchone()[0]
-        righe = conn.execute(f"""
+        righe = _conn().execute(f"""
             SELECT raw FROM aziende
              WHERE {condizione}
              ORDER BY TRY_CAST(raw->>'active_jobs' AS BIGINT) DESC NULLS LAST,
                       TRY_CAST(raw->>'jobs_posted_30d' AS BIGINT) DESC NULLS LAST,
                       lower(company), ats, company_slug
-             LIMIT {limite}""", par).fetchall()
+             LIMIT {limite + 1}""", par).fetchall()
     return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            int(totale), _demo_snapshot_date())
+            len(righe) > limite, _demo_snapshot_date())
 
 
-def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str | None]:
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
     limite = max(1, min(int(limite or 5), 5))
     mapped = {
         "q": filtri.get("q"),
@@ -1223,16 +1220,13 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], int, str | Non
     dove, par = _dove_export(mapped)
     dove += " AND company IS NOT NULL AND trim(company) <> ''"
     with _lock:
-        conn = _conn()
-        totale = conn.execute(
-            f"SELECT count(*) FROM offerte WHERE {dove}", par).fetchone()[0]
-        righe = conn.execute(f"""
+        righe = _conn().execute(f"""
             SELECT raw FROM offerte
              WHERE {dove}
              ORDER BY posted_at DESC NULLS LAST, id DESC
-             LIMIT {limite}""", par).fetchall()
+             LIMIT {limite + 1}""", par).fetchall()
     return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            int(totale), _demo_snapshot_date())
+            len(righe) > limite, _demo_snapshot_date())
 
 
 def demo_tecnologie(q: str) -> dict:

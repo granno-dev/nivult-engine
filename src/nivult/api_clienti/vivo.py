@@ -631,30 +631,13 @@ def _demo_filters(filtri: dict) -> tuple[dict, bool]:
     return mapped, True
 
 
-def _demo_count(filtri: dict) -> int:
-    con_tecnologia = bool(filtri.get("technology"))
-    sorgente = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
-                if con_tecnologia else "ats_jobs j")
-    dove, par = _dove(filtri)
-    distinta = "DISTINCT " if con_tecnologia else ""
-    with _conn(3000) as conn:
-        row = conn.execute(f"""
-            SELECT count(*) AS total FROM (
-              SELECT {distinta}j.id FROM {sorgente}
-              LEFT JOIN job_classifications x ON x.job_id = j.id
-              LEFT JOIN ats_companies co ON co.platform_id = j.platform_id
-                                        AND co.slug = j.slug
-              WHERE {dove}) AS demo_count""", par).fetchone()
-    return int(row["total"])
-
-
-def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], int, None]:
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, None]:
     mapped, found = _demo_filters(filtri)
     if not found:
-        return [], 0, None
+        return [], False, None
     limite = max(1, min(int(limite or 5), 5))
-    rows, _ = offerte(mapped, None, limite)
-    return rows[:limite], _demo_count(mapped), None
+    rows, next_cursor = offerte(mapped, None, limite)
+    return rows[:limite], next_cursor is not None, None
 
 
 def demo_technology_adoption(technologies: list[str]) -> list[dict]:

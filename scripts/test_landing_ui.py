@@ -261,6 +261,7 @@ class LandingSourceTest(unittest.TestCase):
         for marker in (
                 "d.data.slice(0,5)", "demoTeaser(0)+demoTeaser(1)",
                 "d.meta?.wave3_filters_enabled===true", "shellQuote('limit=25')",
+                ".replace(/\"/g,'&quot;')",
                 "shellQuote('X-Api-Key: YOUR_API_KEY')", "setVista('preview');cerca(true);",
                 'id="demo-work-wrap" class="demo-select" hidden',
                 'id="demo-recency-wrap" class="demo-select" hidden',
@@ -767,6 +768,40 @@ class LandingChromiumTest(unittest.TestCase):
                         (ARTIFACTS / "chromium-report.json").write_text(
                             json.dumps(self.results, indent=2, ensure_ascii=False))
                         page.close()
+            browser.close()
+
+    def test_attribute_payload_cannot_create_or_execute_html_handlers(self):
+        from playwright.sync_api import sync_playwright
+
+        hostile = 'https://cdn.example/x" onerror="window.__injected=1'
+        payload = {
+            "data": [{
+                "company": 'Acme "quoted"', "domain": "acme.example", "country": "DE",
+                "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct",
+                "logo_url": hostile, "active_postings_count": 1, "posted_30d_count": 1,
+                "technologies": ["SAP", "Python", "Snowflake", 'Salesforce" data-injected="yes'],
+                "snapshot_date": "2026-11-30",
+            }],
+            "count_page": 1, "has_more": False,
+            "meta": {"source": "daily_snapshot", "snapshot_date": "2026-11-30",
+                     "wave3_filters_enabled": False, "filters": {}, "limit": 5},
+        }
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.add_init_script("window.__injected=0")
+            page.route("https://api.nivult.com/v1/demo/companies?*", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(payload)))
+            page.route("https://cdn.example/*", lambda route: route.abort())
+            page.goto(self.base_url, wait_until="networkidle", timeout=45000)
+            page.wait_for_function("demoPayload?.data.length === 1")
+            page.wait_for_timeout(150)
+            self.assertEqual(page.evaluate("window.__injected"), 0)
+            self.assertEqual(page.locator("[data-injected]").count(), 0)
+            self.assertEqual(page.locator("[data-demo-real-row]").count(), 1)
+            self.assertEqual(page.locator("[data-demo-teaser]").count(), 2)
+            self.assertIn('Salesforce" data-injected="yes',
+                          page.locator("[data-tech-overflow]").get_attribute("title"))
             browser.close()
 
     def test_wave3_empty_state_and_429_recovery(self):

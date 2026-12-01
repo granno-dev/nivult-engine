@@ -172,6 +172,38 @@ def test_recency_maps_to_posted_after(live_demo):
         demo.normalize_filters("jobs", {"recency": "90d"})
 
 
+def test_snapshot_demos_use_limit_plus_one_without_count(monkeypatch):
+    statements = []
+
+    class Result:
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append(sql)
+            return Result()
+
+    monkeypatch.setattr(dati, "_conn", lambda: Connection())
+    assert dati.demo_companies({}, 5)[1] is False
+    assert dati.demo_jobs({}, 5)[1] is False
+    assert len(statements) == 2
+    assert all("count(" not in sql.lower() for sql in statements)
+    assert all("LIMIT 6" in sql for sql in statements)
+
+
+def test_wave3_uses_existing_cursor_for_has_more_without_count(monkeypatch):
+    calls = []
+
+    def query(filters, cursor, limit):
+        calls.append((filters, cursor, limit))
+        return [], "only-a-local-cursor"
+
+    monkeypatch.setattr(vivo, "offerte", query)
+    assert vivo.demo_jobs({}, 5)[1] is True
+    assert len(calls) == 1
+
+
 def test_cache_canonicalizes_filters_expires_and_stores_only_payload(monkeypatch, live_demo):
     clock = [100.0]
     monkeypatch.setattr(demo, "_cache", demo.DemoCache(clock=lambda: clock[0]))
@@ -257,7 +289,7 @@ def test_wave3_remote_scope_uses_guarded_postgres_path(monkeypatch, live_demo):
     def query(filters, limit):
         captured.update(filters)
         return [{"title": "Remote Engineer", "company": "Acme", "technologies": [],
-                 "remote_scope": "country"}], 1, None
+                 "remote_scope": "country"}], False, None
 
     monkeypatch.setattr(vivo, "demo_jobs", query)
     response = live_demo.get("/v1/demo/jobs?remote_scope=country")
@@ -388,6 +420,8 @@ def test_zero_counts_are_not_dropped_from_company_dto():
     ("http://cdn.example/company.svg", None),
     ("javascript:alert(1)", None),
     ("https://user:secret@example.com/logo.png", None),
+    ('https://attacker.example/x"onerror="alert(document.domain)', None),
+    ("https://attacker.example/x'onerror='alert(1)", None),
     ("/../secret.png", None),
     ("/loghi/../../secret.png", None),
 ])
