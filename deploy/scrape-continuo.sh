@@ -38,7 +38,7 @@ while true; do
   # non fa piu' scrape generale, quindi nessuna doppia lettura.
   timeout -k 30 45m "$PY" -m nivult.ats.runner --limite 500 --thread 5 \
     --piattaforma "greenhouse,lever,smartrecruiters,ashby,recruitee,workable,ukg,bamboohr,breezy,personio,teamtailor" 2>&1 \
-    | grep -E "scrape:|Traceback|Error|error" || true
+    | grep -E "scrape:|Traceback|Error|error|offerta saltata" || true
   # una pausa breve tra i lotti: gentilezza verso le piattaforme
   # condivise (greenhouse, lever...) per non farsi limitare
   sleep 12

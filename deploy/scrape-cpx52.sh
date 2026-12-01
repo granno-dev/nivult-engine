@@ -29,6 +29,6 @@ while true; do
   # 5 thread: tetto I/O operativo. Si alza solo dopo aver misurato
   # I/O, API ed errori, mai durante un rilascio.
   timeout -k 30 60m "$PY" -m nivult.ats.runner --limite 2000 --thread 5 \
-    --salta "$SALTA" 2>&1 | grep -E "scrape:|Traceback|Error|error" || true
+    --salta "$SALTA" 2>&1 | grep -E "scrape:|Traceback|Error|error|offerta saltata" || true
   sleep 5
 done

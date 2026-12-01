@@ -31,6 +31,6 @@ while true; do
   fallimenti_db=0
   timeout -k 30 60m "$PY" -m nivult.ats.runner --solo-attivi --limite 2000 --thread 6 \
     --piattaforma "greenhouse,lever,smartrecruiters,ashby,recruitee,workable,ukg" 2>&1 \
-    | grep -E "scrape:|Traceback|Error|error" || true
+    | grep -E "scrape:|Traceback|Error|error|offerta saltata" || true
   sleep 5
 done
