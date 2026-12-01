@@ -127,6 +127,7 @@ def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
         "Data Engineer 1", "Data Engineer 2", "Data Engineer 3",
         "Data Engineer 4", "Data Engineer 5"]
     assert payload["data"][0]["last_seen_at"]
+    assert payload["data"][0]["company_logo_url"] == "/loghi/lever.png"
     assert "work_mode" not in payload["data"][0]
     assert _all_keys(payload).isdisjoint({
         "id", "company_slug", "description", "recruiter", "contact_email",

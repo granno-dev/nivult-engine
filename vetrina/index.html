@@ -626,8 +626,8 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
         </div>
         <div class="min-w-0">
-          <h3 id="query-title" class="flex flex-wrap items-center gap-2 text-[16px] font-extrabold tracking-tight">Query the live index <span id="demo-fonte" role="status" class="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-slate-400"><span id="demo-live-dot" class="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true"></span><span id="demo-fonte-label">connecting</span></span></h3>
-          <p class="mt-0.5 text-[11.5px] font-medium text-slate-500">Real companies. Direct ATS. One production query.</p>
+          <h3 id="query-title" class="flex flex-wrap items-center gap-2 text-[16px] font-extrabold tracking-tight">Search the live job index <span id="demo-fonte" role="status" class="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-slate-400"><span id="demo-live-dot" class="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true"></span><span id="demo-fonte-label">connecting</span></span></h3>
+          <p class="mt-0.5 text-[11.5px] font-medium text-slate-500">Direct ATS coverage across verified companies and active openings</p>
         </div>
         <div class="ml-auto flex flex-wrap items-center gap-3">
           <div class="inline-flex rounded-full bg-slate-100 p-1" role="tablist" aria-label="Response view" data-demo-tabs="view">
@@ -1273,7 +1273,7 @@ function rigaOff(o){
   const location=[o.city,o.country].filter(Boolean).join(', ');
   const meta=[o.company,o.company_domain,location,o.work_mode].filter(Boolean);
   return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
-    ${companyLogo(o.company,null)}
+    ${companyLogo(o.company,o.company_logo_url)}
     <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(o.title)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${escDemo(meta.join(' · '))}</div></div>
     ${atsBadge(o.ats,o.source_type)}
     <div class="demo-tech flex gap-1">${techTags(o.technologies)}</div>

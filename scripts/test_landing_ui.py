@@ -66,6 +66,7 @@ def demo_payload(kind: str, wave3: bool = False) -> dict:
         rows = [{
             "title": f"Data Engineer {i}", "company": f"Acme {i}",
             "company_domain": f"acme{i}.example", "country": "DE", "city": "Berlin",
+            "company_logo_url": "/loghi/greenhouse.png",
             "ats": "greenhouse", "source_type": "direct", "technologies": ["SAP", "Python"],
             "posted_at": "2026-11-29T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00",
             **({"work_mode": "remote"} if wave3 else {}),
@@ -192,7 +193,7 @@ class LandingSourceTest(unittest.TestCase):
                 "How teams use Nivult", "Delivery and limits by plan",
                 "48h request priority", "Slack &amp; email support",
                 "Unlimited missing-company requests &amp; custom sources",
-                "Query the live index", "Get free API key (500 credits)", "Also available on",
+                "Search the live job index", "Get free API key (500 credits)", "Also available on",
                 "https://apify.com/nivult/global-job-postings",
                 "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
                 'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"',
@@ -685,6 +686,10 @@ class LandingChromiumTest(unittest.TestCase):
                         page.wait_for_function("demoPayload?.data[0]?.title === 'Data Engineer 1'")
                         self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
                         self.assertEqual(page.locator("[data-demo-teaser]").count(), 2)
+                        page.wait_for_function("[...document.querySelectorAll('[data-company-logo]')].every(img => img.complete && img.naturalWidth > 0)")
+                        self.assertEqual(page.locator("[data-company-logo]").count(), 5)
+                        self.assertTrue(page.locator("[data-company-logo]").evaluate_all(
+                            "imgs => imgs.every(img => img.getAttribute('src') === '/loghi/greenhouse.png')"))
                         self.assertNotIn("CANARY", page.locator("#demo-json").inner_text())
                         self.assertEqual(page.locator("#tab-off").get_attribute("aria-selected"), "true")
                         self.assertIn("Search job titles", page.locator("#q").get_attribute("placeholder"))

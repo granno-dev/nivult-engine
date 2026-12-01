@@ -361,7 +361,7 @@
             "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DemoJobPage" },
               "example": {
-                "data": [{ "title": "Data Engineer", "company": "Example GmbH", "company_domain": "example.com", "country": "DE", "city": "Berlin", "ats": "greenhouse", "source_type": "direct", "technologies": ["Python", "Snowflake"], "posted_at": "2026-11-28T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00" }],
+                "data": [{ "title": "Data Engineer", "company": "Example GmbH", "company_domain": "example.com", "company_logo_url": "/loghi/greenhouse.png", "country": "DE", "city": "Berlin", "ats": "greenhouse", "source_type": "direct", "technologies": ["Python", "Snowflake"], "posted_at": "2026-11-28T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00" }],
                 "count_page": 1, "total": 128,
                 "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "recency": "30d", "posted_after": "2026-10-31T00:00:00+00:00" }, "limit": 5 }
               }
@@ -927,6 +927,7 @@
         "properties": {
           "title": { "type": "string" }, "company": { "type": "string" },
           "company_domain": { "type": "string" }, "country": { "type": "string" },
+          "company_logo_url": { "type": "string", "description": "Company logo resolved from the company profile; unsafe URLs are omitted" },
           "city": { "type": "string" }, "ats": { "type": "string" },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
           "technologies": { "type": "array", "maxItems": 5, "items": { "type": "string" } },

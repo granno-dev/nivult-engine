@@ -237,6 +237,8 @@ def job_dto(row: dict, wave3: bool) -> dict:
         "title": _text(source.get("title")),
         "company": clean_company_name(source.get("company")),
         "company_domain": _text(source.get("company_domain"), 255),
+        "company_logo_url": _logo_url(
+            source.get("company_logo_url") or source.get("logo") or source.get("logo_url")),
         "country": _text(source.get("country"), 2),
         "city": _text(source.get("city"), 160),
         "ats": _text(source.get("ats"), 64),
@@ -324,9 +326,23 @@ def jobs(params) -> dict:
     return _cached("jobs", filters, lambda: _load_jobs(filters))
 
 
+def _with_company_logos(rows: list[dict]) -> list[dict]:
+    references = sorted({f"{row['ats']}:{row['company_slug']}" for row in rows
+                         if row.get("ats") and row.get("company_slug")})
+    if not references:
+        return rows
+    profiles = dati.profili_aziende(references)
+    out = []
+    for row in rows:
+        profile = profiles.get(f"{row.get('ats')}:{row.get('company_slug')}") or {}
+        logo = profile.get("logo") or profile.get("logo_url")
+        out.append({**row, "company_logo_url": logo} if logo else row)
+    return out
+
+
 def _load_jobs(filters: dict) -> dict:
     wave3_path = bool(filters.get("remote_scope") or filters.get("geoname_id"))
     loader = vivo.demo_jobs if wave3_path else dati.demo_jobs
     rows, total, snapshot_date = loader(filters, filters["limit"])
     source = "postgres_wave3" if wave3_path else "daily_snapshot"
-    return _payload("jobs", filters, rows, total, snapshot_date, source)
+    return _payload("jobs", filters, _with_company_logos(rows), total, snapshot_date, source)
