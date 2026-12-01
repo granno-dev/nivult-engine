@@ -383,6 +383,9 @@ class OpenApiTest(unittest.TestCase):
             schema = OPENAPI["components"]["schemas"][schema_name]
             self.assertEqual(schema["properties"]["data"]["maxItems"], 5)
             self.assertEqual(schema["properties"]["count_page"]["maximum"], 5)
+            self.assertEqual(schema["properties"]["has_more"]["type"], "boolean")
+            self.assertIn("has_more", schema["required"])
+            self.assertNotIn("total", schema["properties"])
             self.assertFalse(schema["additionalProperties"])
             record = OPENAPI["components"]["schemas"][record_schema]
             self.assertFalse(record["additionalProperties"])
@@ -391,6 +394,8 @@ class OpenApiTest(unittest.TestCase):
                 self.assertNotIn(forbidden, record["properties"])
             example = self.response(path, "200")["content"]["application/json"]["example"]
             self.assertIs(example["meta"]["wave3_filters_enabled"], False)
+            self.assertIs(example["has_more"], True)
+            self.assertNotIn("total", example)
             self.assertIn("X-RateLimit-Remaining", self.response(path, "200")["headers"])
         job_text = json.dumps(OPENAPI["paths"]["/v1/demo/jobs"])
         self.assertIn("3000ms", job_text)

@@ -286,7 +286,7 @@ def _payload(kind: str, filters: dict, rows: list[dict], total: int,
     return {
         "data": data,
         "count_page": len(data),
-        "total": max(0, int(total)),
+        "has_more": max(0, int(total)) > len(data),
         "meta": {
             "source": source,
             "snapshot_date": snapshot_date,

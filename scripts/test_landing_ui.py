@@ -73,7 +73,7 @@ def demo_payload(kind: str, wave3: bool = False) -> dict:
         } for i in range(1, 7)]
         rows[-1]["title"] = "CANARY_JOB"
     return {
-        "data": rows, "count_page": 6, "total": 42,
+        "data": rows, "count_page": 6, "has_more": True,
         "meta": {"source": "daily_snapshot", "snapshot_date": "2026-11-30",
                  "wave3_filters_enabled": wave3, "filters": {}, "limit": 5},
     }
@@ -259,19 +259,21 @@ class LandingSourceTest(unittest.TestCase):
                         "mostraOfferte", "Preview the live index. Sign in", "Daily full-index export"):
             self.assertNotIn(removed, HTML)
         for marker in (
-                "d.data.slice(0,5)", "demoTeaser()+demoTeaser()",
+                "d.data.slice(0,5)", "demoTeaser(0)+demoTeaser(1)",
                 "d.meta?.wave3_filters_enabled===true", "shellQuote('limit=25')",
                 "shellQuote('X-Api-Key: YOUR_API_KEY')", "setVista('preview');cerca(true);",
                 'id="demo-work-wrap" class="demo-select" hidden',
                 'id="demo-recency-wrap" class="demo-select" hidden',
                 'aria-label="Live index results"', 'aria-live="polite"',
                 'data-company-logo', 'data-ats-logo', '/loghi-ats/', 'class="demo-select"',
-                "Showing ${rows.length} of ${numberFmt.format(total)}"):
+                "A slice of the live index · more results available"):
             self.assertIn(marker, HTML)
-        teaser = source("function demoTeaser()", "function shellQuote")
+        self.assertNotIn("d.total", HTML)
+        self.assertNotIn("numberFmt.format(total)", HTML)
+        teaser = source("function demoTeaser(index)", "function shellQuote")
         self.assertNotIn("demoPayload", teaser)
         self.assertNotIn("API key", teaser)
-        self.assertIn("██████", teaser)
+        self.assertIn("demo-teaser-shimmer", teaser)
         self.assertIn("classList.toggle('live-dot'", HTML)
         preview = source('<section id="panel-preview"', '</section>')
         self.assertEqual(preview.count('class="demo-skeleton '), 5)
@@ -620,10 +622,15 @@ class LandingChromiumTest(unittest.TestCase):
 
                         self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
                         self.assertEqual(page.locator("[data-demo-teaser]").count(), 2)
+                        self.assertEqual(page.locator("[data-demo-teaser]").all_inner_texts(), ["", ""])
+                        self.assertNotEqual(page.locator("[data-demo-teaser]").first.inner_html(),
+                                            page.locator("[data-demo-teaser]").last.inner_html())
                         self.assertEqual(page.evaluate("demoPayload.data.length"), 5)
                         self.assertIn("Acme 1", page.locator("#risultati").inner_text())
                         self.assertNotIn("CANARY", page.locator("#query-widget").inner_text())
-                        self.assertEqual(page.locator("#demo-showing").inner_text(), "Showing 5 of 42")
+                        self.assertEqual(page.locator("#demo-showing").inner_text(),
+                                         "A slice of the live index · more results available")
+                        self.assertEqual(page.locator("#demo-total").inner_text(), "Matching companies")
                         self.assertEqual(page.locator("#demo-fonte").inner_text().lower(), "live")
                         self.assertTrue(page.get_by_role("link", name="Get free API key (500 credits)").is_visible())
                         self.assertTrue(page.get_by_role("link", name="Explore API docs").is_visible())
@@ -788,7 +795,7 @@ class LandingChromiumTest(unittest.TestCase):
 
             def empty(route):
                 route.fulfill(status=200, content_type="application/json", body=json.dumps({
-                    "data": [], "count_page": 0, "total": 0,
+                    "data": [], "count_page": 0, "has_more": False,
                     "meta": {"source": "daily_snapshot", "snapshot_date": "2026-11-30",
                              "wave3_filters_enabled": False, "filters": {"q": "nothing"}, "limit": 5},
                 }))

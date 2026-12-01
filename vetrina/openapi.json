@@ -301,7 +301,7 @@
         "operationId": "demoCompanies",
         "tags": ["Public Demo"],
         "security": [],
-        "description": "Five real company records from the daily snapshot with an exact filtered total. No pagination or internal identifiers. Unknown parameters, cursor, page, offset and sort return 400. Responses include rate-limit status headers and Cache-Control: no-store.",
+        "description": "Five real company records from the daily snapshot with a boolean continuation flag instead of a filtered total. No pagination or internal identifiers. Unknown parameters, cursor, page, offset and sort return 400. Responses include rate-limit status headers and Cache-Control: no-store.",
         "parameters": [
           { "$ref": "#/components/parameters/DemoQuery" },
           { "$ref": "#/components/parameters/DemoTechnology" },
@@ -311,7 +311,7 @@
         ],
         "responses": {
           "200": {
-            "description": "At most five sanitized company records and the exact number of matches",
+            "description": "At most five sanitized company records and a has_more flag instead of the filtered total",
             "headers": {
               "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
               "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "19" } },
@@ -321,7 +321,7 @@
               "schema": { "$ref": "#/components/schemas/DemoCompanyPage" },
               "example": {
                 "data": [{ "company": "Example GmbH", "domain": "example.com", "logo_url": "/loghi/greenhouse.png", "country": "DE", "employee_range": "201-500", "ats": "greenhouse", "source_type": "direct", "active_postings_count": 18, "posted_30d_count": 6, "technologies": ["SAP", "Python"], "snapshot_date": "2026-11-30" }],
-                "count_page": 1, "total": 42,
+                "count_page": 1, "has_more": true,
                 "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "technology": ["sap"] }, "limit": 5 }
               }
             } }
@@ -338,7 +338,7 @@
         "operationId": "demoJobs",
         "tags": ["Public Demo"],
         "security": [],
-        "description": "Five real active postings with an exact filtered total. recency=7d or 30d maps to posted_after in the authenticated API. Work mode and other Wave 3 parameters require DEMO_WAVE3_FILTERS_ENABLED=true. Wave 3 PostgreSQL queries use a 3000ms statement timeout. No pagination, descriptions or internal identifiers.",
+        "description": "Five real active postings with a boolean continuation flag instead of a filtered total. recency=7d or 30d maps to posted_after in the authenticated API. Work mode and other Wave 3 parameters require DEMO_WAVE3_FILTERS_ENABLED=true. Wave 3 PostgreSQL queries use a 3000ms statement timeout. No pagination, descriptions or internal identifiers.",
         "parameters": [
           { "$ref": "#/components/parameters/DemoQuery" },
           { "$ref": "#/components/parameters/DemoTechnology" },
@@ -352,7 +352,7 @@
         ],
         "responses": {
           "200": {
-            "description": "At most five sanitized postings and the exact number of matches",
+            "description": "At most five sanitized postings and a has_more flag instead of the filtered total",
             "headers": {
               "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
               "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "19" } },
@@ -362,7 +362,7 @@
               "schema": { "$ref": "#/components/schemas/DemoJobPage" },
               "example": {
                 "data": [{ "title": "Data Engineer", "company": "Example GmbH", "company_domain": "example.com", "company_logo_url": "/loghi/greenhouse.png", "country": "DE", "city": "Berlin", "ats": "greenhouse", "source_type": "direct", "technologies": ["Python", "Snowflake"], "posted_at": "2026-11-28T09:00:00+00:00", "last_seen_at": "2026-11-30T05:00:00+00:00" }],
-                "count_page": 1, "total": 128,
+                "count_page": 1, "has_more": true,
                 "meta": { "source": "daily_snapshot", "snapshot_date": "2026-11-30", "wave3_filters_enabled": false, "filters": { "recency": "30d", "posted_after": "2026-10-31T00:00:00+00:00" }, "limit": 5 }
               }
             } }
@@ -938,22 +938,22 @@
         }
       },
       "DemoCompanyPage": {
-        "type": "object", "required": ["data", "count_page", "total", "meta"],
+        "type": "object", "required": ["data", "count_page", "has_more", "meta"],
         "additionalProperties": false,
         "properties": {
           "data": { "type": "array", "maxItems": 5, "items": { "$ref": "#/components/schemas/DemoCompany" } },
           "count_page": { "type": "integer", "minimum": 0, "maximum": 5 },
-          "total": { "type": "integer", "minimum": 0 },
+          "has_more": { "type": "boolean", "description": "Whether additional matches exist; the filtered total is deliberately not exposed" },
           "meta": { "$ref": "#/components/schemas/DemoMeta" }
         }
       },
       "DemoJobPage": {
-        "type": "object", "required": ["data", "count_page", "total", "meta"],
+        "type": "object", "required": ["data", "count_page", "has_more", "meta"],
         "additionalProperties": false,
         "properties": {
           "data": { "type": "array", "maxItems": 5, "items": { "$ref": "#/components/schemas/DemoJob" } },
           "count_page": { "type": "integer", "minimum": 0, "maximum": 5 },
-          "total": { "type": "integer", "minimum": 0 },
+          "has_more": { "type": "boolean", "description": "Whether additional matches exist; the filtered total is deliberately not exposed" },
           "meta": { "$ref": "#/components/schemas/DemoMeta" }
         }
       },

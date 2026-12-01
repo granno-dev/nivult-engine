@@ -98,7 +98,7 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert response.status_code == 200
     payload = response.json()
     assert payload["count_page"] == len(payload["data"]) == 5
-    assert payload["total"] == 7
+    assert payload["has_more"] is True
     assert [row["company"] for row in payload["data"]] == [
         "Acme 07", "Acme 06", "Acme 05", "Acme 04", "Acme 03"]
     assert payload["data"][0]["domain"] == "acme7.example"
@@ -112,7 +112,7 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert response.headers["X-RateLimit-Limit"] == "20"
     assert response.headers["X-RateLimit-Remaining"] == "19"
     forbidden = {"id", "company_slug", "description", "recruiter", "contact_email",
-                 "url", "next_cursor", "reveal_token", "reveal_group"}
+                 "url", "next_cursor", "reveal_token", "reveal_group", "total"}
     assert _all_keys(payload).isdisjoint(forbidden)
     assert "private@example.com" not in response.text
     assert live_demo.get("/v1/demo/companies?limit=1").json()["count_page"] == 1
@@ -122,7 +122,8 @@ def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
     first = live_demo.get("/v1/demo/jobs")
     assert first.status_code == 200
     payload = first.json()
-    assert payload["count_page"] == 5 and payload["total"] == 7
+    assert payload["count_page"] == 5 and payload["has_more"] is True
+    assert "total" not in payload
     assert [row["title"] for row in payload["data"]] == [
         "Data Engineer 1", "Data Engineer 2", "Data Engineer 3",
         "Data Engineer 4", "Data Engineer 5"]
@@ -152,7 +153,7 @@ def test_filters_allow_two_technologies_one_country_and_one_ats(live_demo):
         "/v1/demo/companies?technology=SAP,Python&country=DE&ats=greenhouse")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == payload["count_page"] == 2
+    assert payload["count_page"] == 2 and payload["has_more"] is False
     assert payload["meta"]["filters"] == {
         "technology": ["sap", "python"], "country": "DE", "ats": "greenhouse"}
     assert all(row["country"] == "DE" and row["ats"] == "greenhouse"
@@ -163,7 +164,7 @@ def test_recency_maps_to_posted_after(live_demo):
     response = live_demo.get("/v1/demo/jobs?recency=7d&limit=5")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 6
+    assert payload["has_more"] is True
     assert payload["meta"]["filters"]["recency"] == "7d"
     datetime.fromisoformat(payload["meta"]["filters"]["posted_after"])
     with pytest.raises(ValueError, match="recency"):
@@ -244,7 +245,7 @@ def test_wave3_is_off_by_default_and_work_mode_uses_real_remote(monkeypatch, liv
     assert response.status_code == 200
     payload = response.json()
     assert payload["meta"]["wave3_filters_enabled"] is True
-    assert payload["total"] == 3
+    assert payload["has_more"] is False
     assert all(row["work_mode"] == "remote" for row in payload["data"])
 
 
