@@ -28,6 +28,7 @@ def _parole(testo: str) -> int:
     body = testo.split("<body", 1)[-1]
     body = re.sub(r"<(script|style)\b.*?</\1>", " ", body, flags=re.DOTALL | re.IGNORECASE)
     body = re.sub(r"<(nav|footer)\b.*?</\1>", " ", body, flags=re.DOTALL | re.IGNORECASE)
+    body = re.sub(r'<a href="#main-content".*?</a>', " ", body, flags=re.DOTALL)
     plain = html.unescape(re.sub(r"<[^>]+>", " ", body))
     return len(re.findall(r"\b[\w’'-]+\b", plain))
 
@@ -46,6 +47,14 @@ def test_template_comune_social_e_conversione():
     assert '<meta name="twitter:card" content="summary_large_image">' in pagina
     assert 'href="/#query-widget"' in pagina
     assert 'href="/account"' in pagina
+    assert '<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">' in pagina
+    assert 'aria-label="Primary navigation"' in pagina
+    assert 'href="#main-content"' in pagina and "Skip to main content" in pagina
+    assert '<main id="main-content">' in pagina
+    assert '<div class="hidden lg:flex items-center gap-6">' in pagina
+    assert '<details class="lg:hidden relative">' in pagina
+    assert '>Pricing</a>' in pagina and '>API docs</a>' in pagina
+    assert 'width="1684" height="512"' in pagina
 
 
 def test_dataset_ats_appartiene_all_hub():
@@ -146,10 +155,15 @@ def test_quattro_landing_hanno_contratto_statico_e_jsonld(tmp_path):
         assert 'href="/ats/' in text
         assert '<main id="main-content">' in text
         assert '<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">' in text
-        assert '<details class="sm:hidden relative">' in text
+        assert '<details class="lg:hidden relative">' in text
         assert '>Try live</a>' in text
         assert f'data-copy-target="curl-{slug}"' in text
+        assert f'data-copy-target="response-{slug}"' in text
         assert "Example JSON response" in text
+        assert '<div class="overflow-x-auto">' in text
+        assert '<th scope="col" class="px-5 py-3">Field</th>' in text
+        assert '<th scope="col" class="px-5 py-3">Role in workflow</th>' in text
+        assert text.count('<th scope="row"') == len(edit["filters"])
         assert "Provenance &amp; data methodology" in text
         assert "Editorial review:" not in text
         assert "Book a 15-min walk-through" in text
@@ -163,12 +177,28 @@ def test_quattro_landing_hanno_contratto_statico_e_jsonld(tmp_path):
         blocks = re.findall(
             r'<script type="application/ld\+json">\s*(.*?)\s*</script>', text, re.DOTALL)
         graph = json.loads(blocks[0])["@graph"]
-        assert {x["@type"] for x in graph} == {"WebPage", "Service", "BreadcrumbList"}
+        assert {x["@type"] for x in graph} == {
+            "Organization", "WebSite", "WebPage", "Service", "BreadcrumbList"}
+        canonical = f"https://nivult.com/solutions/{slug}/"
+        organization = next(x for x in graph if x["@type"] == "Organization")
+        website = next(x for x in graph if x["@type"] == "WebSite")
         webpage = next(x for x in graph if x["@type"] == "WebPage")
         service = next(x for x in graph if x["@type"] == "Service")
+        breadcrumb = next(x for x in graph if x["@type"] == "BreadcrumbList")
+        assert organization == {"@type": "Organization",
+                                "@id": "https://nivult.com/#organization",
+                                "name": "Nivult", "url": "https://nivult.com",
+                                "logo": "https://nivult.com/brand/nivult-n.svg"}
+        assert website["@id"] == "https://nivult.com/#website"
+        assert website["publisher"] == {"@id": organization["@id"]}
+        assert webpage["@id"] == f"{canonical}#webpage"
+        assert webpage["isPartOf"] == {"@id": website["@id"]}
+        assert webpage["mainEntity"] == {"@id": service["@id"]}
+        assert webpage["breadcrumb"] == {"@id": breadcrumb["@id"]}
         assert webpage["dateModified"] == edit["updated_at"] == SOLUTIONS_LASTMOD
-        assert service["provider"] == {"@type": "Organization", "name": "Nivult",
-                                       "url": "https://nivult.com"}
+        assert service["@id"] == f"{canonical}#service"
+        assert service["provider"] == {"@id": organization["@id"]}
+        assert breadcrumb["@id"] == f"{canonical}#breadcrumb"
         assert "FAQPage" not in text
 
 
@@ -191,15 +221,36 @@ def test_hub_solutions_collection_e_formati(tmp_path):
     text = (tmp_path / "solutions/index.html").read_text()
     assert '<main id="main-content">' in text
     assert 'aria-label="Breadcrumb"' in text
+    assert text.count("Explore workflow →") == 4
+    assert "Book a 15-min walk-through" in text
     for formato in ("REST API", "Filtered JSONL Exports", "Daily Delta Feed"):
         assert formato in text
     blocks = re.findall(
         r'<script type="application/ld\+json">\s*(.*?)\s*</script>', text, re.DOTALL)
     graph = json.loads(blocks[0])["@graph"]
-    assert {x["@type"] for x in graph} == {"CollectionPage", "ItemList", "BreadcrumbList"}
+    assert {x["@type"] for x in graph} == {
+        "Organization", "WebSite", "CollectionPage", "ItemList", "BreadcrumbList"}
+    collection = next(x for x in graph if x["@type"] == "CollectionPage")
     items = next(x for x in graph if x["@type"] == "ItemList")
+    breadcrumb = next(x for x in graph if x["@type"] == "BreadcrumbList")
+    assert collection["@id"] == "https://nivult.com/solutions/#webpage"
+    assert collection["isPartOf"] == {"@id": "https://nivult.com/#website"}
+    assert collection["mainEntity"] == {"@id": items["@id"]}
+    assert collection["breadcrumb"] == {"@id": breadcrumb["@id"]}
+    assert items["@id"] == "https://nivult.com/solutions/#solutions"
     assert items["numberOfItems"] == 4
     assert len(items["itemListElement"]) == 4
+    assert breadcrumb["@id"] == "https://nivult.com/solutions/#breadcrumb"
+
+
+def test_faq_e_provenance_sono_distinte_per_workflow():
+    solutions = list(carica_editoriali(DATI, "solutions.json").values())
+    provenance = [v["coverage_note"] for v in solutions]
+    domande = [f["q"] for v in solutions for f in v["faqs"]]
+    assert len(provenance) == len(set(provenance)) == 4
+    assert len(domande) == len(set(domande)) == 16
+    assert all(len(v["faqs"]) == 4 for v in solutions)
+
 
 def test_refresh_offline_preserva_contenuto_ats_ed_e_idempotente():
     originale = (ROOT / "vetrina/ats/greenhouse/index.html").read_text()
@@ -209,6 +260,11 @@ def test_refresh_offline_preserva_contenuto_ats_ed_e_idempotente():
         re.search(r"[\d,]+ live postings right now", originale).group(0)
     assert OG_IMAGE in aggiornato
     assert 'href="/#query-widget"' in aggiornato
+    assert "max-image-preview:large" in aggiornato
+    assert aggiornato.count('width="1684" height="512"') == 2
+    assert ">API docs</a>" in aggiornato
+    assert aggiornato.count('<main id="main-content">') == 1
+    assert aggiornato.count("</main>") == 1
     assert '"@id": "https://nivult.com/ats/"' in aggiornato
     assert _rinfresca_ats_statico(aggiornato) == aggiornato
 

@@ -43,6 +43,7 @@ def _visible_words(text: str) -> int:
     body = text.split("<body", 1)[-1]
     body = re.sub(r"<(script|style)\b.*?</\1>", " ", body, flags=re.DOTALL | re.IGNORECASE)
     body = re.sub(r"<(nav|footer)\b.*?</\1>", " ", body, flags=re.DOTALL | re.IGNORECASE)
+    body = re.sub(r'<a href="#main-content".*?</a>', " ", body, flags=re.DOTALL)
     plain = html.unescape(re.sub(r"<[^>]+>", " ", body))
     return len(re.findall(r"\b[\w’'-]+\b", plain))
 
@@ -74,6 +75,19 @@ def main() -> int:
         check('name="twitter:image"' in text, f"{label}: twitter:image mancante")
         check('href="/#query-widget"' in text, f"{label}: live query CTA mancante")
         check('href="/account"' in text, f"{label}: account CTA mancante")
+        check('<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">' in text,
+              f"{label}: meta robots avanzato mancante")
+        check('aria-label="Primary navigation"' in text, f"{label}: navigation label mancante")
+        check("Skip to main content" in text, f"{label}: skip-link mancante")
+        check(text.count('<main id="main-content">') == 1 and text.count("</main>") == 1,
+              f"{label}: main non bilanciato")
+        check('<div class="hidden lg:flex items-center gap-6">' in text
+              and '<details class="lg:hidden relative">' in text,
+              f"{label}: breakpoint tablet non aggiornato")
+        check(text.count('width="1684" height="512"') == 2,
+              f"{label}: dimensioni logo navbar/footer mancanti")
+        check('<li><a href="/docs/" class="hover:text-white transition">API docs</a></li>' in text,
+              f"{label}: API docs footer mancante")
 
     files = sorted((root / "ats").glob("*/index.html"))
     check(bool(files), "nessuna pagina ATS trovata")
@@ -207,17 +221,36 @@ def main() -> int:
     solutions = json.loads((args.dati / "solutions.json").read_text(encoding="utf-8"))["voci"]
     editorial_solutions = {v["slug"]: v for v in solutions}
     check(set(editorial_solutions) == set(SOLUTION_SLUGS), "editoriali solutions non allineati")
+    provenance = [v["coverage_note"] for v in solutions]
+    domande = [f["q"] for v in solutions for f in v["faqs"]]
+    check(len(set(provenance)) == 4, "provenance solutions duplicate")
+    check(len(domande) == len(set(domande)) == 16, "FAQ solutions duplicate")
     hub_solutions = (root / "solutions/index.html").read_text(encoding="utf-8")
     social(hub_solutions, "hub solutions")
     check('aria-label="Breadcrumb"' in hub_solutions, "hub solutions: breadcrumb mancante")
     check('<main id="main-content">' in hub_solutions, "hub solutions: main mancante")
+    check(hub_solutions.count("Explore workflow →") == 4,
+          "hub solutions: link Explore workflow mancanti")
+    check("Book a 15-min walk-through" in hub_solutions, "hub solutions: CTA finale mancante")
     for formato in ("REST API", "Filtered JSONL Exports", "Daily Delta Feed"):
         check(formato in hub_solutions, f"hub solutions: formato {formato} mancante")
     hub_blocks = _jsonld(hub_solutions)
     hub_graph = next((b.get("@graph") for b in hub_blocks if b.get("@graph")), [])
     hub_types = {b.get("@type") for b in hub_graph}
-    check(hub_types == {"CollectionPage", "ItemList", "BreadcrumbList"},
-          "hub solutions: CollectionPage + ItemList mancanti")
+    check(hub_types == {"Organization", "WebSite", "CollectionPage", "ItemList", "BreadcrumbList"},
+          "hub solutions: entity graph incompleto")
+    collection = next((b for b in hub_graph if b.get("@type") == "CollectionPage"), {})
+    items = next((b for b in hub_graph if b.get("@type") == "ItemList"), {})
+    hub_breadcrumb = next((b for b in hub_graph if b.get("@type") == "BreadcrumbList"), {})
+    check(collection.get("@id") == "https://nivult.com/solutions/#webpage"
+          and collection.get("isPartOf") == {"@id": "https://nivult.com/#website"},
+          "hub solutions: CollectionPage non collegata al WebSite")
+    check(collection.get("mainEntity") == {"@id": items.get("@id")}
+          and items.get("@id") == "https://nivult.com/solutions/#solutions",
+          "hub solutions: ItemList non collegato")
+    check(collection.get("breadcrumb") == {"@id": hub_breadcrumb.get("@id")}
+          and hub_breadcrumb.get("@id") == "https://nivult.com/solutions/#breadcrumb",
+          "hub solutions: breadcrumb non collegato")
     for slug, edit in editorial_solutions.items():
         file = root / "solutions" / slug / "index.html"
         check(file.exists(), f"solutions {slug}: HTML mancante")
@@ -233,12 +266,19 @@ def main() -> int:
         check('<main id="main-content">' in text, f"solutions {slug}: main mancante")
         check('<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">' in text,
               f"solutions {slug}: favicon mancante")
-        check('<details class="sm:hidden relative">' in text and ">Try live</a>" in text,
+        check('<details class="lg:hidden relative">' in text and ">Try live</a>" in text,
               f"solutions {slug}: navigazione mobile incompleta")
-        check(f'data-copy-target="curl-{slug}"' in text, f"solutions {slug}: Copy mancante")
+        check(f'data-copy-target="curl-{slug}"' in text, f"solutions {slug}: Copy curl mancante")
+        check(f'data-copy-target="response-{slug}"' in text,
+              f"solutions {slug}: Copy JSON mancante")
         check("Example JSON response" in text, f"solutions {slug}: risposta JSON mancante")
         check(10 <= len(edit["response_example"].splitlines()) <= 14,
               f"solutions {slug}: risposta JSON fuori intervallo 10-14 righe")
+        check('<div class="overflow-x-auto">' in text
+              and '<th scope="col" class="px-5 py-3">Field</th>' in text
+              and '<th scope="col" class="px-5 py-3">Role in workflow</th>' in text
+              and text.count('<th scope="row"') == len(edit["filters"]),
+              f"solutions {slug}: tabella responsive/accessibile incompleta")
         check("Provenance &amp; data methodology" in text,
               f"solutions {slug}: box provenance mancante")
         check("Editorial review:" not in text, f"solutions {slug}: nota interna visibile")
@@ -251,16 +291,31 @@ def main() -> int:
         blocks = _jsonld(text)
         graph = next((b.get("@graph") for b in blocks if b.get("@graph")), [])
         types = {b.get("@type") for b in graph}
-        check(types == {"WebPage", "Service", "BreadcrumbList"},
-              f"solutions {slug}: JSON-LD incompleto")
+        check(types == {"Organization", "WebSite", "WebPage", "Service", "BreadcrumbList"},
+              f"solutions {slug}: entity graph incompleto")
         check("FAQPage" not in types, f"solutions {slug}: FAQPage non consentito")
+        canonical = f"https://nivult.com/solutions/{slug}/"
+        organization = next((b for b in graph if b.get("@type") == "Organization"), {})
+        website = next((b for b in graph if b.get("@type") == "WebSite"), {})
         webpage = next((b for b in graph if b.get("@type") == "WebPage"), {})
         service = next((b for b in graph if b.get("@type") == "Service"), {})
+        breadcrumb = next((b for b in graph if b.get("@type") == "BreadcrumbList"), {})
+        check(organization.get("@id") == "https://nivult.com/#organization"
+              and organization.get("logo") == "https://nivult.com/brand/nivult-n.svg"
+              and website.get("publisher") == {"@id": organization.get("@id")},
+              f"solutions {slug}: Organization/WebSite non collegati")
+        check(webpage.get("@id") == f"{canonical}#webpage"
+              and webpage.get("isPartOf") == {"@id": website.get("@id")}
+              and webpage.get("mainEntity") == {"@id": service.get("@id")}
+              and webpage.get("breadcrumb") == {"@id": breadcrumb.get("@id")},
+              f"solutions {slug}: WebPage non collegata")
         check(webpage.get("dateModified") == edit["updated_at"],
               f"solutions {slug}: dateModified editoriale errato")
-        check(service.get("provider", {}).get("name") == "Nivult"
-              and service.get("provider", {}).get("@type") == "Organization",
-              f"solutions {slug}: Service.provider errato")
+        check(service.get("@id") == f"{canonical}#service"
+              and service.get("provider") == {"@id": organization.get("@id")},
+              f"solutions {slug}: Service.provider non collegato")
+        check(breadcrumb.get("@id") == f"{canonical}#breadcrumb",
+              f"solutions {slug}: BreadcrumbList @id errato")
 
     sitemap_sito = _sitemap(root / "sitemap-sito.xml")
     required_sito = {"https://nivult.com/docs/", "https://nivult.com/solutions/"} | {

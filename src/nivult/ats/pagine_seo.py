@@ -443,10 +443,10 @@ def carica_editoriali(cartella: Path, nome: str) -> dict[str, dict]:
 # pagine stanno in sottodirectory e i relativi si romperebbero.
 
 _NAV = """
-<nav class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 sm:gap-8">
-    <a href="/"><img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
-    <div class="hidden sm:flex items-center gap-8">
+<nav aria-label="Primary navigation" class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 lg:gap-8">
+    <a href="/"><img src="/brand/nivult.svg" alt="Nivult" width="1684" height="512" class="h-6 w-auto"></a>
+    <div class="hidden lg:flex items-center gap-6">
       <a href="/#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
       <a href="/#changes" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Changes</a>
       <a href="/#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
@@ -456,20 +456,22 @@ _NAV = """
       <a href="/solutions/" class="text-sm font-semibold __SOLUTIONS_CLASS__ transition">Solutions</a>
     </div>
     <div class="flex-1"></div>
-    <a href="/#query-widget" class="sm:hidden rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-bold text-white">Try live</a>
-    <details class="sm:hidden relative">
+    <a href="/#query-widget" class="lg:hidden rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-bold text-white">Try live</a>
+    <details class="lg:hidden relative">
       <summary class="cursor-pointer list-none rounded-lg border border-slate-900/10 bg-white px-3 py-2 text-[12px] font-bold text-slate-600">Menu</summary>
       <div class="absolute right-0 top-11 w-52 rounded-xl border border-slate-900/10 bg-white p-3 shadow-xl">
         <a href="/#data" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Data & coverage</a>
         <a href="/#api" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API</a>
+        <a href="/#pricing" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Pricing</a>
+        <a href="/docs/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API docs</a>
         <a href="/ats/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">ATS coverage</a>
         <a href="/solutions/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Solutions</a>
         <a href="/account" class="block rounded-lg px-3 py-2 text-sm font-semibold text-brand-600 hover:bg-brand-50">Sign in / trial key</a>
       </div>
     </details>
     <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
-    <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
-    <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
+    <a href="/account" class="hidden lg:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
+    <a href="/account" class="hidden lg:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
 </nav>
 """
@@ -484,12 +486,13 @@ def _nav(canonical: str) -> str:
             .replace("__SOLUTIONS_CLASS__", attivo if solutions else inattivo))
 
 _FOOTER = """
+</main>
 <footer class="relative overflow-hidden bg-slate-950 text-slate-400">
   <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
   <div class="relative max-w-7xl mx-auto px-6 py-16">
     <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
-        <img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
+        <img src="/brand/nivult.svg" alt="Nivult" width="1684" height="512" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
         <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">The hiring market, measured at the source. Every field carries its provenance.</p>
       </div>
       <div>
@@ -500,6 +503,7 @@ _FOOTER = """
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
           <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
+          <li><a href="/docs/" class="hover:text-white transition">API docs</a></li>
         </ul>
       </div>
       <div>
@@ -562,6 +566,7 @@ def _testa(title: str, description: str, canonical: str,
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description)}">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <link rel="canonical" href="{canonical}">
 <link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
 {social}
@@ -595,7 +600,9 @@ summary::-webkit-details-marker {{ display:none; }}
 {blocchi}
 </head>
 <body class="bg-paper text-slate-900 font-sans antialiased">
-{nav}"""
+<a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-white focus:px-4 focus:py-3 focus:font-bold focus:text-brand-600 focus:shadow-lg">Skip to main content</a>
+{nav}
+<main id="main-content">"""
 
 
 def _codebox(etichetta: str, contenuto: str) -> str:
@@ -629,8 +636,8 @@ def _pre_json(obj: dict, etichetta: str) -> str:
 
 # ── JSON-LD ────────────────────────────────────────────────────────────────
 
-def _ld_breadcrumb(voci: list[tuple[str, str]]) -> dict:
-    return {
+def _ld_breadcrumb(voci: list[tuple[str, str]], identifier: str | None = None) -> dict:
+    data = {
         "@type": "BreadcrumbList",
         "itemListElement": [
             {"@type": "ListItem", "position": i + 1,
@@ -638,6 +645,19 @@ def _ld_breadcrumb(voci: list[tuple[str, str]]) -> dict:
             for i, (nome, url) in enumerate(voci)
         ],
     }
+    if identifier:
+        data["@id"] = identifier
+    return data
+
+
+def _ld_entita_base() -> list[dict]:
+    organization = f"{SITO}/#organization"
+    return [
+        {"@type": "Organization", "@id": organization, "name": "Nivult", "url": SITO,
+         "logo": f"{SITO}/brand/nivult-n.svg"},
+        {"@type": "WebSite", "@id": f"{SITO}/#website", "name": "Nivult",
+         "url": f"{SITO}/", "publisher": {"@id": organization}},
+    ]
 
 
 def _ld_faq(faq: list[dict]) -> dict:
@@ -1331,11 +1351,30 @@ def pagina_hub_jobboard(voci: list[dict]) -> str:
 def _codebox_copy(etichetta: str, contenuto: str, target: str) -> str:
     return f"""<div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg min-w-0">
   <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5 shrink-0"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
     <span class="font-mono text-[11.5px] text-slate-500">{html.escape(etichetta)}</span>
     <button type="button" data-copy-target="{target}" class="ml-auto rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-300 hover:bg-white/20 transition">Copy</button>
   </div>
   <pre id="{target}" class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{html.escape(contenuto)}</pre>
 </div>"""
+
+
+_SOLUTIONS_CTA = """
+<section class="pb-16">
+  <div class="max-w-5xl mx-auto px-6">
+    <div class="rounded-3xl bg-slate-950 p-8 sm:p-10 text-white shadow-xl">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-400">Build your first workflow</p>
+      <h2 class="mt-3 text-3xl font-black tracking-tight">See the data on your target market</h2>
+      <p class="mt-3 max-w-2xl text-[15px] text-slate-300 leading-relaxed">Run a live query, validate the API with trial credits or review your use case with the Nivult team.</p>
+      <div class="mt-7 flex flex-col sm:flex-row flex-wrap gap-3.5">
+        <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 px-6 py-3 text-center font-bold text-white transition">Try live query</a>
+        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with 500 free credits</a>
+        <a href="/booking" class="rounded-xl border border-white/20 px-6 py-3 text-center font-bold text-white hover:bg-white/10 transition">Book a 15-min walk-through</a>
+      </div>
+    </div>
+  </div>
+</section>
+"""
 
 
 def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
@@ -1344,17 +1383,20 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
     ld = [{
         "@context": "https://schema.org",
         "@graph": [
-            {"@type": "WebPage", "name": edit["title"],
-             "description": edit["description"], "url": canonical,
-             "datePublished": edit["updated_at"],
-             "dateModified": edit["updated_at"]},
-            {"@type": "Service", "name": nome,
+            *_ld_entita_base(),
+            {"@type": "WebPage", "@id": f"{canonical}#webpage",
+             "name": edit["title"], "description": edit["description"], "url": canonical,
+             "datePublished": edit["updated_at"], "dateModified": edit["updated_at"],
+             "isPartOf": {"@id": f"{SITO}/#website"},
+             "mainEntity": {"@id": f"{canonical}#service"},
+             "breadcrumb": {"@id": f"{canonical}#breadcrumb"}},
+            {"@type": "Service", "@id": f"{canonical}#service", "name": nome,
              "description": edit["description"], "url": canonical,
              "serviceType": edit["short_name"],
-             "provider": {"@type": "Organization", "name": "Nivult", "url": SITO}},
+             "provider": {"@id": f"{SITO}/#organization"}},
             _ld_breadcrumb([("Home", f"{SITO}/"),
                             ("B2B solutions", f"{SITO}/solutions/"),
-                            (nome, canonical)]),
+                            (nome, canonical)], f"{canonical}#breadcrumb"),
         ],
     }]
     scenari = "".join(f"""
@@ -1367,7 +1409,7 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
         f'<p class="mt-4 text-[16px] text-slate-600 leading-relaxed">{html.escape(p)}</p>'
         for p in edit["workflow"])
     righe = "".join(
-        f'<tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">{html.escape(f["field"])}</th>'
+        f'<tr><th scope="row" class="whitespace-nowrap px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">{html.escape(f["field"])}</th>'
         f'<td class="px-5 py-3.5 text-[14px] text-slate-600">{html.escape(f["use"])}</td></tr>'
         for f in edit["filters"])
     fonti = "".join(
@@ -1382,9 +1424,9 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
         <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">{html.escape(f["a"])}</p>
       </article>""" for f in edit["faqs"])
     curl_box = _codebox_copy(edit["snippet_title"], edit["snippet"], f"curl-{slug}")
-    response_box = _codebox("Example JSON response", edit["response_example"])
+    response_box = _codebox_copy("Example JSON response", edit["response_example"],
+                                 f"response-{slug}")
     return (_testa(edit["title"], edit["description"], canonical, ld) + f"""
-<main id="main-content">
 <header class="pt-28 pb-14 relative overflow-hidden">
   <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
   <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
@@ -1429,7 +1471,14 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
         <p class="text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
-        <table class="w-full"><tbody class="divide-y divide-slate-100">{righe}</tbody></table>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[480px]">
+            <thead class="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500">
+              <tr><th scope="col" class="px-5 py-3">Field</th><th scope="col" class="px-5 py-3">Role in workflow</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">{righe}</tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -1463,26 +1512,11 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
       <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600">Provenance &amp; data methodology</p>
       <h2 class="mt-3 text-2xl font-black tracking-tight">Evidence your team can inspect</h2>
       <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["coverage_note"])}</p>
-      <p class="mt-3 text-[14px] text-slate-500 leading-relaxed">Nivult reads supported employer systems and public sources daily, normalizes business fields and preserves source URLs. Active postings are tracked through source observations, with closures recorded when they leave the source.</p>
     </div>
   </div>
 </section>
 
-<section class="pb-16">
-  <div class="max-w-5xl mx-auto px-6">
-    <div class="rounded-3xl bg-slate-950 p-8 sm:p-10 text-white shadow-xl">
-      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-400">Build your first workflow</p>
-      <h2 class="mt-3 text-3xl font-black tracking-tight">See the data on your target market</h2>
-      <p class="mt-3 max-w-2xl text-[15px] text-slate-300 leading-relaxed">Run a live query, validate the API with trial credits or review your use case with the Nivult team.</p>
-      <div class="mt-7 flex flex-col sm:flex-row flex-wrap gap-3.5">
-        <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 px-6 py-3 text-center font-bold text-white transition">Try live query</a>
-        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with 500 free credits</a>
-        <a href="/booking" class="rounded-xl border border-white/20 px-6 py-3 text-center font-bold text-white hover:bg-white/10 transition">Book a 15-min walk-through</a>
-      </div>
-    </div>
-  </div>
-</section>
-</main>
+{_SOLUTIONS_CTA}
 <script>
 document.querySelectorAll('[data-copy-target]').forEach(button => {{
   button.addEventListener('click', async () => {{
@@ -1504,26 +1538,30 @@ def pagina_hub_soluzioni(voci: list[dict]) -> str:
     description = ("Explore technographics, B2B account signals, recruiting "
                    "intelligence and structured job market data workflows.")
     ld = [{"@context": "https://schema.org", "@graph": [
-        {"@type": "CollectionPage", "name": title, "description": description,
-         "url": canonical, "datePublished": SOLUTIONS_LASTMOD,
-         "dateModified": SOLUTIONS_LASTMOD,
-         "mainEntity": {"@id": f"{canonical}#solutions"}},
+        *_ld_entita_base(),
+        {"@type": "CollectionPage", "@id": f"{canonical}#webpage",
+         "name": title, "description": description, "url": canonical,
+         "datePublished": SOLUTIONS_LASTMOD, "dateModified": SOLUTIONS_LASTMOD,
+         "isPartOf": {"@id": f"{SITO}/#website"},
+         "mainEntity": {"@id": f"{canonical}#solutions"},
+         "breadcrumb": {"@id": f"{canonical}#breadcrumb"}},
         {"@type": "ItemList", "@id": f"{canonical}#solutions",
          "numberOfItems": len(voci),
          "itemListElement": [
              {"@type": "ListItem", "position": i + 1, "name": v["name"],
               "url": f"{SITO}/solutions/{v['slug']}/"}
              for i, v in enumerate(voci)]},
-        _ld_breadcrumb([("Home", f"{SITO}/"), ("B2B solutions", canonical)]),
+        _ld_breadcrumb([("Home", f"{SITO}/"), ("B2B solutions", canonical)],
+                       f"{canonical}#breadcrumb"),
     ]}]
     carte = "".join(f"""
       <a href="/solutions/{v["slug"]}/" class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm hover:border-brand-500/40 transition block">
         <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600">{html.escape(v["eyebrow"])}</p>
         <h2 class="mt-3 text-2xl font-black tracking-tight">{html.escape(v["name"])}</h2>
         <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(v["description"])}</p>
+        <span class="mt-5 inline-block text-[14px] font-bold text-brand-600">Explore workflow →</span>
       </a>""" for v in voci)
     return (_testa(title, description, canonical, ld) + f"""
-<main id="main-content">
 <header class="pt-28 pb-14">
   <div class="max-w-6xl mx-auto px-6">
     <nav class="text-[13px] font-semibold text-slate-400 mb-6" aria-label="Breadcrumb">
@@ -1557,7 +1595,7 @@ def pagina_hub_soluzioni(voci: list[dict]) -> str:
     <p class="mt-6 text-[14px]"><a href="/docs/" class="text-brand-600 font-semibold hover:underline">Compare endpoints and response fields in the API documentation →</a></p>
   </div>
 </section>
-</main>
+{_SOLUTIONS_CTA}
 """ + _FOOTER + "\n</body>\n</html>\n")
 
 
@@ -1665,19 +1703,33 @@ def _rinfresca_ats_statico(testo: str) -> str:
     descrizione = html.unescape(re.search(
         r'<meta name="description" content="(.*?)">', testo, re.DOTALL).group(1))
     canonical = re.search(r'<link rel="canonical" href="(.*?)">', testo).group(1)
+    if '<meta name="robots"' not in testo:
+        testo = re.sub(r'(<meta name="description" content="[^"]*">)',
+                       r'\1\n<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">',
+                       testo, count=1)
     if '<link rel="icon"' not in testo:
         testo = testo.replace(
             f'<link rel="canonical" href="{canonical}">',
             f'<link rel="canonical" href="{canonical}">\n'
             '<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">', 1)
+    if "Skip to main content" not in testo:
+        testo = re.sub(r'(<body\b[^>]*>)',
+                       r'\1\n<a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-white focus:px-4 focus:py-3 focus:font-bold focus:text-brand-600 focus:shadow-lg">Skip to main content</a>',
+                       testo, count=1)
     inizio = testo.index('<meta property="og:title"')
     fine = testo.index('<script src="/vendor/tailwind.js"></script>', inizio)
     testo = (testo[:inizio] + _meta_social(titolo, descrizione, canonical)
              + "\n" + testo[fine:])
-    testo, n = re.subn(r'<nav class="fixed top-0.*?</nav>',
+    testo, n = re.subn(r'<nav\b[^>]*class="fixed top-0.*?</nav>',
                        lambda _: _nav(canonical).strip(), testo, count=1, flags=re.DOTALL)
     if n != 1:
         raise ValueError("navigation ATS non trovata")
+    if '<main id="main-content">' not in testo:
+        testo = testo.replace('</nav>', '</nav>\n<main id="main-content">', 1)
+    testo, n = re.subn(r'(?:</main>\s*)?<footer class="relative overflow-hidden bg-slate-950.*?</footer>',
+                       lambda _: _FOOTER.strip(), testo, count=1, flags=re.DOTALL)
+    if n != 1:
+        raise ValueError("footer ATS non trovato")
     blocco = re.search(
         r'<script type="application/ld\+json">\s*(.*?)\s*</script>', testo, re.DOTALL)
     if not blocco:
