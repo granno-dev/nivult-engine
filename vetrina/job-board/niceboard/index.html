@@ -11,7 +11,15 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/job-board/niceboard/">
 <meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Niceboard job backfill: real employer postings, daily | Nivult">
+<meta name="twitter:description" content="Backfill your Niceboard board with verified employer job postings: refreshed daily, closures included, one schema across 77+ ATS sources. Free sample export.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -42,8 +50,8 @@ tailwind.config = {
 {
  "@context": "https://schema.org",
  "@type": "Dataset",
- "name": "Job feed for Niceboard boards (Nivult index)",
- "description": "Active job postings from employer career systems, formatted for import into Niceboard job boards.",
+ "name": "Niceboard job feed planning dataset (Nivult index)",
+ "description": "The polished favourite of associations and communities, where backfill lives behind the upper plan. Direct employer postings formatted for an explicitly tested Niceboard import workflow.",
  "url": "https://nivult.com/job-board/niceboard/",
  "creator": {
   "@type": "Organization",
@@ -51,7 +59,7 @@ tailwind.config = {
   "url": "https://nivult.com"
  },
  "measurementTechnique": "Daily reading of employer career systems; a posting counts as active while it appears on the employer's own board, and is marked closed only when it leaves the source.",
- "temporalCoverage": "2026-11-30"
+ "dateModified": "2026-12-02"
 }
 </script>
 <script type="application/ld+json">
@@ -61,18 +69,26 @@ tailwind.config = {
  "mainEntity": [
   {
    "@type": "Question",
-   "name": "Does Niceboard have built-in job backfill?",
+   "name": "How do I import a job feed into Niceboard?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Native job backfill is built in and included from the Advanced plan (list price $599/month at the time of writing; the entry Core plan does not include it). The Advanced plan also adds a web scraper and XML import with monthly run limits."
+    "text": "Routes: XML import, Web scraper, Backfill network. Verify updates and closures; Nivult supplies data, not the importer."
    }
   },
   {
    "@type": "Question",
-   "name": "How do I import a job feed into Niceboard?",
+   "name": "Is Niceboard backfill the same as owning a job feed?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Intake routes documented or reported for Niceboard: XML import, Web scraper, Backfill network. Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API."
+    "text": "No. Native backfill is a platform feature with plan and usage conditions. A Nivult feed is a separate data supply that you filter and deliver through the API or JSONL your import process can consume. Confirm which Niceboard fields and update operations are available before designing automation."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How should an association test inventory quality?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Build a small benchmark around member employers, priority professions and locations. Measure direct-source share, duplicate rate, location completeness and how quickly closed roles disappear. That comparison is more informative than the headline number of available jobs, especially for a niche community with a concentrated audience."
    }
   }
  ]
@@ -119,6 +135,7 @@ tailwind.config = {
       <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
@@ -139,6 +156,10 @@ tailwind.config = {
       <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">with postings that close when the source closes</span>
     </h1>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">The polished favourite of associations and communities, where backfill lives behind the upper plan.</p>
+    <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Get a free API key</a>
+    </div>
   </div>
 </header>
 
@@ -148,21 +169,78 @@ tailwind.config = {
     <h2 class="text-3xl font-black tracking-tight">What Niceboard ships out of the box</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">Native job backfill is built in and included from the Advanced plan (list price $599/month at the time of writing; the entry Core plan does not include it). The Advanced plan also adds a web scraper and XML import with monthly run limits.</p>
     <p class="mt-4 text-[14px] text-slate-500"><span class="font-bold text-slate-600">Documented intake formats:</span> XML import · Web scraper · Backfill network</p>
+    <div class="mt-7 rounded-2xl border border-brand-500/10 bg-brand-50/60 p-6">
+      <h3 class="font-bold text-slate-900">Where Niceboard fits a feed strategy</h3>
+      <p class="mt-2.5 text-[15px] text-slate-600 leading-relaxed">Niceboard fits associations, alumni networks and paid communities that want a polished career centre. Separate member acquisition from inventory quality: redirects fill space, while direct employer postings support repeatable sector and geography coverage for a specialised membership.</p>
+    </div>
   </div>
 </section>
 
 <section class="py-14 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">The Nivult route</p>
-    <h2 class="text-3xl font-black tracking-tight">A feed you do not have to apologize for</h2>
+    <h2 class="text-3xl font-black tracking-tight">Direct employer data for a catalogue you control</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">
-      Backfill networks pay you per click and keep the listing when the visitor leaves. Nivult sells you the data itself: millions of active postings read daily from employer career systems, each with title, company, location, seniority, workplace and a salary signal, and each marked closed the day it leaves the source. Import it as daily JSONL or read it through the API; on your board the jobs are yours.
+      Nivult normalizes supported employer postings and tracks closures. Filter the API or transform JSONL for Niceboard with explicit source and field choices.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
-      <a href="https://apify.com/nivult/global-job-postings" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get the feed on Apify →</a>
-      <a href="/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Get a free API key</a>
+      <a href="/docs/" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Read the API docs</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">Free sample export on the actor page · no credit card required</p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-4 text-[12px] text-slate-400">Secondary delivery option: <a href="https://apify.com/nivult/global-job-postings" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Nivult global actor on Apify</a>.</p>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6 grid md:grid-cols-2 gap-6">
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Integration reality</p>
+      <h2 class="text-2xl font-black tracking-tight">Mapping and lifecycle</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Plan the XML mapping around the listing fields your theme actually exposes, then confirm import frequency, update behaviour and closure handling with the vendor. Monthly scraper or import allowances are operational limits, not merely pricing details. Keep a stable external identifier in your own integration notes so a refreshed Nivult row updates the intended listing rather than creating a second copy.</p>
+    </article>
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Coverage, stated honestly</p>
+      <h2 class="text-2xl font-black tracking-tight">Where direct ATS data stops</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Nivult does not claim every employer or every country. It reads supported company boards across multiple ATS platforms, so coverage is strongest where a target niche has identifiable direct career sites. Before replacing native backfill, compare a sample by member sector, country and city; exclude aggregators when your proposition depends on employer-direct inventory.</p>
+    </article>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Normalized API fields</p>
+    <h2 class="text-3xl font-black tracking-tight">What your Niceboard mapping receives</h2>
+    <p class="mt-4 text-[15px] text-slate-600 leading-relaxed max-w-3xl">Map title, company, location and the original URL first. Nivult also supplies normalized country, city, remote status, seniority, employment type, technologies and observed salary when present. Preserve posted_at, first_seen and last_seen in your feed workflow even if Niceboard displays only one date: they make stale-record investigations and closure reconciliation auditable.</p>
+    <div class="mt-7 grid lg:grid-cols-[1fr_1.15fr] gap-5 items-start">
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Identity & source</th><td class="px-5 py-3 text-slate-500">ID, title, company, domain, ATS, source_type, URL</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Location</th><td class="px-5 py-3 text-slate-500">country, state, city, original location, remote</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Classification</th><td class="px-5 py-3 text-slate-500">category, seniority, employment_type, skills, technologies</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Compensation</th><td class="px-5 py-3 text-slate-500">observed amounts, currency, period, salary_source</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Freshness</th><td class="px-5 py-3 text-slate-500">posted_at, first_seen, last_seen, valid_through</td></tr></tbody></table>
+      </div>
+      <div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
+    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Illustrative OpenAPI record</span>
+  </div>
+  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{
+ <span class="k">"id"</span>: <span class="s">"01JABC123"</span>,
+ <span class="k">"title"</span>: <span class="s">"Member Services Manager"</span>,
+ <span class="k">"company"</span>: <span class="s">"Example Corp"</span>,
+ <span class="k">"ats"</span>: <span class="s">"greenhouse"</span>,
+ <span class="k">"country"</span>: <span class="s">"GB"</span>,
+ <span class="k">"city"</span>: <span class="s">"London"</span>,
+ <span class="k">"remote"</span>: <span class="s">"hybrid"</span>,
+ <span class="k">"seniority"</span>: <span class="s">"mid"</span>,
+ <span class="k">"technologies"</span>: [
+  &quot;Salesforce&quot;,
+  &quot;Power BI&quot;
+ ],
+ <span class="k">"posted_at"</span>: <span class="s">"2026-11-20T00:00:00+00:00"</span>,
+ <span class="k">"url"</span>: <span class="s">"https://jobs.example.com/example-corp/123"</span>,
+ <span class="k">"source_type"</span>: <span class="s">"direct"</span>
+}</pre>
+</div>
+    </div>
   </div>
 </section>
 
@@ -171,12 +249,16 @@ tailwind.config = {
     <h2 class="text-2xl font-black tracking-tight mb-8">Before you ask</h2>
     <div class="grid md:grid-cols-2 gap-5">
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">Does Niceboard have built-in job backfill?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Native job backfill is built in and included from the Advanced plan (list price $599/month at the time of writing; the entry Core plan does not include it). The Advanced plan also adds a web scraper and XML import with monthly run limits.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into Niceboard?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Routes: XML import, Web scraper, Backfill network. Verify updates and closures; Nivult supplies data, not the importer.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into Niceboard?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Intake routes documented or reported for Niceboard: XML import, Web scraper, Backfill network. Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">Is Niceboard backfill the same as owning a job feed?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">No. Native backfill is a platform feature with plan and usage conditions. A Nivult feed is a separate data supply that you filter and deliver through the API or JSONL your import process can consume. Confirm which Niceboard fields and update operations are available before designing automation.</p>
+      </div>
+      <div class="rounded-2xl border border-slate-900/5 bg-white p-7 md:col-span-2">
+        <h3 class="font-bold text-[16px] tracking-tight">How should an association test inventory quality?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Build a small benchmark around member employers, priority professions and locations. Measure direct-source share, duplicate rate, location completeness and how quickly closed roles disappear. That comparison is more informative than the headline number of available jobs, especially for a niche community with a concentrated audience.</p>
       </div>
     </div>
   </div>
@@ -194,7 +276,7 @@ tailwind.config = {
 <section class="py-10 border-t border-slate-900/5 bg-white/60">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[13px] text-slate-400 leading-relaxed max-w-3xl">
-      This page is editorial: it describes Niceboard's native options as publicly documented on 30 Nov 2026, and our own feed as measured on the index. Vendor plans change; verify the current plan terms with Niceboard before you sign.
+      Reviewed 2 Dec 2026. Verify vendor terms. JSON is illustrative.
       <a href="/#coverage" class="text-brand-600 font-semibold hover:underline">How we collect data</a>
     </p>
   </div>
@@ -215,6 +297,7 @@ tailwind.config = {
           <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
         </ul>
       </div>
       <div>

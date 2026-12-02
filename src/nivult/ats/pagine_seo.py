@@ -1,30 +1,29 @@
-"""Le pagine SEO programmatiche della vetrina: ATS e software di job board.
+"""Le pagine SEO programmatiche della vetrina: ATS, job board e soluzioni B2B.
 
 L'idea è quella di fantastic.jobs (/ats/{slug}, /job-board/{slug}): una
 pagina per fonte, coi numeri VIVI del nostro indice. Ogni pagina nasce da
 due metà che non si mescolano:
 
-  · i dati editoriali in dati/seo/ats.json e dati/seo/jobboards.json,
-    scritti a mano una volta (lo stato reale dell'API pubblica di
-    quell'ATS, un esempio di codice vero, le FAQ specifiche) — è la parte
-    che rende la pagina unica e non un clone;
+  · i dati editoriali in dati/seo/, scritti a mano una volta (lo stato reale
+    dell'API pubblica di quell'ATS, un esempio di codice vero, le FAQ
+    specifiche) — è la parte che rende la pagina unica e non un clone;
   · le misure dal database ATS, ricalcolate a ogni giro sul perimetro attivo
-    deduplicato dell'API: offerte, aziende, ultimo fetch, ultima modifica del
-    contenuto, aziende ed esempi risolti, paesi e fill rate. Il lastmod segue
-    content_updated_at con fallback sul fetch, mai la data di build.
+    deduplicato dell'API. Solo le pagine ATS hanno un lastmod dinamico;
+    job board, soluzioni e pagine sito usano date editoriali esplicite.
 
 **Quality gate.** Una pagina ATS si pubblica solo se: esiste la voce
 editoriale, la piattaforma è attiva, e ha almeno --min-attive offerte vive
-(default 500). Sotto soglia la pagina sarebbe vuota e farebbe più danno
-che traffico. Chi salta il giro viene stampato col motivo.
+(default 500). Gli HTML ATS che non superano il giro vengono rimossi.
 
 **Idempotente e solo scrittura di vetrina/.** Il modulo non tocca il DB
-(sole SELECT) e riscrive ogni volta gli stessi file: rigenerare non
-accumula niente. --dry-run stampa senza scrivere.
+(sole SELECT) e riscrive ogni volta gli stessi file. --dry-run stampa senza
+scrivere. --offline non apre database, conserva i dati ATS già committati e
+rigenera soltanto contenuti editoriali, wrapper HTML e sitemap statiche.
 
     .venv/bin/python -m nivult.ats.pagine_seo --dry-run
     .venv/bin/python -m nivult.ats.pagine_seo
     .venv/bin/python -m nivult.ats.pagine_seo --solo workday
+    .venv/bin/python -m nivult.ats.pagine_seo --offline
 """
 from __future__ import annotations
 
@@ -33,7 +32,9 @@ import html
 import json
 import logging
 import re
+import shutil
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,30 @@ log = logging.getLogger("nivult.ats.pagine_seo")
 
 SITO = "https://nivult.com"
 RADICE = Path(__file__).resolve().parents[3]
+OG_IMAGE = f"{SITO}/spotlight/spotlight-1.png"
+SOLUTIONS_LASTMOD = "2026-12-02"
+STATIC_LASTMOD = {
+    "/": "2026-12-02",
+    "/privacy": "2026-11-25",
+    "/terms": "2026-12-01",
+    "/docs/": "2026-12-02",
+    "/solutions/": SOLUTIONS_LASTMOD,
+    "/solutions/technographics/": SOLUTIONS_LASTMOD,
+    "/solutions/b2b-lead-generation/": SOLUTIONS_LASTMOD,
+    "/solutions/recruiting-intelligence/": SOLUTIONS_LASTMOD,
+    "/solutions/job-market-data-api/": SOLUTIONS_LASTMOD,
+}
+STATIC_SITEMAP_PATHS = (
+    ("index.html", "/"),
+    ("privacy.html", "/privacy"),
+    ("terms.html", "/terms"),
+    ("docs/index.html", "/docs/"),
+    ("solutions/index.html", "/solutions/"),
+    ("solutions/technographics/index.html", "/solutions/technographics/"),
+    ("solutions/b2b-lead-generation/index.html", "/solutions/b2b-lead-generation/"),
+    ("solutions/recruiting-intelligence/index.html", "/solutions/recruiting-intelligence/"),
+    ("solutions/job-market-data-api/index.html", "/solutions/job-market-data-api/"),
+)
 
 # Actor dedicati su Apify: solo questi due hanno una pagina loro, gli altri
 # puntano all'indice globale.
@@ -430,6 +455,7 @@ _NAV = """
       <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
@@ -452,6 +478,7 @@ _FOOTER = """
           <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
         </ul>
       </div>
       <div>
@@ -480,12 +507,32 @@ _FOOTER = """
 """
 
 
+def _meta_social(title: str, description: str, canonical: str) -> str:
+    titolo = html.escape(title)
+    descrizione = html.escape(description)
+    return f"""<meta property="og:title" content="{titolo}">
+<meta property="og:description" content="{descrizione}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{canonical}">
+<meta property="og:site_name" content="Nivult">
+<meta property="og:image" content="{OG_IMAGE}">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{titolo}">
+<meta name="twitter:description" content="{descrizione}">
+<meta name="twitter:image" content="{OG_IMAGE}">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">"""
+
+
 def _testa(title: str, description: str, canonical: str,
            json_ld: list[dict]) -> str:
     blocchi = "\n".join(
         f'<script type="application/ld+json">\n'
         f'{json.dumps(b if "@context" in b else {"@context": "https://schema.org", **b}, ensure_ascii=False, indent=1)}\n</script>'
         for b in json_ld)
+    social = _meta_social(title, description, canonical)
     return f"""<!doctype html>
 <html lang="en" class="scroll-smooth">
 <head>
@@ -494,12 +541,7 @@ def _testa(title: str, description: str, canonical: str,
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description)}">
 <link rel="canonical" href="{canonical}">
-<meta property="og:title" content="{html.escape(title)}">
-<meta property="og:description" content="{html.escape(description)}">
-<meta property="og:type" content="website">
-<meta property="og:url" content="{canonical}">
-<meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+{social}
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -602,6 +644,12 @@ def _ld_dataset(nome: str, descrizione: str, canonical: str,
     if slug:
         if ultimo:
             dato["dateModified"] = ultimo.isoformat()
+        dato["isPartOf"] = {
+            "@type": "CollectionPage",
+            "@id": f"{SITO}/ats/",
+            "name": "Nivult ATS Jobs API & Coverage",
+            "url": f"{SITO}/ats/",
+        }
         dato["distribution"] = [
             {"@type": "DataDownload", "encodingFormat": "application/json",
              "contentUrl": f"https://api.nivult.com/v1/jobs?ats={slug}&limit=25"},
@@ -809,6 +857,7 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
       Reading {html.escape(nome)} yourself buys you one source and a maintenance burden. The Nivult index already reads {html.escape(nome)} within {fonti}+ employer and public sources, every day, in one schema: seniority, workplace, language, skills and a salary signal added by our own measured models. A posting is marked closed only when it leaves the employer's page, never because it grew old.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Try live query on Nivult →</a>
       <a href="/account" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get a free API key →</a>
       <a href="{SITO}/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
     </div>
@@ -1029,20 +1078,34 @@ def pagina_hub_ats(pubblicate: list[dict], fonti: int, totale_reale: int) -> str
 
 def _faq_jobboard(nome: str, edit: dict) -> list[dict]:
     faq = [
-        {"q": f"Does {nome} have built-in job backfill?",
-         "a": edit["native_backfill"]},
         {"q": f"How do I import a job feed into {nome}?",
-         "a": (f"Intake routes documented or reported for {nome}: "
+         "a": ("Routes: "
                + (", ".join(edit["feed_formats"]) if edit["feed_formats"]
-                  else "none we could verify publicly")
-               + ". Whatever the format, the feed needs fresh, "
-                 "closure-verified postings: that is the part Nivult "
-                 "supplies, as a daily JSONL export or through the API.")},
+                  else "none public")
+               + ". Verify updates and closures; Nivult supplies data, not the importer.")},
     ]
+    faq.extend(edit.get("faq_extra") or [])
     return faq
 
 
-def pagina_jobboard(edit: dict, altri: list[dict], oggi: str, fonti: int) -> str:
+def _record_jobboard(edit: dict) -> dict:
+    return {
+        "id": "01JABC123",
+        "title": edit["example_title"],
+        "company": "Example Corp",
+        "ats": edit["example_ats"],
+        "country": edit["example_country"],
+        "city": edit["example_city"],
+        "remote": "hybrid",
+        "seniority": "mid",
+        "technologies": edit["example_technologies"],
+        "posted_at": "2026-11-20T00:00:00+00:00",
+        "url": "https://jobs.example.com/example-corp/123",
+        "source_type": "direct",
+    }
+
+
+def pagina_jobboard(edit: dict, altri: list[dict], fonti: int) -> str:
     slug, nome = edit["slug"], edit["name"]
     canonical = f"{SITO}/job-board/{slug}/"
     title = f"{nome} job backfill: real employer postings, daily | Nivult"
@@ -1052,20 +1115,33 @@ def pagina_jobboard(edit: dict, altri: list[dict], oggi: str, fonti: int) -> str
 
     faq = _faq_jobboard(nome, edit)
     ld = [
-        _ld_dataset(f"Job feed for {nome} boards (Nivult index)",
-                    f"Active job postings from employer career systems, "
-                    f"formatted for import into {nome} job boards.",
+        _ld_dataset(f"{nome} job feed planning dataset (Nivult index)",
+                    f"{edit['angle']} Direct employer postings formatted for "
+                    f"an explicitly tested {nome} import workflow.",
                     canonical, None),
         _ld_faq(faq),
         _ld_breadcrumb([("Home", f"{SITO}/"),
                         ("Job board software", f"{SITO}/job-board/"),
                         (nome, canonical)]),
     ]
-    # contenuto editoriale: lastmod = giorno di build
-    ld[0]["temporalCoverage"] = oggi
+    aggiornato = edit["updated_at"]
+    ld[0]["dateModified"] = aggiornato
+    data_editoriale = _data(datetime.fromisoformat(aggiornato))
 
     formati = " · ".join(edit["feed_formats"]) if edit["feed_formats"] \
         else "none documented publicly"
+    campi = (
+        ("Identity & source", "ID, title, company, domain, ATS, source_type, URL"),
+        ("Location", "country, state, city, original location, remote"),
+        ("Classification", "category, seniority, employment_type, skills, technologies"),
+        ("Compensation", "observed amounts, currency, period, salary_source"),
+        ("Freshness", "posted_at, first_seen, last_seen, valid_through"),
+    )
+    tabella_campi = "".join(
+        f'<tr><th class="px-5 py-3 text-left font-semibold text-slate-700">{nome_campo}</th>'
+        f'<td class="px-5 py-3 text-slate-500">{html.escape(valori)}</td></tr>'
+        for nome_campo, valori in campi)
+    record = _pre_json(_record_jobboard(edit), "Illustrative OpenAPI record")
     link_altri = "".join(
         f'<a href="/job-board/{a["slug"]}/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">{html.escape(a["name"])}</a>'
         for a in altri)
@@ -1092,6 +1168,10 @@ def pagina_jobboard(edit: dict, altri: list[dict], oggi: str, fonti: int) -> str
       <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">with postings that close when the source closes</span>
     </h1>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">{html.escape(edit["angle"])}</p>
+    <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Get a free API key</a>
+    </div>
   </div>
 </header>
 
@@ -1101,21 +1181,56 @@ def pagina_jobboard(edit: dict, altri: list[dict], oggi: str, fonti: int) -> str
     <h2 class="text-3xl font-black tracking-tight">What {html.escape(nome)} ships out of the box</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">{html.escape(edit["native_backfill"])}</p>
     <p class="mt-4 text-[14px] text-slate-500"><span class="font-bold text-slate-600">Documented intake formats:</span> {html.escape(formati)}</p>
+    <div class="mt-7 rounded-2xl border border-brand-500/10 bg-brand-50/60 p-6">
+      <h3 class="font-bold text-slate-900">Where {html.escape(nome)} fits a feed strategy</h3>
+      <p class="mt-2.5 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["market_fit"])}</p>
+    </div>
   </div>
 </section>
 
 <section class="py-14 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">The Nivult route</p>
-    <h2 class="text-3xl font-black tracking-tight">A feed you do not have to apologize for</h2>
+    <h2 class="text-3xl font-black tracking-tight">Direct employer data for a catalogue you control</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">
-      Backfill networks pay you per click and keep the listing when the visitor leaves. Nivult sells you the data itself: millions of active postings read daily from employer career systems, each with title, company, location, seniority, workplace and a salary signal, and each marked closed the day it leaves the source. Import it as daily JSONL or read it through the API; on your board the jobs are yours.
+      Nivult normalizes supported employer postings and tracks closures. Filter the API or transform JSONL for {html.escape(nome)} with explicit source and field choices.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
-      <a href="{ACTOR_GLOBALE}" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get the feed on Apify →</a>
-      <a href="/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Get a free API key</a>
+      <a href="/docs/" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Read the API docs</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">Free sample export on the actor page · no credit card required</p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-4 text-[12px] text-slate-400">Secondary delivery option: <a href="{ACTOR_GLOBALE}" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Nivult global actor on Apify</a>.</p>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6 grid md:grid-cols-2 gap-6">
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Integration reality</p>
+      <h2 class="text-2xl font-black tracking-tight">Mapping and lifecycle</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["integration_notes"])}</p>
+    </article>
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Coverage, stated honestly</p>
+      <h2 class="text-2xl font-black tracking-tight">Where direct ATS data stops</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["coverage_notes"])}</p>
+    </article>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Normalized API fields</p>
+    <h2 class="text-3xl font-black tracking-tight">What your {html.escape(nome)} mapping receives</h2>
+    <p class="mt-4 text-[15px] text-slate-600 leading-relaxed max-w-3xl">{html.escape(edit["normalization_notes"])}</p>
+    <div class="mt-7 grid lg:grid-cols-[1fr_1.15fr] gap-5 items-start">
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100">{tabella_campi}</tbody></table>
+      </div>
+      {record}
+    </div>
   </div>
 </section>
 
@@ -1139,7 +1254,7 @@ def pagina_jobboard(edit: dict, altri: list[dict], oggi: str, fonti: int) -> str
 <section class="py-10 border-t border-slate-900/5 bg-white/60">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[13px] text-slate-400 leading-relaxed max-w-3xl">
-      This page is editorial: it describes {html.escape(nome)}'s native options as publicly documented on {_data(datetime.now())}, and our own feed as measured on the index. Vendor plans change; verify the current plan terms with {html.escape(nome)} before you sign.
+      Reviewed {data_editoriale}. Verify vendor terms. JSON is illustrative.
       <a href="/#coverage" class="text-brand-600 font-semibold hover:underline">How we collect data</a>
     </p>
   </div>
@@ -1187,6 +1302,140 @@ def pagina_hub_jobboard(voci: list[dict]) -> str:
 """ + _FOOTER + "\n</body>\n</html>\n")
 
 
+# ── landing solutions B2B, interamente editoriali ─────────────────────────
+
+def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
+    slug, nome = edit["slug"], edit["name"]
+    canonical = f"{SITO}/solutions/{slug}/"
+    ld = [{
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "WebPage", "name": edit["title"],
+             "description": edit["description"], "url": canonical,
+             "datePublished": edit["updated_at"],
+             "dateModified": edit["updated_at"]},
+            _ld_breadcrumb([("Home", f"{SITO}/"),
+                            ("B2B solutions", f"{SITO}/solutions/"),
+                            (nome, canonical)]),
+        ],
+    }]
+    scenari = "".join(f"""
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
+        <span class="font-mono text-[12px] font-bold text-brand-600">0{i + 1}</span>
+        <h3 class="mt-3 text-xl font-black tracking-tight">{html.escape(s["title"])}</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(s["text"])}</p>
+      </article>""" for i, s in enumerate(edit["scenarios"]))
+    workflow = "".join(
+        f'<p class="mt-4 text-[16px] text-slate-600 leading-relaxed">{html.escape(p)}</p>'
+        for p in edit["workflow"])
+    righe = "".join(
+        f'<tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">{html.escape(f["field"])}</th>'
+        f'<td class="px-5 py-3.5 text-[14px] text-slate-600">{html.escape(f["use"])}</td></tr>'
+        for f in edit["filters"])
+    fonti = "".join(
+        f'<a href="/ats/{f["slug"]}/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">{html.escape(f["name"])}</a>'
+        for f in edit["ats_links"])
+    correlate = "".join(
+        f'<a href="/solutions/{a["slug"]}/" class="text-brand-600 font-semibold hover:underline">{html.escape(a["short_name"])}</a>'
+        for a in altre)
+    return (_testa(edit["title"], edit["description"], canonical, ld) + f"""
+<header class="pt-28 pb-14 relative overflow-hidden">
+  <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
+  <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
+  <div class="max-w-6xl mx-auto px-6 relative">
+    <nav class="text-[13px] font-semibold text-slate-400 mb-6" aria-label="Breadcrumb">
+      <a href="/" class="hover:text-brand-600 transition">Home</a><span class="mx-2 text-slate-300">/</span>
+      <a href="/solutions/" class="hover:text-brand-600 transition">B2B solutions</a><span class="mx-2 text-slate-300">/</span>
+      <span class="text-slate-600">{html.escape(edit["short_name"])}</span>
+    </nav>
+    <p class="text-[12px] font-bold uppercase tracking-[0.16em] text-brand-600">{html.escape(edit["eyebrow"])}</p>
+    <h1 class="mt-5 max-w-4xl text-4xl sm:text-5xl lg:text-6xl font-black leading-[1.04] tracking-tight">{html.escape(nome)}</h1>
+    <p class="mt-6 max-w-3xl text-lg text-slate-600 leading-relaxed">{html.escape(edit["hero"])}</p>
+    <div class="mt-8 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Start with 500 free credits</a>
+    </div>
+  </div>
+</header>
+
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Buyer workflows</p>
+    <h2 class="text-3xl font-black tracking-tight">Three concrete ways to use the signal</h2>
+    <div class="mt-8 grid md:grid-cols-3 gap-5">{scenari}</div>
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Operating model</p>
+    <h2 class="text-3xl font-black tracking-tight">{html.escape(edit["workflow_title"])}</h2>
+    {workflow}
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Real API contract</p>
+    <h2 class="text-3xl font-black tracking-tight">Query, inspect and reconcile</h2>
+    <div class="mt-8 grid lg:grid-cols-2 gap-6 items-start">
+      <div>{_codebox(edit["snippet_title"], edit["snippet"])}
+        <p class="mt-4 text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
+      </div>
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full"><tbody class="divide-y divide-slate-100">{righe}</tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <h2 class="text-2xl font-black tracking-tight">Inspect the source coverage behind the workflow</h2>
+    <div class="mt-5 flex flex-wrap gap-2.5">{fonti}<a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600">All ATS sources →</a></div>
+    <p class="mt-6 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["coverage_note"])}</p>
+  </div>
+</section>
+
+<section class="py-12 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6">
+    <h2 class="text-xl font-black tracking-tight">Related B2B workflows</h2>
+    <div class="mt-4 flex flex-wrap gap-x-5 gap-y-3 text-[14px]">{correlate}<a href="/solutions/" class="text-brand-600 font-semibold hover:underline">All solutions</a></div>
+    <p class="mt-6 text-[12px] text-slate-400">Editorial review: {html.escape(edit["updated_at"])}. Static guidance; no live count or database query is embedded in this page.</p>
+  </div>
+</section>
+""" + _FOOTER + "\n</body>\n</html>\n")
+
+
+def pagina_hub_soluzioni(voci: list[dict]) -> str:
+    canonical = f"{SITO}/solutions/"
+    title = "B2B Hiring & Company Data Solutions | Nivult"
+    description = ("Explore technographics, B2B account signals, recruiting "
+                   "intelligence and structured job market data workflows.")
+    ld = [{"@context": "https://schema.org", "@graph": [
+        {"@type": "WebPage", "name": title, "description": description,
+         "url": canonical, "datePublished": SOLUTIONS_LASTMOD,
+         "dateModified": SOLUTIONS_LASTMOD},
+        _ld_breadcrumb([("Home", f"{SITO}/"), ("B2B solutions", canonical)]),
+    ]}]
+    carte = "".join(f"""
+      <a href="/solutions/{v["slug"]}/" class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm hover:border-brand-500/40 transition block">
+        <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600">{html.escape(v["eyebrow"])}</p>
+        <h2 class="mt-3 text-2xl font-black tracking-tight">{html.escape(v["name"])}</h2>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(v["description"])}</p>
+      </a>""" for v in voci)
+    return (_testa(title, description, canonical, ld) + f"""
+<header class="pt-28 pb-14">
+  <div class="max-w-6xl mx-auto px-6">
+    <h1 class="max-w-4xl text-4xl sm:text-5xl font-black leading-tight tracking-tight">B2B decisions need <span class="text-brand-600">evidence behind the signal.</span></h1>
+    <p class="mt-5 max-w-3xl text-lg text-slate-600 leading-relaxed">Four practical workflows built on normalized hiring and company records, with direct employer sources, documented API filters and explicit coverage limits.</p>
+    <div class="mt-8 flex flex-wrap gap-3.5"><a href="/#query-widget" class="rounded-xl bg-brand-500 px-6 py-3 font-bold text-white">Try live query →</a><a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600">Get a trial key</a></div>
+  </div>
+</header>
+<section class="pb-16"><div class="max-w-6xl mx-auto px-6 grid md:grid-cols-2 gap-5">{carte}</div></section>
+""" + _FOOTER + "\n</body>\n</html>\n")
+
+
 # ── sitemap e robots ───────────────────────────────────────────────────────
 
 def _scrivi(percorso: Path, contenuto: str, dry_run: bool) -> None:
@@ -1222,31 +1471,181 @@ def sitemap_index(voci: list[tuple[str, str | None]]) -> str:
     return "\n".join(righe) + "\n"
 
 
-# ── il giro ────────────────────────────────────────────────────────────────
+# ── generazione, pulizia e modalità offline ────────────────────────────────
+
+def urls_jobboard(voci: list[dict]) -> list[tuple[str, str | None]]:
+    ultimo = max(v["updated_at"] for v in voci)
+    return [(f"{SITO}/job-board/", ultimo)] + [
+        (f"{SITO}/job-board/{v['slug']}/", v["updated_at"]) for v in voci]
+
+
+def urls_sito(vetrina: Path) -> list[tuple[str, str | None]]:
+    urls = []
+    for pagina, url in STATIC_SITEMAP_PATHS:
+        file = vetrina / pagina
+        if not file.exists():
+            continue
+        meta = file.read_text(encoding="utf-8").lower()
+        if re.search(r'<meta\s+name=["\']robots["\']\s+content=["\'][^"\']*noindex', meta):
+            continue
+        urls.append((f"{SITO}{url}", STATIC_LASTMOD[url]))
+    return urls
+
+
+def _lastmod_ats_esistente(vetrina: Path) -> str | None:
+    percorso = vetrina / "sitemap-ats.xml"
+    if not percorso.exists():
+        return None
+    root = ET.parse(percorso).getroot()
+    ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    return max((n.text for n in root.findall("s:url/s:lastmod", ns) if n.text),
+               default=None)
+
+
+def _scrivi_indice_sitemap(vetrina: Path, lastmod_dati: str | None,
+                           lastmod_jb: str | None, lastmod_sito: str | None,
+                           dry_run: bool) -> None:
+    principale = vetrina / "sitemap.xml"
+    voci_index = []
+    if principale.exists():
+        vecchio = principale.read_text(encoding="utf-8")
+        if "<urlset" in vecchio:
+            _scrivi(vetrina / "sitemap-main.xml", vecchio, dry_run)
+            voci_index.append((f"{SITO}/sitemap-main.xml", lastmod_sito))
+            log.info("sitemap.xml era un urlset: spostato in sitemap-main.xml")
+    voci_index += [(f"{SITO}/sitemap-sito.xml", lastmod_sito),
+                   (f"{SITO}/sitemap-ats.xml", lastmod_dati),
+                   (f"{SITO}/sitemap-jobboard.xml", lastmod_jb)]
+    _scrivi(principale, sitemap_index(voci_index), dry_run)
+
+
+def pulisci_orfani_ats(vetrina: Path, pubblicati: list[dict],
+                       dry_run: bool = False) -> list[str]:
+    radice = vetrina / "ats"
+    conserva = {p.get("public_slug", p["slug"]) for p in pubblicati}
+    rimossi = []
+    if not radice.is_dir():
+        return rimossi
+    for directory in sorted(p for p in radice.iterdir() if p.is_dir()):
+        if directory.name in conserva:
+            continue
+        rimossi.append(directory.name)
+        if not dry_run:
+            shutil.rmtree(directory)
+    return rimossi
+
+
+def _rinfresca_ats_statico(testo: str) -> str:
+    titolo = html.unescape(re.search(r"<title>(.*?)</title>", testo, re.DOTALL).group(1))
+    descrizione = html.unescape(re.search(
+        r'<meta name="description" content="(.*?)">', testo, re.DOTALL).group(1))
+    canonical = re.search(r'<link rel="canonical" href="(.*?)">', testo).group(1)
+    inizio = testo.index('<meta property="og:title"')
+    fine = testo.index('<script src="/vendor/tailwind.js"></script>', inizio)
+    testo = (testo[:inizio] + _meta_social(titolo, descrizione, canonical)
+             + "\n" + testo[fine:])
+    testo, n = re.subn(r'<nav class="fixed top-0.*?</nav>',
+                       lambda _: _NAV.strip(), testo, count=1, flags=re.DOTALL)
+    if n != 1:
+        raise ValueError("navigation ATS non trovata")
+    blocco = re.search(
+        r'<script type="application/ld\+json">\s*(.*?)\s*</script>', testo, re.DOTALL)
+    if not blocco:
+        raise ValueError("JSON-LD ATS non trovato")
+    data = json.loads(blocco.group(1))
+    dataset = next((x for x in data["@graph"] if x.get("@type") == "Dataset"), None)
+    if dataset is not None:
+        dataset["isPartOf"] = {
+            "@type": "CollectionPage", "@id": f"{SITO}/ats/",
+            "name": "Nivult ATS Jobs API & Coverage", "url": f"{SITO}/ats/",
+        }
+    nuovo = ('<script type="application/ld+json">\n'
+             + json.dumps(data, ensure_ascii=False, indent=1) + "\n</script>")
+    return testo[:blocco.start()] + nuovo + testo[blocco.end():]
+
+
+def rinfresca_ats_statici(vetrina: Path, dry_run: bool = False) -> int:
+    aggiornati = 0
+    files = sorted((vetrina / "ats").glob("*/index.html"))
+    files.append(vetrina / "ats" / "index.html")
+    for file in files:
+        vecchio = file.read_text(encoding="utf-8")
+        nuovo = _rinfresca_ats_statico(vecchio)
+        if nuovo != vecchio:
+            aggiornati += 1
+            _scrivi(file, nuovo, dry_run)
+    return aggiornati
+
+
+def genera_editoriali(vetrina: Path, editoriali_jb: dict[str, dict],
+                      soluzioni: dict[str, dict], fonti: int,
+                      dry_run: bool = False) -> None:
+    voci_jb = list(editoriali_jb.values())
+    for v in voci_jb:
+        altri = [x for x in voci_jb if x["slug"] != v["slug"]][:8]
+        _scrivi(vetrina / "job-board" / v["slug"] / "index.html",
+                pagina_jobboard(v, altri, fonti), dry_run)
+    _scrivi(vetrina / "job-board" / "index.html",
+            pagina_hub_jobboard(voci_jb), dry_run)
+    voci_soluzioni = list(soluzioni.values())
+    for v in voci_soluzioni:
+        altre = [x for x in voci_soluzioni if x["slug"] != v["slug"]]
+        _scrivi(vetrina / "solutions" / v["slug"] / "index.html",
+                pagina_soluzione(v, altre), dry_run)
+    _scrivi(vetrina / "solutions" / "index.html",
+            pagina_hub_soluzioni(voci_soluzioni), dry_run)
+
+
+def genera_sitemap_editoriali(vetrina: Path, voci_jb: list[dict],
+                              lastmod_dati: str | None,
+                              dry_run: bool = False) -> None:
+    urls_jb = urls_jobboard(voci_jb)
+    _scrivi(vetrina / "sitemap-jobboard.xml", sitemap_urlset(urls_jb), dry_run)
+    sito = urls_sito(vetrina)
+    _scrivi(vetrina / "sitemap-sito.xml", sitemap_urlset(sito), dry_run)
+    _scrivi_indice_sitemap(
+        vetrina, lastmod_dati,
+        max((lm for _, lm in urls_jb if lm), default=None),
+        max((lm for _, lm in sito if lm), default=None), dry_run)
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="python -m nivult.ats.pagine_seo",
-        description="Genera le pagine SEO della vetrina (ATS e job board) "
-                    "coi numeri vivi del database ATS.")
+        description="Genera le pagine SEO della vetrina con dati live oppure offline.")
     ap.add_argument("--min-attive", type=int, default=500,
-                    help="soglia minima di offerte attive per pubblicare "
-                         "una pagina ATS (default 500)")
+                    help="soglia minima di offerte attive per pubblicare una pagina ATS")
     ap.add_argument("--vetrina", type=Path, default=RADICE / "vetrina",
                     help="cartella della vetrina (default: vetrina/ del repo)")
     ap.add_argument("--dati", type=Path, default=RADICE / "dati" / "seo",
                     help="cartella dei file editoriali (default: dati/seo/)")
     ap.add_argument("--solo", metavar="SLUG",
-                    help="genera solo questa piattaforma (debug)")
+                    help="genera solo questa piattaforma ATS (debug, niente pulizia orfani)")
+    ap.add_argument("--offline", action="store_true",
+                    help="nessun DB: rigenera editoriali e conserva i dati ATS committati")
     ap.add_argument("--dry-run", action="store_true",
                     help="stampa il riepilogo senza scrivere file")
     args = ap.parse_args()
+    if args.offline and args.solo:
+        ap.error("--offline e --solo sono incompatibili")
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    editoriali_jb = carica_editoriali(args.dati, "jobboards.json")
+    soluzioni = carica_editoriali(args.dati, "solutions.json")
+
+    if args.offline:
+        config_jb = json.loads((args.dati / "jobboards.json").read_text(encoding="utf-8"))
+        genera_editoriali(args.vetrina, editoriali_jb, soluzioni,
+                          int(config_jb["source_count"]), args.dry_run)
+        aggiornati = rinfresca_ats_statici(args.vetrina, args.dry_run)
+        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
+                                  _lastmod_ats_esistente(args.vetrina), args.dry_run)
+        print(f"\n{'DRY-RUN: ' if args.dry_run else ''}offline — "
+              f"{len(editoriali_jb)} job board, {len(soluzioni)} soluzioni, "
+              f"{aggiornati} wrapper ATS aggiornati; dati ATS invariati")
+        return 0
 
     editoriali_ats = carica_editoriali(args.dati, "ats.json")
-    editoriali_jb = carica_editoriali(args.dati, "jobboards.json")
-
     try:
         fill_rates = fill_rate_export()
     except Exception as e:  # noqa: BLE001
@@ -1261,7 +1660,6 @@ def main() -> int:
             SELECT count(*), max(COALESCE(j.content_updated_at, j.fetched_at))
               FROM ats_jobs j WHERE {_DOVE_ATTIVE}
         """).fetchone()
-
         pubblicate: list[dict] = []
         saltate: list[tuple[str, str]] = []
         for plat in tutte:
@@ -1270,114 +1668,54 @@ def main() -> int:
                 continue
             edit = editoriali_ats.get(slug)
             if edit is None:
-                saltate.append((slug, ("voce editoriale mancante "
-                                       "in dati/seo/ats.json")))
+                saltate.append((slug, "voce editoriale mancante in dati/seo/ats.json"))
                 continue
             m = misura(conn, slug, fill_rates.get(slug))
             if m.attive < args.min_attive:
-                saltate.append((slug, (f"sotto soglia: {m.attive} attive "
-                                       f"< {args.min_attive}")))
+                saltate.append((slug, f"sotto soglia: {m.attive} attive < {args.min_attive}"))
                 continue
             pubblicate.append({**plat,
-                               # il nome nel DB porta qualificatori italiani
-                               # («(Svezia)»): la voce editoriale può
-                               # sostituirlo con la forma inglese
                                "name": edit.get("display_name") or plat["name"],
                                "public_slug": edit.get("public_slug") or slug,
                                "editoriale": edit, "misure": m})
     finally:
         conn.close()
 
-    if args.solo and not pubblicate and not any(s == args.solo
-                                                for s, _ in saltate):
+    if args.solo and not pubblicate and not any(s == args.solo for s, _ in saltate):
         log.error("--solo %s: piattaforma sconosciuta o non attiva", args.solo)
         return 1
+    lastmod_dati = (ultimo_globale.date().isoformat() if ultimo_globale else None)
 
-    oggi = datetime.now().date().isoformat()
-    lastmod_dati = (ultimo_globale.date().isoformat()
-                    if ultimo_globale else None)
-
-    # ── pagine ATS: gli 8 cross-link ruotano in modo deterministico,
-    #    così ogni pagina linka vicini diversi senza ricostruire grafi
     for i, p in enumerate(pubblicate):
         altri = [pubblicate[(i + 1 + k) % len(pubblicate)]
                  for k in range(min(8, len(pubblicate) - 1))] \
             if len(pubblicate) > 1 else []
-        html_pagina = pagina_ats(p, p["misure"], p["editoriale"], altri, fonti)
         _scrivi(args.vetrina / "ats" / p.get("public_slug", p["slug"]) / "index.html",
-                html_pagina, args.dry_run)
+                pagina_ats(p, p["misure"], p["editoriale"], altri, fonti), args.dry_run)
 
     if not args.solo:
         _scrivi(args.vetrina / "ats" / "index.html",
                 pagina_hub_ats(pubblicate, fonti, totale_reale), args.dry_run)
-
-    # Le pagine job board descrivono il feed globale: il lastmod segue i dati.
-    voci_jb = list(editoriali_jb.values())
-    for v in voci_jb:
-        altri = [x for x in voci_jb if x["slug"] != v["slug"]][:8]
-        _scrivi(args.vetrina / "job-board" / v["slug"] / "index.html",
-                pagina_jobboard(v, altri, oggi, fonti), args.dry_run)
-    _scrivi(args.vetrina / "job-board" / "index.html",
-            pagina_hub_jobboard(voci_jb), args.dry_run)
-
-    # ── sitemap: il lastmod viene dai dati o dai file, mai dalla build
-    if not args.solo:
+        rimossi = pulisci_orfani_ats(args.vetrina, pubblicate, args.dry_run)
+        for slug in rimossi:
+            log.info("rimosso ATS orfano: %s", slug)
+        genera_editoriali(args.vetrina, editoriali_jb, soluzioni, fonti, args.dry_run)
         urls_ats = [(f"{SITO}/ats/", lastmod_dati)]
         for p in pubblicate:
             m = p["misure"]
             urls_ats.append((f"{SITO}/ats/{p.get('public_slug', p['slug'])}/",
                              m.ultimo.date().isoformat() if m.ultimo else None))
-        _scrivi(args.vetrina / "sitemap-ats.xml",
-                sitemap_urlset(urls_ats), args.dry_run)
-
-        urls_jb = [(f"{SITO}/job-board/", lastmod_dati)]
-        urls_jb += [(f"{SITO}/job-board/{v['slug']}/", lastmod_dati)
-                    for v in voci_jb]
-        _scrivi(args.vetrina / "sitemap-jobboard.xml",
-                sitemap_urlset(urls_jb), args.dry_run)
-
-        # sitemap.xml diventa un indice: se esisteva come urlset, il suo
-        # contenuto si sposta in sitemap-main.xml e resta referenziato
-        principale = args.vetrina / "sitemap.xml"
-        voci_index = []
-        if principale.exists():
-            vecchio = principale.read_text(encoding="utf-8")
-            if "<urlset" in vecchio:
-                _scrivi(args.vetrina / "sitemap-main.xml", vecchio,
-                        args.dry_run)
-                voci_index.append((f"{SITO}/sitemap-main.xml", lastmod_dati))
-                log.info("sitemap.xml era un urlset: spostato in "
-                         "sitemap-main.xml e referenziato nell'indice")
-        # Una noindex in sitemap e' un segnale contraddittorio (booking).
-        urls_sito = []
-        for pagina, url in (("index.html", "/"), ("booking.html", "/booking"),
-                            ("privacy.html", "/privacy"), ("terms.html", "/terms"),
-                            ("account.html", "/account")):
-            f = args.vetrina / pagina
-            if pagina == "booking.html":
-                continue
-            if f.exists() and 'content="noindex"' in f.read_text(encoding="utf-8").lower():
-                continue
-            lm = (datetime.fromtimestamp(f.stat().st_mtime).date().isoformat()
-                  if f.exists() else None)
-            urls_sito.append((f"{SITO}{url}", lm))
-        _scrivi(args.vetrina / "sitemap-sito.xml",
-                sitemap_urlset(urls_sito), args.dry_run)
-        lastmod_sito = max((lm for _, lm in urls_sito if lm), default=None)
-        voci_index += [(f"{SITO}/sitemap-sito.xml", lastmod_sito),
-                       (f"{SITO}/sitemap-ats.xml", lastmod_dati),
-                       (f"{SITO}/sitemap-jobboard.xml", lastmod_dati)]
-        _scrivi(principale, sitemap_index(voci_index), args.dry_run)
-
+        _scrivi(args.vetrina / "sitemap-ats.xml", sitemap_urlset(urls_ats), args.dry_run)
+        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
+                                  lastmod_dati, args.dry_run)
         robots = args.vetrina / "robots.txt"
         if not robots.exists():
-            _scrivi(robots,
-                    "User-agent: *\nAllow: /\n\n"
+            _scrivi(robots, "User-agent: *\nAllow: /\n\n"
                     f"Sitemap: {SITO}/sitemap.xml\n", args.dry_run)
 
-    # ── riepilogo
     print(f"\n{'DRY-RUN: ' if args.dry_run else ''}pagine SEO — "
-          f"{len(pubblicate)} ATS pubblicate, {len(voci_jb)} job board")
+          f"{len(pubblicate)} ATS pubblicate, {len(editoriali_jb)} job board, "
+          f"{len(soluzioni)} soluzioni")
     for p in pubblicate:
         print(f"  ✓ /ats/{p['slug']}/  {_n(p['misure'].attive)} attive, "
               f"{_n(p['misure'].aziende)} aziende")

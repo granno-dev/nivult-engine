@@ -11,7 +11,15 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/ats/freshteam/">
 <meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Freshteam (Freshworks) Jobs API &amp; Dataset (6,500+ Live Postings) | Nivult">
+<meta name="twitter:description" content="6,677 live Freshteam (Freshworks) job postings from 794 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -92,7 +100,13 @@ tailwind.config = {
     "posted date",
     "closing date",
     "full description"
-   ]
+   ],
+   "isPartOf": {
+    "@type": "CollectionPage",
+    "@id": "https://nivult.com/ats/",
+    "name": "Nivult ATS Jobs API & Coverage",
+    "url": "https://nivult.com/ats/"
+   }
   },
   {
    "@type": "FAQPage",
@@ -141,6 +155,7 @@ tailwind.config = {
       <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>

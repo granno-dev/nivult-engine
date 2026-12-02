@@ -1,0 +1,150 @@
+{
+  "_come_si_usa": "Landing editoriali statiche. updated_at governa WebPage.dateModified e lastmod. Gli snippet usano esclusivamente parametri e campi documentati in vetrina/openapi.json. I segnali di hiring non provano l'adozione interna di una tecnologia.",
+  "voci": [
+    {
+      "slug": "technographics",
+      "name": "Technographics & Hiring Intent Signals",
+      "short_name": "Technographics",
+      "updated_at": "2026-12-02",
+      "title": "Technographics & Hiring Intent Signals from Direct ATS Data | Nivult",
+      "description": "Find companies hiring for SAP, Workday, Salesforce and Snowflake through direct ATS data. Build auditable technographic and hiring-intent audiences with Nivult.",
+      "eyebrow": "Technographics with source-level evidence",
+      "hero": "Prioritise accounts whose current job postings mention the technologies your product serves. Nivult aggregates normalized company and job records from supported employer career systems, so revenue teams can inspect the source behind every signal instead of buying an unexplained technology badge.",
+      "scenarios": [
+        {"title": "SAP expansion audiences", "text": "A consultancy targeting SAP programmes can filter company records by SAP and country, then inspect active postings for implementation, data or finance roles. A cluster of relevant openings becomes a research trigger, not proof of a signed transformation project. Analysts retain employer domain, ATS and posting dates for qualification."},
+        {"title": "Cloud data platform timing", "text": "A Snowflake partner can identify employers advertising data engineering roles with Snowflake, Python or dbt, then segment by geography and company size. Sales sees why an account entered the list and can compare recent postings with earlier observations before choosing a message about migration, governance or enablement."},
+        {"title": "Competitive displacement research", "text": "A vendor selling against an incumbent HR suite can monitor direct postings mentioning Workday or Salesforce and related skills. Repeated hiring around administration and integration may indicate operational investment. It does not establish licence ownership, so teams should combine the signal with calls, filings or verified account research."}
+      ],
+      "workflow_title": "From a technology mention to an account hypothesis",
+      "workflow": [
+        "Start with company-level technology filters to create a manageable account set. Country and employee bounds narrow the audience before credits are spent on individual job records. The resulting companies retain ATS, company_slug, domain, active_jobs and employee fields where available, making the list suitable for CRM review rather than anonymous lead scoring.",
+        "Next, inspect the underlying active postings and their technologies, departments and dates. A single mention in one old description should not receive the same weight as several recent, related roles. Nivult exposes posted_at, first_seen, last_seen and source URLs so your team can define its own recency and corroboration rules without hiding the evidence."
+      ],
+      "snippet_title": "Find German companies with SAP or Workday hiring signals",
+      "snippet": "curl -G 'https://api.nivult.com/v1/companies' \\\n  -H 'X-Api-Key: $NIVULT_API_KEY' \\\n  --data-urlencode 'technology=SAP,Workday' \\\n  --data-urlencode 'country=DE' \\\n  --data-urlencode 'employees_min=500' \\\n  --data-urlencode 'limit=25'",
+      "filters": [
+        {"field": "technology", "use": "Exact normalized company-level technologies; comma-separated values are ORed."},
+        {"field": "country", "use": "Restrict the company record to the market owned by your sales team."},
+        {"field": "employees_min / employees_max", "use": "Qualify accounts by the employee range available in the company record."},
+        {"field": "ats", "use": "Audit or isolate a supported source platform such as Workday or Greenhouse."},
+        {"field": "active_jobs", "use": "Company response field used to review current hiring breadth, not as a query filter."},
+        {"field": "source_type", "use": "Job response provenance used to distinguish direct employers from other sources."}
+      ],
+      "ats_links": [
+        {"slug": "workday", "name": "Workday"},
+        {"slug": "successfactors", "name": "SAP SuccessFactors"},
+        {"slug": "greenhouse", "name": "Greenhouse"}
+      ],
+      "coverage_note": "Technology extraction depends on employer text and field availability. Absence of a mention is not absence of adoption. Use direct-source filters for employer evidence and keep unsupported companies out of market-size claims."
+    },
+    {
+      "slug": "b2b-lead-generation",
+      "name": "B2B Lead Generation & Account Signals",
+      "short_name": "B2B lead generation",
+      "updated_at": "2026-12-02",
+      "title": "B2B Lead Generation with Hiring & Account Signals | Nivult",
+      "description": "Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.",
+      "eyebrow": "Account selection before outreach",
+      "hero": "Build a lead list from what companies are actively trying to hire, not from a static database alone. Nivult connects normalized company records with active job postings, helping growth teams find expansion signals by market, headcount, function and technology while keeping employer sources available for review.",
+      "scenarios": [
+        {"title": "New sales-capacity signals", "text": "A sales-enablement vendor can look for direct employers with several active Sales openings in a priority country. Category and posted date create an initial trigger; company size and domain support territory assignment. The team can inspect actual role titles before deciding whether the account needs onboarding, training or pipeline technology."},
+        {"title": "Department-specific territory building", "text": "A B2B software company serving finance teams can combine company employee bounds with active Finance or Technology postings. This separates accounts with a plausible departmental initiative from firms that merely match an industry profile. Local subsidiaries and duplicated sources require review through company_slug, domain and ATS identifiers."},
+        {"title": "Agency and partner prospecting", "text": "A recruitment or implementation partner can monitor companies advertising repeated roles in its specialism, then prioritise employers with sustained hiring rather than one easily filled opening. First_seen and last_seen support an ageing rule, while the original URL lets a consultant verify team, location and requirements before making contact."}
+      ],
+      "workflow_title": "A signal is useful only when it survives qualification",
+      "workflow": [
+        "Construct an audience from the company endpoint using country, employee range, industry and technology where those fields are reliable for your market. Save ATS and company_slug with the employer domain so your CRM can merge observations deterministically. Industry and headcount have provenance and may be missing; treat them as qualification inputs, not universal truths.",
+        "Enrich the shortlist with active postings that reveal department, seniority, location and technologies. A practical scoring model can reward several recent direct roles in a target function and penalise aggregator-only records. Do not infer revenue, budget or purchase intent that the source cannot show. The output is a better research queue, not an automatic decision to contact someone."
+      ],
+      "snippet_title": "Find recent direct Sales hiring in Great Britain",
+      "snippet": "curl -G 'https://api.nivult.com/v1/jobs' \\\n  -H 'X-Api-Key: $NIVULT_API_KEY' \\\n  --data-urlencode 'country=GB' \\\n  --data-urlencode 'category=Sales' \\\n  --data-urlencode 'source_type=direct' \\\n  --data-urlencode 'posted_after=2026-11-01T00:00:00Z' \\\n  --data-urlencode 'limit=25'",
+      "filters": [
+        {"field": "category", "use": "Focus on normalized job families such as Sales, Technology or Finance."},
+        {"field": "country / city / state", "use": "Align accounts and vacancies with territories and local coverage."},
+        {"field": "employees_min / employees_max", "use": "Company endpoint bounds for size-based account segmentation."},
+        {"field": "industry", "use": "Exact company industry where populated; retain its provenance during review."},
+        {"field": "posted_after", "use": "Keep the trigger window recent and explicit with an ISO timestamp."},
+        {"field": "source_type=direct", "use": "Prioritise postings observed on an employer's own career system."}
+      ],
+      "ats_links": [
+        {"slug": "greenhouse", "name": "Greenhouse"},
+        {"slug": "workday", "name": "Workday"},
+        {"slug": "workable", "name": "Workable"}
+      ],
+      "coverage_note": "Hiring is one account signal among many. Company size, industry and technology can be sparse, and duplicated employer entities require CRM governance. Use business contact data from lawful sources separately; Nivult job and company records are not a candidate-contact database."
+    },
+    {
+      "slug": "recruiting-intelligence",
+      "name": "Recruiting & Staffing Market Intelligence",
+      "short_name": "Recruiting intelligence",
+      "updated_at": "2026-12-02",
+      "title": "Recruiting & Staffing Market Intelligence from Direct ATS Data | Nivult",
+      "description": "Map prospective clients, long-open roles and local demand using direct ATS postings, normalized fields and source history from Nivult.",
+      "eyebrow": "A live map of employer demand",
+      "hero": "Give recruiting and staffing teams a repeatable way to see which employers are hiring, where demand persists and which specialisms are hard to fill. Nivult reads supported employer career systems and public sources into one schema, preserving dates and provenance for market mapping and client development.",
+      "scenarios": [
+        {"title": "Prospects with sustained vacancies", "text": "A specialist staffing firm can query active direct postings published before a chosen cutoff and still present in the index. Long age alone does not prove an unfilled role, so consultants review last_seen, location and the employer page. Several related openings at one company create a stronger reason to research the account."},
+        {"title": "Local supply-and-demand mapping", "text": "A recruiting team planning a new desk can compare direct postings by city, category and seniority. Technologies and employment type add detail for technical or contract markets. The resulting map shows observed demand within supported sources, not total labour-market supply, and should be labelled accordingly in client presentations."},
+        {"title": "Client and competitor monitoring", "text": "An agency can track named employer domains and ATS slugs for new departments, repeated roles or changing remote policies. Source history helps distinguish a genuinely new opening from a repost. Staffing and aggregator records can be excluded when the objective is direct client development rather than a broad advertising survey."}
+      ],
+      "workflow_title": "Turn ageing postings into a reviewed client queue",
+      "workflow": [
+        "Begin with direct source_type, a target category and a realistic posted_before window. Group records by company and inspect department, seniority and locations to understand whether hiring is concentrated or broad. Company identifiers and domains make the queue joinable to an existing CRM without relying only on employer-name matching.",
+        "Use posted_at for the source publication date, first_seen for Nivult's initial observation and last_seen for the latest check. These are different facts. Before approaching a prospect, open the source URL and confirm the role remains relevant. Nivult marks a posting closed when it disappears from the source, not merely because it crossed an arbitrary age threshold."
+      ],
+      "snippet_title": "Find older direct Technology postings still active in Italy",
+      "snippet": "curl -G 'https://api.nivult.com/v1/jobs' \\\n  -H 'X-Api-Key: $NIVULT_API_KEY' \\\n  --data-urlencode 'country=IT' \\\n  --data-urlencode 'category=Technology' \\\n  --data-urlencode 'source_type=direct' \\\n  --data-urlencode 'posted_before=2026-11-01T00:00:00Z' \\\n  --data-urlencode 'limit=25'",
+      "filters": [
+        {"field": "source_type=direct", "use": "Build a client-development queue from employer career systems."},
+        {"field": "posted_before / posted_after", "use": "Define an ageing window while keeping the result set limited to active postings."},
+        {"field": "category / seniority", "use": "Map demand for a recruiting desk and its candidate specialism."},
+        {"field": "city / state / country", "use": "Compare local markets without discarding the original location text."},
+        {"field": "company_domain / company_slug", "use": "Track named employers and reconcile records with a CRM."},
+        {"field": "first_seen / last_seen", "use": "Response timestamps for observation history and latest-source checks."}
+      ],
+      "ats_links": [
+        {"slug": "greenhouse", "name": "Greenhouse"},
+        {"slug": "lever", "name": "Lever"},
+        {"slug": "personio", "name": "Personio"}
+      ],
+      "coverage_note": "An old active posting is a review trigger, not verified proof that a role is unfilled or exclusive. Employer reposting and ATS conventions vary. Confirm important findings at the source and state the limits of supported-source coverage in market estimates."
+    },
+    {
+      "slug": "job-market-data-api",
+      "name": "Global Structured Job Market Data API",
+      "short_name": "Job market data API",
+      "updated_at": "2026-12-02",
+      "title": "Global Structured Job Market Data API & Daily Exports | Nivult",
+      "description": "Query normalized multi-ATS job postings with provenance, deduplication and closure tracking. Deliver data through the Nivult REST API and JSONL exports.",
+      "eyebrow": "One contract across employer career systems",
+      "hero": "Build labour-market products on normalized postings rather than a collection of source-specific parsers. Nivult unifies supported ATS platforms and public sources, exposes employer and enrichment fields through a documented REST API, and offers filtered JSONL delivery for workflows that need bulk data.",
+      "scenarios": [
+        {"title": "Job boards and HR-tech products", "text": "A product team can ingest active postings with stable identifiers, structured locations and original apply links. Cursor pagination supports incremental processing, while source_type and ATS fields enable provenance-aware display. Filtered exports can seed a market, then API queries or the delta feed support the ongoing product workflow."},
+        {"title": "Labour-market research pipelines", "text": "Analysts can select countries, categories, technologies and observation windows without writing a parser for every ATS. Salary observations remain separate from modelled estimates and missing values stay null. Source timestamps and closure events support explicit cohort definitions rather than silently ageing records out of a research dataset."},
+        {"title": "AI agents and internal data products", "text": "An engineering team can ground an agent in structured job and company records with source URLs and provenance. Normalized fields simplify tools and retrieval filters, while raw employer descriptions remain attributable. Stable keys and cursor pagination make retries and incremental synchronization easier to reason about than repeated offset scans."}
+      ],
+      "workflow_title": "A delivery contract designed for changing source data",
+      "workflow": [
+        "Nivult normalizes source records into fields for identity, location, classification, employment, skills, technologies, compensation and dates. Not every employer publishes every field, so consumers should design for nulls and inspect the coverage endpoint. Deduplication groups matching source observations while preserving source information needed to understand the record.",
+        "Use keyset cursors to page through API results and retain next_cursor unchanged until the next call. For bulk workflows, define a filtered export around the fields and markets you need rather than expecting a free full-index dump. New, updated and closed events are available through the delta contract, making closure a first-class part of synchronization."
+      ],
+      "snippet_title": "Query normalized Snowflake postings across two ATS platforms",
+      "snippet": "curl -G 'https://api.nivult.com/v1/jobs' \\\n  -H 'X-Api-Key: $NIVULT_API_KEY' \\\n  --data-urlencode 'ats=workday,greenhouse' \\\n  --data-urlencode 'country=DE,US' \\\n  --data-urlencode 'technology=Snowflake' \\\n  --data-urlencode 'remote=hybrid' \\\n  --data-urlencode 'limit=25'",
+      "filters": [
+        {"field": "ats / exclude_ats", "use": "Include or exclude supported source platforms using documented slugs."},
+        {"field": "technology / skills", "use": "Match normalized technologies or extracted skills as separate concepts."},
+        {"field": "country / city / remote", "use": "Build geographic and workplace slices without parsing description text."},
+        {"field": "has_salary / salary_min", "use": "Select observed compensation values; missing values do not match bounds."},
+        {"field": "cursor / limit", "use": "Use opaque keyset pagination with the account's documented page-size cap."},
+        {"field": "id / source_type / url", "use": "Response fields for stable processing, provenance and original-source access."}
+      ],
+      "ats_links": [
+        {"slug": "workday", "name": "Workday"},
+        {"slug": "greenhouse", "name": "Greenhouse"},
+        {"slug": "smartrecruiters", "name": "SmartRecruiters"},
+        {"slug": "arbetsformedlingen", "name": "Arbetsförmedlingen"}
+      ],
+      "coverage_note": "Global means multi-country supported coverage, not every employer or every posting. Field fill rates vary by source and market. Review the live coverage endpoint and ATS pages before committing to completeness, redistribution or service-level claims."
+    }
+  ]
+}

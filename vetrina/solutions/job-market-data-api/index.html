@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Structured Job Market Data API &amp; Daily Exports | Nivult</title>
+<meta name="description" content="Query normalized multi-ATS job postings with provenance, deduplication and closure tracking. Deliver data through the Nivult REST API and JSONL exports.">
+<link rel="canonical" href="https://nivult.com/solutions/job-market-data-api/">
+<meta property="og:title" content="Global Structured Job Market Data API &amp; Daily Exports | Nivult">
+<meta property="og:description" content="Query normalized multi-ATS job postings with provenance, deduplication and closure tracking. Deliver data through the Nivult REST API and JSONL exports.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nivult.com/solutions/job-market-data-api/">
+<meta property="og:site_name" content="Nivult">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Global Structured Job Market Data API &amp; Daily Exports | Nivult">
+<meta name="twitter:description" content="Query normalized multi-ATS job postings with provenance, deduplication and closure tracking. Deliver data through the Nivult REST API and JSONL exports.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
+<script src="/vendor/tailwind.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script>
+tailwind.config = {
+  theme: { extend: {
+    fontFamily: { sans: ['Inter','system-ui','sans-serif'], mono: ['JetBrains Mono','monospace'] },
+    colors: {
+      brand: {50:'#eef4ff',100:'#dfeaff',400:'#5e8bff',500:'#3b6ef6',600:'#2f5de0',700:'#2549b8'},
+      mint: {400:'#2fe0b6',500:'#0fbf9a',600:'#0aa588'},
+      paper: '#f5f4ef'
+    }
+  }}
+}
+</script>
+<style>
+@keyframes pulse-dot { 0%,100% { box-shadow: 0 0 0 0 rgba(15,191,154,.5);} 50% { box-shadow: 0 0 0 8px rgba(15,191,154,0);} }
+.live-dot { animation: pulse-dot 2.2s infinite; }
+.codebox { min-width: 0; }
+.codebox::-webkit-scrollbar { height: 8px; width: 8px; }
+.codebox::-webkit-scrollbar-track { background: transparent; }
+.codebox::-webkit-scrollbar-thumb { background: #33415c; border-radius: 99px; }
+.k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none !important; } }
+</style>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "WebPage",
+   "name": "Global Structured Job Market Data API & Daily Exports | Nivult",
+   "description": "Query normalized multi-ATS job postings with provenance, deduplication and closure tracking. Deliver data through the Nivult REST API and JSONL exports.",
+   "url": "https://nivult.com/solutions/job-market-data-api/",
+   "datePublished": "2026-12-02",
+   "dateModified": "2026-12-02"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Home",
+     "item": "https://nivult.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "B2B solutions",
+     "item": "https://nivult.com/solutions/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Global Structured Job Market Data API",
+     "item": "https://nivult.com/solutions/job-market-data-api/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body class="bg-paper text-slate-900 font-sans antialiased">
+
+<nav class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
+  <div class="max-w-7xl mx-auto px-6 h-16 flex items-center gap-8">
+    <a href="/"><img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
+    <div class="hidden sm:flex items-center gap-8">
+      <a href="/#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
+      <a href="/#changes" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Changes</a>
+      <a href="/#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
+      <a href="/#api" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">API</a>
+      <a href="/#pricing" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Pricing</a>
+      <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
+    </div>
+    <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
+    <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
+    <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
+  </div>
+</nav>
+
+<header class="pt-28 pb-14 relative overflow-hidden">
+  <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
+  <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
+  <div class="max-w-6xl mx-auto px-6 relative">
+    <nav class="text-[13px] font-semibold text-slate-400 mb-6" aria-label="Breadcrumb">
+      <a href="/" class="hover:text-brand-600 transition">Home</a><span class="mx-2 text-slate-300">/</span>
+      <a href="/solutions/" class="hover:text-brand-600 transition">B2B solutions</a><span class="mx-2 text-slate-300">/</span>
+      <span class="text-slate-600">Job market data API</span>
+    </nav>
+    <p class="text-[12px] font-bold uppercase tracking-[0.16em] text-brand-600">One contract across employer career systems</p>
+    <h1 class="mt-5 max-w-4xl text-4xl sm:text-5xl lg:text-6xl font-black leading-[1.04] tracking-tight">Global Structured Job Market Data API</h1>
+    <p class="mt-6 max-w-3xl text-lg text-slate-600 leading-relaxed">Build labour-market products on normalized postings rather than a collection of source-specific parsers. Nivult unifies supported ATS platforms and public sources, exposes employer and enrichment fields through a documented REST API, and offers filtered JSONL delivery for workflows that need bulk data.</p>
+    <div class="mt-8 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Start with 500 free credits</a>
+    </div>
+  </div>
+</header>
+
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Buyer workflows</p>
+    <h2 class="text-3xl font-black tracking-tight">Three concrete ways to use the signal</h2>
+    <div class="mt-8 grid md:grid-cols-3 gap-5">
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
+        <span class="font-mono text-[12px] font-bold text-brand-600">01</span>
+        <h3 class="mt-3 text-xl font-black tracking-tight">Job boards and HR-tech products</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A product team can ingest active postings with stable identifiers, structured locations and original apply links. Cursor pagination supports incremental processing, while source_type and ATS fields enable provenance-aware display. Filtered exports can seed a market, then API queries or the delta feed support the ongoing product workflow.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
+        <span class="font-mono text-[12px] font-bold text-brand-600">02</span>
+        <h3 class="mt-3 text-xl font-black tracking-tight">Labour-market research pipelines</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Analysts can select countries, categories, technologies and observation windows without writing a parser for every ATS. Salary observations remain separate from modelled estimates and missing values stay null. Source timestamps and closure events support explicit cohort definitions rather than silently ageing records out of a research dataset.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
+        <span class="font-mono text-[12px] font-bold text-brand-600">03</span>
+        <h3 class="mt-3 text-xl font-black tracking-tight">AI agents and internal data products</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">An engineering team can ground an agent in structured job and company records with source URLs and provenance. Normalized fields simplify tools and retrieval filters, while raw employer descriptions remain attributable. Stable keys and cursor pagination make retries and incremental synchronization easier to reason about than repeated offset scans.</p>
+      </article></div>
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Operating model</p>
+    <h2 class="text-3xl font-black tracking-tight">A delivery contract designed for changing source data</h2>
+    <p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Nivult normalizes source records into fields for identity, location, classification, employment, skills, technologies, compensation and dates. Not every employer publishes every field, so consumers should design for nulls and inspect the coverage endpoint. Deduplication groups matching source observations while preserving source information needed to understand the record.</p><p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Use keyset cursors to page through API results and retain next_cursor unchanged until the next call. For bulk workflows, define a filtered export around the fields and markets you need rather than expecting a free full-index dump. New, updated and closed events are available through the delta contract, making closure a first-class part of synchronization.</p>
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Real API contract</p>
+    <h2 class="text-3xl font-black tracking-tight">Query, inspect and reconcile</h2>
+    <div class="mt-8 grid lg:grid-cols-2 gap-6 items-start">
+      <div><div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
+    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Query normalized Snowflake postings across two ATS platforms</span>
+  </div>
+  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">curl -G &#x27;https://api.nivult.com/v1/jobs&#x27; \
+  -H &#x27;X-Api-Key: $NIVULT_API_KEY&#x27; \
+  --data-urlencode &#x27;ats=workday,greenhouse&#x27; \
+  --data-urlencode &#x27;country=DE,US&#x27; \
+  --data-urlencode &#x27;technology=Snowflake&#x27; \
+  --data-urlencode &#x27;remote=hybrid&#x27; \
+  --data-urlencode &#x27;limit=25&#x27;</pre>
+</div>
+        <p class="mt-4 text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
+      </div>
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">ats / exclude_ats</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Include or exclude supported source platforms using documented slugs.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">technology / skills</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Match normalized technologies or extracted skills as separate concepts.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">country / city / remote</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Build geographic and workplace slices without parsing description text.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">has_salary / salary_min</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Select observed compensation values; missing values do not match bounds.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">cursor / limit</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Use opaque keyset pagination with the account&#x27;s documented page-size cap.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">id / source_type / url</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Response fields for stable processing, provenance and original-source access.</td></tr></tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="py-16 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <h2 class="text-2xl font-black tracking-tight">Inspect the source coverage behind the workflow</h2>
+    <div class="mt-5 flex flex-wrap gap-2.5"><a href="/ats/workday/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Workday</a><a href="/ats/greenhouse/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Greenhouse</a><a href="/ats/smartrecruiters/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">SmartRecruiters</a><a href="/ats/arbetsformedlingen/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Arbetsförmedlingen</a><a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600">All ATS sources →</a></div>
+    <p class="mt-6 text-[15px] text-slate-600 leading-relaxed">Global means multi-country supported coverage, not every employer or every posting. Field fill rates vary by source and market. Review the live coverage endpoint and ATS pages before committing to completeness, redistribution or service-level claims.</p>
+  </div>
+</section>
+
+<section class="py-12 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6">
+    <h2 class="text-xl font-black tracking-tight">Related B2B workflows</h2>
+    <div class="mt-4 flex flex-wrap gap-x-5 gap-y-3 text-[14px]"><a href="/solutions/technographics/" class="text-brand-600 font-semibold hover:underline">Technographics</a><a href="/solutions/b2b-lead-generation/" class="text-brand-600 font-semibold hover:underline">B2B lead generation</a><a href="/solutions/recruiting-intelligence/" class="text-brand-600 font-semibold hover:underline">Recruiting intelligence</a><a href="/solutions/" class="text-brand-600 font-semibold hover:underline">All solutions</a></div>
+    <p class="mt-6 text-[12px] text-slate-400">Editorial review: 2026-12-02. Static guidance; no live count or database query is embedded in this page.</p>
+  </div>
+</section>
+
+<footer class="relative overflow-hidden bg-slate-950 text-slate-400">
+  <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
+  <div class="relative max-w-7xl mx-auto px-6 py-16">
+    <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
+      <div>
+        <img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
+        <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">The hiring market, measured at the source. Every field carries its provenance.</p>
+      </div>
+      <div>
+        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Product</p>
+        <ul class="mt-5 space-y-3 text-sm">
+          <li><a href="/#data" class="hover:text-white transition">The data</a></li>
+          <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
+          <li><a href="/#api" class="hover:text-white transition">API</a></li>
+          <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Sources</p>
+        <ul class="mt-5 space-y-3 text-sm">
+          <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
+          <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Company</p>
+        <ul class="mt-5 space-y-3 text-sm">
+          <li><a href="mailto:hello@nivult.com" class="hover:text-white transition">hello@nivult.com</a></li>
+          <li><a href="/booking" class="hover:text-white transition">Book a call</a></li>
+          <li><a href="/account" class="hover:text-white transition">Your account</a></li>
+          <li><a href="/terms" class="hover:text-white transition">Terms</a> · <a href="/privacy" class="hover:text-white transition">Privacy</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="mt-14 pt-7 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-500">
+      <span>© 2026 Nivult · hiring and company intelligence</span>
+      <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span><span class="font-semibold text-slate-300">Live index</span><span class="text-slate-500">· updated daily</span></span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -11,7 +11,15 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/job-board/jobboardhqcom/">
 <meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="JobBoardHQ job backfill: real employer postings, daily | Nivult">
+<meta name="twitter:description" content="Backfill your JobBoardHQ board with verified employer job postings: refreshed daily, closures included, one schema across 77+ ATS sources. Free sample export.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -42,8 +50,8 @@ tailwind.config = {
 {
  "@context": "https://schema.org",
  "@type": "Dataset",
- "name": "Job feed for JobBoardHQ boards (Nivult index)",
- "description": "Active job postings from employer career systems, formatted for import into JobBoardHQ job boards.",
+ "name": "JobBoardHQ job feed planning dataset (Nivult index)",
+ "description": "Association career centers, conservative on public technical docs. Direct employer postings formatted for an explicitly tested JobBoardHQ import workflow.",
  "url": "https://nivult.com/job-board/jobboardhqcom/",
  "creator": {
   "@type": "Organization",
@@ -51,7 +59,7 @@ tailwind.config = {
   "url": "https://nivult.com"
  },
  "measurementTechnique": "Daily reading of employer career systems; a posting counts as active while it appears on the employer's own board, and is marked closed only when it leaves the source.",
- "temporalCoverage": "2026-11-30"
+ "dateModified": "2026-12-02"
 }
 </script>
 <script type="application/ld+json">
@@ -61,18 +69,26 @@ tailwind.config = {
  "mainEntity": [
   {
    "@type": "Question",
-   "name": "Does JobBoardHQ have built-in job backfill?",
+   "name": "How do I import a job feed into JobBoardHQ?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "No public documentation of a native backfill feature that we could verify. As with most association-oriented platforms, XML feed import is the route to ask about."
+    "text": "Routes: XML import (to verify). Verify updates and closures; Nivult supplies data, not the importer."
    }
   },
   {
    "@type": "Question",
-   "name": "How do I import a job feed into JobBoardHQ?",
+   "name": "How should member employers take precedence?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Intake routes documented or reported for JobBoardHQ: XML import (to verify). Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API."
+    "text": "Maintain a separate membership flag and match it using reviewed domains, not fuzzy names alone. When a member also appears in Nivult, apply an explicit precedence rule that preserves paid placement and avoids duplicate listings. Manual overrides need an audit trail for the association team."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How much backfill does an association need?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Enough to cover its priority professions and locations without diluting trust. Set minimum relevance thresholds by category and direct-source share, then review user searches. A smaller feed aligned with membership can outperform a national pool that makes common queries return unrelated roles."
    }
   }
  ]
@@ -119,6 +135,7 @@ tailwind.config = {
       <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
@@ -139,6 +156,10 @@ tailwind.config = {
       <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">with postings that close when the source closes</span>
     </h1>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">Association career centers, conservative on public technical docs.</p>
+    <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Get a free API key</a>
+    </div>
   </div>
 </header>
 
@@ -148,21 +169,78 @@ tailwind.config = {
     <h2 class="text-3xl font-black tracking-tight">What JobBoardHQ ships out of the box</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">No public documentation of a native backfill feature that we could verify. As with most association-oriented platforms, XML feed import is the route to ask about.</p>
     <p class="mt-4 text-[14px] text-slate-500"><span class="font-bold text-slate-600">Documented intake formats:</span> XML import (to verify)</p>
+    <div class="mt-7 rounded-2xl border border-brand-500/10 bg-brand-50/60 p-6">
+      <h3 class="font-bold text-slate-900">Where JobBoardHQ fits a feed strategy</h3>
+      <p class="mt-2.5 text-[15px] text-slate-600 leading-relaxed">JobBoardHQ is most naturally assessed for association career centres where member employers, non-dues revenue and a relevant audience shape the feed requirements. Such boards rarely need indiscriminate global volume. A useful inventory strategy prioritises member sectors, credentialled roles and the geographies represented by the association&#x27;s readership.</p>
+    </div>
   </div>
 </section>
 
 <section class="py-14 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">The Nivult route</p>
-    <h2 class="text-3xl font-black tracking-tight">A feed you do not have to apologize for</h2>
+    <h2 class="text-3xl font-black tracking-tight">Direct employer data for a catalogue you control</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">
-      Backfill networks pay you per click and keep the listing when the visitor leaves. Nivult sells you the data itself: millions of active postings read daily from employer career systems, each with title, company, location, seniority, workplace and a salary signal, and each marked closed the day it leaves the source. Import it as daily JSONL or read it through the API; on your board the jobs are yours.
+      Nivult normalizes supported employer postings and tracks closures. Filter the API or transform JSONL for JobBoardHQ with explicit source and field choices.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
-      <a href="https://apify.com/nivult/global-job-postings" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get the feed on Apify →</a>
-      <a href="/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Get a free API key</a>
+      <a href="/docs/" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Read the API docs</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">Free sample export on the actor page · no credit card required</p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-4 text-[12px] text-slate-400">Secondary delivery option: <a href="https://apify.com/nivult/global-job-postings" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Nivult global actor on Apify</a>.</p>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6 grid md:grid-cols-2 gap-6">
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Integration reality</p>
+      <h2 class="text-2xl font-black tracking-tight">Mapping and lifecycle</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Treat XML support as unverified until the vendor supplies a schema and working test. Ask whether imported listings can carry association member status separately from employer identity. With Nivult input, define the external ID, refresh cadence and closure action, then test how imported roles interact with paid postings. Keep reconciliation reporting accessible to non-developer operators.</p>
+    </article>
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Coverage, stated honestly</p>
+      <h2 class="text-2xl font-black tracking-tight">Where direct ATS data stops</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Nivult can supplement member inventory with direct roles from supported ATS boards, but it is not an association-specific database. Build an allowlist of industries, categories and countries and inspect employer overlap with the membership roster. Source filters help exclude staffing or aggregator records when the member proposition calls for employer-direct opportunities.</p>
+    </article>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Normalized API fields</p>
+    <h2 class="text-3xl font-black tracking-tight">What your JobBoardHQ mapping receives</h2>
+    <p class="mt-4 text-[15px] text-slate-600 leading-relaxed max-w-3xl">Use normalized category, country, city and employment_type for association facets, while preserving professional terminology from source titles and descriptions. Member status should remain your own field, never inferred from a Nivult company name. Keep employer domain and source identifiers for roster matching, and retain last_seen so staff can investigate potentially stale opportunities.</p>
+    <div class="mt-7 grid lg:grid-cols-[1fr_1.15fr] gap-5 items-start">
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Identity & source</th><td class="px-5 py-3 text-slate-500">ID, title, company, domain, ATS, source_type, URL</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Location</th><td class="px-5 py-3 text-slate-500">country, state, city, original location, remote</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Classification</th><td class="px-5 py-3 text-slate-500">category, seniority, employment_type, skills, technologies</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Compensation</th><td class="px-5 py-3 text-slate-500">observed amounts, currency, period, salary_source</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Freshness</th><td class="px-5 py-3 text-slate-500">posted_at, first_seen, last_seen, valid_through</td></tr></tbody></table>
+      </div>
+      <div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
+    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Illustrative OpenAPI record</span>
+  </div>
+  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{
+ <span class="k">"id"</span>: <span class="s">"01JABC123"</span>,
+ <span class="k">"title"</span>: <span class="s">"Certified Association Executive"</span>,
+ <span class="k">"company"</span>: <span class="s">"Example Corp"</span>,
+ <span class="k">"ats"</span>: <span class="s">"greenhouse"</span>,
+ <span class="k">"country"</span>: <span class="s">"US"</span>,
+ <span class="k">"city"</span>: <span class="s">"Washington"</span>,
+ <span class="k">"remote"</span>: <span class="s">"hybrid"</span>,
+ <span class="k">"seniority"</span>: <span class="s">"mid"</span>,
+ <span class="k">"technologies"</span>: [
+  &quot;Salesforce&quot;,
+  &quot;Microsoft Office&quot;
+ ],
+ <span class="k">"posted_at"</span>: <span class="s">"2026-11-20T00:00:00+00:00"</span>,
+ <span class="k">"url"</span>: <span class="s">"https://jobs.example.com/example-corp/123"</span>,
+ <span class="k">"source_type"</span>: <span class="s">"direct"</span>
+}</pre>
+</div>
+    </div>
   </div>
 </section>
 
@@ -171,12 +249,16 @@ tailwind.config = {
     <h2 class="text-2xl font-black tracking-tight mb-8">Before you ask</h2>
     <div class="grid md:grid-cols-2 gap-5">
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">Does JobBoardHQ have built-in job backfill?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">No public documentation of a native backfill feature that we could verify. As with most association-oriented platforms, XML feed import is the route to ask about.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into JobBoardHQ?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Routes: XML import (to verify). Verify updates and closures; Nivult supplies data, not the importer.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into JobBoardHQ?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Intake routes documented or reported for JobBoardHQ: XML import (to verify). Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">How should member employers take precedence?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Maintain a separate membership flag and match it using reviewed domains, not fuzzy names alone. When a member also appears in Nivult, apply an explicit precedence rule that preserves paid placement and avoids duplicate listings. Manual overrides need an audit trail for the association team.</p>
+      </div>
+      <div class="rounded-2xl border border-slate-900/5 bg-white p-7 md:col-span-2">
+        <h3 class="font-bold text-[16px] tracking-tight">How much backfill does an association need?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Enough to cover its priority professions and locations without diluting trust. Set minimum relevance thresholds by category and direct-source share, then review user searches. A smaller feed aligned with membership can outperform a national pool that makes common queries return unrelated roles.</p>
       </div>
     </div>
   </div>
@@ -194,7 +276,7 @@ tailwind.config = {
 <section class="py-10 border-t border-slate-900/5 bg-white/60">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[13px] text-slate-400 leading-relaxed max-w-3xl">
-      This page is editorial: it describes JobBoardHQ's native options as publicly documented on 30 Nov 2026, and our own feed as measured on the index. Vendor plans change; verify the current plan terms with JobBoardHQ before you sign.
+      Reviewed 2 Dec 2026. Verify vendor terms. JSON is illustrative.
       <a href="/#coverage" class="text-brand-600 font-semibold hover:underline">How we collect data</a>
     </p>
   </div>
@@ -215,6 +297,7 @@ tailwind.config = {
           <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
         </ul>
       </div>
       <div>

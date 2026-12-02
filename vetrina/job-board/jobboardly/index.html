@@ -11,7 +11,15 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/job-board/jobboardly/">
 <meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Job Boardly job backfill: real employer postings, daily | Nivult">
+<meta name="twitter:description" content="Backfill your Job Boardly board with verified employer job postings: refreshed daily, closures included, one schema across 77+ ATS sources. Free sample export.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -42,8 +50,8 @@ tailwind.config = {
 {
  "@context": "https://schema.org",
  "@type": "Dataset",
- "name": "Job feed for Job Boardly boards (Nivult index)",
- "description": "Active job postings from employer career systems, formatted for import into Job Boardly job boards.",
+ "name": "Job Boardly job feed planning dataset (Nivult index)",
+ "description": "The budget board builder whose backfill is a metered add-on, not a data plan. Direct employer postings formatted for an explicitly tested Job Boardly import workflow.",
  "url": "https://nivult.com/job-board/jobboardly/",
  "creator": {
   "@type": "Organization",
@@ -51,7 +59,7 @@ tailwind.config = {
   "url": "https://nivult.com"
  },
  "measurementTechnique": "Daily reading of employer career systems; a posting counts as active while it appears on the employer's own board, and is marked closed only when it leaves the source.",
- "temporalCoverage": "2026-11-30"
+ "dateModified": "2026-12-02"
 }
 </script>
 <script type="application/ld+json">
@@ -61,18 +69,26 @@ tailwind.config = {
  "mainEntity": [
   {
    "@type": "Question",
-   "name": "Does Job Boardly have built-in job backfill?",
+   "name": "How do I import a job feed into Job Boardly?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A native Job Backfiller with a pool of over 7 million jobs is built in, billed as usage-based backfill credits (public comparisons quote about $9 per 1,000 credits) on top of the subscription."
+    "text": "Routes: Built-in backfiller, CSV import, API credits. Verify updates and closures; Nivult supplies data, not the importer."
    }
   },
   {
    "@type": "Question",
-   "name": "How do I import a job feed into Job Boardly?",
+   "name": "Are backfill credits cheaper than an external feed?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Intake routes documented or reported for Job Boardly: Built-in backfiller, CSV import, API credits. Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API."
+    "text": "Compare total cost at your actual refresh and listing volume, including subscription, credits and operational time. A low headline credit price says nothing about relevance or closure quality. Run the same niche query against both options and price only the records that meet your publication rules."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is CSV enough for a production Nivult integration?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "CSV can validate demand and field mapping, but daily production needs repeatable updates and closure handling. If the platform cannot identify existing records or expose automation, expect manual reconciliation. Define those limits before promising employers or users a continuously refreshed catalogue."
    }
   }
  ]
@@ -119,6 +135,7 @@ tailwind.config = {
       <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
@@ -139,6 +156,10 @@ tailwind.config = {
       <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">with postings that close when the source closes</span>
     </h1>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">The budget board builder whose backfill is a metered add-on, not a data plan.</p>
+    <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Get a free API key</a>
+    </div>
   </div>
 </header>
 
@@ -148,21 +169,78 @@ tailwind.config = {
     <h2 class="text-3xl font-black tracking-tight">What Job Boardly ships out of the box</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">A native Job Backfiller with a pool of over 7 million jobs is built in, billed as usage-based backfill credits (public comparisons quote about $9 per 1,000 credits) on top of the subscription.</p>
     <p class="mt-4 text-[14px] text-slate-500"><span class="font-bold text-slate-600">Documented intake formats:</span> Built-in backfiller · CSV import · API credits</p>
+    <div class="mt-7 rounded-2xl border border-brand-500/10 bg-brand-50/60 p-6">
+      <h3 class="font-bold text-slate-900">Where Job Boardly fits a feed strategy</h3>
+      <p class="mt-2.5 text-[15px] text-slate-600 leading-relaxed">Job Boardly targets cost-conscious founders seeking a hosted launch. Metered backfill makes early inventory predictable, but a sustainable board needs a clear audience and sourcing policy. Compare credits spent on broad volume with a smaller direct-employer feed chosen around your niche and target countries.</p>
+    </div>
   </div>
 </section>
 
 <section class="py-14 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">The Nivult route</p>
-    <h2 class="text-3xl font-black tracking-tight">A feed you do not have to apologize for</h2>
+    <h2 class="text-3xl font-black tracking-tight">Direct employer data for a catalogue you control</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">
-      Backfill networks pay you per click and keep the listing when the visitor leaves. Nivult sells you the data itself: millions of active postings read daily from employer career systems, each with title, company, location, seniority, workplace and a salary signal, and each marked closed the day it leaves the source. Import it as daily JSONL or read it through the API; on your board the jobs are yours.
+      Nivult normalizes supported employer postings and tracks closures. Filter the API or transform JSONL for Job Boardly with explicit source and field choices.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
-      <a href="https://apify.com/nivult/global-job-postings" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get the feed on Apify →</a>
-      <a href="/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
+      <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Get a free API key</a>
+      <a href="/docs/" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Read the API docs</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">Free sample export on the actor page · no credit card required</p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-4 text-[12px] text-slate-400">Secondary delivery option: <a href="https://apify.com/nivult/global-job-postings" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Nivult global actor on Apify</a>.</p>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-5xl mx-auto px-6 grid md:grid-cols-2 gap-6">
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Integration reality</p>
+      <h2 class="text-2xl font-black tracking-tight">Mapping and lifecycle</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">CSV import is suitable for a controlled trial; transform selected Nivult fields and keep the source ID in any available external reference. Confirm how repeated imports treat existing rows and closures before relying on the process. If API access is part of your chosen setup, document authentication and update semantics rather than assuming the backfill credit API is a general listing API.</p>
+    </article>
+    <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Coverage, stated honestly</p>
+      <h2 class="text-2xl font-black tracking-tight">Where direct ATS data stops</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A native pool and Nivult can have different geographic and employer mixes. Benchmark both against the same list of target roles and locations. Nivult coverage is constrained to supported ATS boards and public sources, with direct employer records distinguishable through source_type. This makes gaps visible, but it does not guarantee complete coverage of a vertical.</p>
+    </article>
+  </div>
+</section>
+
+<section class="py-14 border-t border-slate-900/5">
+  <div class="max-w-5xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Normalized API fields</p>
+    <h2 class="text-3xl font-black tracking-tight">What your Job Boardly mapping receives</h2>
+    <p class="mt-4 text-[15px] text-slate-600 leading-relaxed max-w-3xl">For a CSV trial, include title, company, country, city, category, remote, employment_type, posted_at and source URL. Add technologies as a delimited field only if the board can parse them consistently. Keep salary currency and period alongside amounts. Nivult normalized fields reduce cleanup, while last_seen supports a separate closure report even if the import cannot automate it.</p>
+    <div class="mt-7 grid lg:grid-cols-[1fr_1.15fr] gap-5 items-start">
+      <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
+        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Identity & source</th><td class="px-5 py-3 text-slate-500">ID, title, company, domain, ATS, source_type, URL</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Location</th><td class="px-5 py-3 text-slate-500">country, state, city, original location, remote</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Classification</th><td class="px-5 py-3 text-slate-500">category, seniority, employment_type, skills, technologies</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Compensation</th><td class="px-5 py-3 text-slate-500">observed amounts, currency, period, salary_source</td></tr><tr><th class="px-5 py-3 text-left font-semibold text-slate-700">Freshness</th><td class="px-5 py-3 text-slate-500">posted_at, first_seen, last_seen, valid_through</td></tr></tbody></table>
+      </div>
+      <div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
+    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Illustrative OpenAPI record</span>
+  </div>
+  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{
+ <span class="k">"id"</span>: <span class="s">"01JABC123"</span>,
+ <span class="k">"title"</span>: <span class="s">"Operations Coordinator"</span>,
+ <span class="k">"company"</span>: <span class="s">"Example Corp"</span>,
+ <span class="k">"ats"</span>: <span class="s">"bamboohr"</span>,
+ <span class="k">"country"</span>: <span class="s">"CA"</span>,
+ <span class="k">"city"</span>: <span class="s">"Toronto"</span>,
+ <span class="k">"remote"</span>: <span class="s">"hybrid"</span>,
+ <span class="k">"seniority"</span>: <span class="s">"mid"</span>,
+ <span class="k">"technologies"</span>: [
+  &quot;Excel&quot;,
+  &quot;NetSuite&quot;
+ ],
+ <span class="k">"posted_at"</span>: <span class="s">"2026-11-20T00:00:00+00:00"</span>,
+ <span class="k">"url"</span>: <span class="s">"https://jobs.example.com/example-corp/123"</span>,
+ <span class="k">"source_type"</span>: <span class="s">"direct"</span>
+}</pre>
+</div>
+    </div>
   </div>
 </section>
 
@@ -171,12 +249,16 @@ tailwind.config = {
     <h2 class="text-2xl font-black tracking-tight mb-8">Before you ask</h2>
     <div class="grid md:grid-cols-2 gap-5">
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">Does Job Boardly have built-in job backfill?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">A native Job Backfiller with a pool of over 7 million jobs is built in, billed as usage-based backfill credits (public comparisons quote about $9 per 1,000 credits) on top of the subscription.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into Job Boardly?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Routes: Built-in backfiller, CSV import, API credits. Verify updates and closures; Nivult supplies data, not the importer.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
-        <h3 class="font-bold text-[16px] tracking-tight">How do I import a job feed into Job Boardly?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Intake routes documented or reported for Job Boardly: Built-in backfiller, CSV import, API credits. Whatever the format, the feed needs fresh, closure-verified postings: that is the part Nivult supplies, as a daily JSONL export or through the API.</p>
+        <h3 class="font-bold text-[16px] tracking-tight">Are backfill credits cheaper than an external feed?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Compare total cost at your actual refresh and listing volume, including subscription, credits and operational time. A low headline credit price says nothing about relevance or closure quality. Run the same niche query against both options and price only the records that meet your publication rules.</p>
+      </div>
+      <div class="rounded-2xl border border-slate-900/5 bg-white p-7 md:col-span-2">
+        <h3 class="font-bold text-[16px] tracking-tight">Is CSV enough for a production Nivult integration?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">CSV can validate demand and field mapping, but daily production needs repeatable updates and closure handling. If the platform cannot identify existing records or expose automation, expect manual reconciliation. Define those limits before promising employers or users a continuously refreshed catalogue.</p>
       </div>
     </div>
   </div>
@@ -194,7 +276,7 @@ tailwind.config = {
 <section class="py-10 border-t border-slate-900/5 bg-white/60">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[13px] text-slate-400 leading-relaxed max-w-3xl">
-      This page is editorial: it describes Job Boardly's native options as publicly documented on 30 Nov 2026, and our own feed as measured on the index. Vendor plans change; verify the current plan terms with Job Boardly before you sign.
+      Reviewed 2 Dec 2026. Verify vendor terms. JSON is illustrative.
       <a href="/#coverage" class="text-brand-600 font-semibold hover:underline">How we collect data</a>
     </p>
   </div>
@@ -215,6 +297,7 @@ tailwind.config = {
           <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
         </ul>
       </div>
       <div>
