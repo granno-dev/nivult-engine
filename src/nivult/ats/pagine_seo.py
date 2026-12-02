@@ -444,7 +444,7 @@ def carica_editoriali(cartella: Path, nome: str) -> dict[str, dict]:
 
 _NAV = """
 <nav class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
-  <div class="max-w-7xl mx-auto px-6 h-16 flex items-center gap-8">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 sm:gap-8">
     <a href="/"><img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
     <div class="hidden sm:flex items-center gap-8">
       <a href="/#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
@@ -452,15 +452,36 @@ _NAV = """
       <a href="/#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
       <a href="/#api" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">API</a>
       <a href="/#pricing" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Pricing</a>
-      <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
+      <a href="/ats/" class="text-sm font-semibold __ATS_CLASS__ transition">ATS coverage</a>
+      <a href="/solutions/" class="text-sm font-semibold __SOLUTIONS_CLASS__ transition">Solutions</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="sm:hidden rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-bold text-white">Try live</a>
+    <details class="sm:hidden relative">
+      <summary class="cursor-pointer list-none rounded-lg border border-slate-900/10 bg-white px-3 py-2 text-[12px] font-bold text-slate-600">Menu</summary>
+      <div class="absolute right-0 top-11 w-52 rounded-xl border border-slate-900/10 bg-white p-3 shadow-xl">
+        <a href="/#data" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Data & coverage</a>
+        <a href="/#api" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API</a>
+        <a href="/ats/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">ATS coverage</a>
+        <a href="/solutions/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Solutions</a>
+        <a href="/account" class="block rounded-lg px-3 py-2 text-sm font-semibold text-brand-600 hover:bg-brand-50">Sign in / trial key</a>
+      </div>
+    </details>
     <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
 </nav>
 """
+
+
+def _nav(canonical: str) -> str:
+    solutions = canonical.startswith(f"{SITO}/solutions/")
+    ats = canonical.startswith(f"{SITO}/ats/")
+    attivo = "text-brand-600 hover:text-brand-700"
+    inattivo = "text-slate-500 hover:text-slate-900"
+    return (_NAV.replace("__ATS_CLASS__", attivo if ats else inattivo)
+            .replace("__SOLUTIONS_CLASS__", attivo if solutions else inattivo))
 
 _FOOTER = """
 <footer class="relative overflow-hidden bg-slate-950 text-slate-400">
@@ -533,6 +554,7 @@ def _testa(title: str, description: str, canonical: str,
         f'{json.dumps(b if "@context" in b else {"@context": "https://schema.org", **b}, ensure_ascii=False, indent=1)}\n</script>'
         for b in json_ld)
     social = _meta_social(title, description, canonical)
+    nav = _nav(canonical)
     return f"""<!doctype html>
 <html lang="en" class="scroll-smooth">
 <head>
@@ -541,6 +563,7 @@ def _testa(title: str, description: str, canonical: str,
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description)}">
 <link rel="canonical" href="{canonical}">
+<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
 {social}
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -566,12 +589,13 @@ tailwind.config = {{
 .codebox::-webkit-scrollbar-track {{ background: transparent; }}
 .codebox::-webkit-scrollbar-thumb {{ background: #33415c; border-radius: 99px; }}
 .k{{color:#8ab8ff}}.s{{color:#7ee8c3}}.n{{color:#ffc078}}
+summary::-webkit-details-marker {{ display:none; }}
 @media (prefers-reduced-motion: reduce) {{ .live-dot {{ animation: none !important; }} }}
 </style>
 {blocchi}
 </head>
 <body class="bg-paper text-slate-900 font-sans antialiased">
-{_NAV}"""
+{nav}"""
 
 
 def _codebox(etichetta: str, contenuto: str) -> str:
@@ -1304,6 +1328,16 @@ def pagina_hub_jobboard(voci: list[dict]) -> str:
 
 # ── landing solutions B2B, interamente editoriali ─────────────────────────
 
+def _codebox_copy(etichetta: str, contenuto: str, target: str) -> str:
+    return f"""<div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <span class="font-mono text-[11.5px] text-slate-500">{html.escape(etichetta)}</span>
+    <button type="button" data-copy-target="{target}" class="ml-auto rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-300 hover:bg-white/20 transition">Copy</button>
+  </div>
+  <pre id="{target}" class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{html.escape(contenuto)}</pre>
+</div>"""
+
+
 def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
     slug, nome = edit["slug"], edit["name"]
     canonical = f"{SITO}/solutions/{slug}/"
@@ -1314,6 +1348,10 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
              "description": edit["description"], "url": canonical,
              "datePublished": edit["updated_at"],
              "dateModified": edit["updated_at"]},
+            {"@type": "Service", "name": nome,
+             "description": edit["description"], "url": canonical,
+             "serviceType": edit["short_name"],
+             "provider": {"@type": "Organization", "name": "Nivult", "url": SITO}},
             _ld_breadcrumb([("Home", f"{SITO}/"),
                             ("B2B solutions", f"{SITO}/solutions/"),
                             (nome, canonical)]),
@@ -1338,7 +1376,15 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
     correlate = "".join(
         f'<a href="/solutions/{a["slug"]}/" class="text-brand-600 font-semibold hover:underline">{html.escape(a["short_name"])}</a>'
         for a in altre)
+    faq_html = "".join(f"""
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-6">
+        <h3 class="font-bold text-[16px] tracking-tight">{html.escape(f["q"])}</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">{html.escape(f["a"])}</p>
+      </article>""" for f in edit["faqs"])
+    curl_box = _codebox_copy(edit["snippet_title"], edit["snippet"], f"curl-{slug}")
+    response_box = _codebox("Example JSON response", edit["response_example"])
     return (_testa(edit["title"], edit["description"], canonical, ld) + f"""
+<main id="main-content">
 <header class="pt-28 pb-14 relative overflow-hidden">
   <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
   <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
@@ -1379,8 +1425,8 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Real API contract</p>
     <h2 class="text-3xl font-black tracking-tight">Query, inspect and reconcile</h2>
     <div class="mt-8 grid lg:grid-cols-2 gap-6 items-start">
-      <div>{_codebox(edit["snippet_title"], edit["snippet"])}
-        <p class="mt-4 text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
+      <div class="space-y-4">{curl_box}{response_box}
+        <p class="text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
         <table class="w-full"><tbody class="divide-y divide-slate-100">{righe}</tbody></table>
@@ -1393,17 +1439,62 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
   <div class="max-w-5xl mx-auto px-6">
     <h2 class="text-2xl font-black tracking-tight">Inspect the source coverage behind the workflow</h2>
     <div class="mt-5 flex flex-wrap gap-2.5">{fonti}<a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600">All ATS sources →</a></div>
-    <p class="mt-6 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["coverage_note"])}</p>
   </div>
 </section>
 
-<section class="py-12 border-t border-slate-900/5 bg-white/60">
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Buyer questions</p>
+    <h2 class="text-3xl font-black tracking-tight">Evaluate the workflow with your team</h2>
+    <div class="mt-8 grid md:grid-cols-2 gap-5">{faq_html}</div>
+  </div>
+</section>
+
+<section class="py-12 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <h2 class="text-xl font-black tracking-tight">Related B2B workflows</h2>
     <div class="mt-4 flex flex-wrap gap-x-5 gap-y-3 text-[14px]">{correlate}<a href="/solutions/" class="text-brand-600 font-semibold hover:underline">All solutions</a></div>
-    <p class="mt-6 text-[12px] text-slate-400">Editorial review: {html.escape(edit["updated_at"])}. Static guidance; no live count or database query is embedded in this page.</p>
   </div>
 </section>
+
+<section class="pb-12">
+  <div class="max-w-5xl mx-auto px-6">
+    <div class="rounded-2xl border border-mint-500/20 bg-mint-500/5 p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600">Provenance &amp; data methodology</p>
+      <h2 class="mt-3 text-2xl font-black tracking-tight">Evidence your team can inspect</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(edit["coverage_note"])}</p>
+      <p class="mt-3 text-[14px] text-slate-500 leading-relaxed">Nivult reads supported employer systems and public sources daily, normalizes business fields and preserves source URLs. Active postings are tracked through source observations, with closures recorded when they leave the source.</p>
+    </div>
+  </div>
+</section>
+
+<section class="pb-16">
+  <div class="max-w-5xl mx-auto px-6">
+    <div class="rounded-3xl bg-slate-950 p-8 sm:p-10 text-white shadow-xl">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-400">Build your first workflow</p>
+      <h2 class="mt-3 text-3xl font-black tracking-tight">See the data on your target market</h2>
+      <p class="mt-3 max-w-2xl text-[15px] text-slate-300 leading-relaxed">Run a live query, validate the API with trial credits or review your use case with the Nivult team.</p>
+      <div class="mt-7 flex flex-col sm:flex-row flex-wrap gap-3.5">
+        <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 px-6 py-3 text-center font-bold text-white transition">Try live query</a>
+        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with 500 free credits</a>
+        <a href="/booking" class="rounded-xl border border-white/20 px-6 py-3 text-center font-bold text-white hover:bg-white/10 transition">Book a 15-min walk-through</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+<script>
+document.querySelectorAll('[data-copy-target]').forEach(button => {{
+  button.addEventListener('click', async () => {{
+    const code = document.getElementById(button.dataset.copyTarget).textContent;
+    try {{
+      await navigator.clipboard.writeText(code);
+      button.textContent = 'Copied';
+      setTimeout(() => {{ button.textContent = 'Copy'; }}, 1600);
+    }} catch {{ button.textContent = 'Copy unavailable'; }}
+  }});
+}});
+</script>
 """ + _FOOTER + "\n</body>\n</html>\n")
 
 
@@ -1413,9 +1504,16 @@ def pagina_hub_soluzioni(voci: list[dict]) -> str:
     description = ("Explore technographics, B2B account signals, recruiting "
                    "intelligence and structured job market data workflows.")
     ld = [{"@context": "https://schema.org", "@graph": [
-        {"@type": "WebPage", "name": title, "description": description,
+        {"@type": "CollectionPage", "name": title, "description": description,
          "url": canonical, "datePublished": SOLUTIONS_LASTMOD,
-         "dateModified": SOLUTIONS_LASTMOD},
+         "dateModified": SOLUTIONS_LASTMOD,
+         "mainEntity": {"@id": f"{canonical}#solutions"}},
+        {"@type": "ItemList", "@id": f"{canonical}#solutions",
+         "numberOfItems": len(voci),
+         "itemListElement": [
+             {"@type": "ListItem", "position": i + 1, "name": v["name"],
+              "url": f"{SITO}/solutions/{v['slug']}/"}
+             for i, v in enumerate(voci)]},
         _ld_breadcrumb([("Home", f"{SITO}/"), ("B2B solutions", canonical)]),
     ]}]
     carte = "".join(f"""
@@ -1425,14 +1523,41 @@ def pagina_hub_soluzioni(voci: list[dict]) -> str:
         <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">{html.escape(v["description"])}</p>
       </a>""" for v in voci)
     return (_testa(title, description, canonical, ld) + f"""
+<main id="main-content">
 <header class="pt-28 pb-14">
   <div class="max-w-6xl mx-auto px-6">
+    <nav class="text-[13px] font-semibold text-slate-400 mb-6" aria-label="Breadcrumb">
+      <a href="/" class="hover:text-brand-600 transition">Home</a><span class="mx-2 text-slate-300">/</span>
+      <span class="text-slate-600">B2B solutions</span>
+    </nav>
     <h1 class="max-w-4xl text-4xl sm:text-5xl font-black leading-tight tracking-tight">B2B decisions need <span class="text-brand-600">evidence behind the signal.</span></h1>
-    <p class="mt-5 max-w-3xl text-lg text-slate-600 leading-relaxed">Four practical workflows built on normalized hiring and company records, with direct employer sources, documented API filters and explicit coverage limits.</p>
+    <p class="mt-5 max-w-3xl text-lg text-slate-600 leading-relaxed">Four practical workflows built on normalized hiring and company records, with direct employer sources, documented API filters and inspectable methodology.</p>
     <div class="mt-8 flex flex-wrap gap-3.5"><a href="/#query-widget" class="rounded-xl bg-brand-500 px-6 py-3 font-bold text-white">Try live query →</a><a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600">Get a trial key</a></div>
   </div>
 </header>
 <section class="pb-16"><div class="max-w-6xl mx-auto px-6 grid md:grid-cols-2 gap-5">{carte}</div></section>
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Delivery options</p>
+    <h2 class="text-3xl font-black tracking-tight">Choose the format that fits your workflow</h2>
+    <div class="mt-8 grid md:grid-cols-3 gap-5">
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+        <h3 class="text-xl font-black">REST API</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Run live filtered searches, enrich CRM accounts and power applications with cursor-paginated job and company responses.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+        <h3 class="text-xl font-black">Filtered JSONL Exports</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Deliver scheduled bulk slices to warehouses, market-mapping projects and internal data pipelines using the same normalized schema.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-7">
+        <h3 class="text-xl font-black">Daily Delta Feed</h3>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Synchronize new, updated and closed postings after an initial delivery so downstream datasets follow the source lifecycle.</p>
+      </article>
+    </div>
+    <p class="mt-6 text-[14px]"><a href="/docs/" class="text-brand-600 font-semibold hover:underline">Compare endpoints and response fields in the API documentation →</a></p>
+  </div>
+</section>
+</main>
 """ + _FOOTER + "\n</body>\n</html>\n")
 
 
@@ -1540,12 +1665,17 @@ def _rinfresca_ats_statico(testo: str) -> str:
     descrizione = html.unescape(re.search(
         r'<meta name="description" content="(.*?)">', testo, re.DOTALL).group(1))
     canonical = re.search(r'<link rel="canonical" href="(.*?)">', testo).group(1)
+    if '<link rel="icon"' not in testo:
+        testo = testo.replace(
+            f'<link rel="canonical" href="{canonical}">',
+            f'<link rel="canonical" href="{canonical}">\n'
+            '<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">', 1)
     inizio = testo.index('<meta property="og:title"')
     fine = testo.index('<script src="/vendor/tailwind.js"></script>', inizio)
     testo = (testo[:inizio] + _meta_social(titolo, descrizione, canonical)
              + "\n" + testo[fine:])
     testo, n = re.subn(r'<nav class="fixed top-0.*?</nav>',
-                       lambda _: _NAV.strip(), testo, count=1, flags=re.DOTALL)
+                       lambda _: _nav(canonical).strip(), testo, count=1, flags=re.DOTALL)
     if n != 1:
         raise ValueError("navigation ATS non trovata")
     blocco = re.search(

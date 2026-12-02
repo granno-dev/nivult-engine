@@ -207,7 +207,17 @@ def main() -> int:
     solutions = json.loads((args.dati / "solutions.json").read_text(encoding="utf-8"))["voci"]
     editorial_solutions = {v["slug"]: v for v in solutions}
     check(set(editorial_solutions) == set(SOLUTION_SLUGS), "editoriali solutions non allineati")
-    social((root / "solutions/index.html").read_text(encoding="utf-8"), "hub solutions")
+    hub_solutions = (root / "solutions/index.html").read_text(encoding="utf-8")
+    social(hub_solutions, "hub solutions")
+    check('aria-label="Breadcrumb"' in hub_solutions, "hub solutions: breadcrumb mancante")
+    check('<main id="main-content">' in hub_solutions, "hub solutions: main mancante")
+    for formato in ("REST API", "Filtered JSONL Exports", "Daily Delta Feed"):
+        check(formato in hub_solutions, f"hub solutions: formato {formato} mancante")
+    hub_blocks = _jsonld(hub_solutions)
+    hub_graph = next((b.get("@graph") for b in hub_blocks if b.get("@graph")), [])
+    hub_types = {b.get("@type") for b in hub_graph}
+    check(hub_types == {"CollectionPage", "ItemList", "BreadcrumbList"},
+          "hub solutions: CollectionPage + ItemList mancanti")
     for slug, edit in editorial_solutions.items():
         file = root / "solutions" / slug / "index.html"
         check(file.exists(), f"solutions {slug}: HTML mancante")
@@ -215,18 +225,42 @@ def main() -> int:
             continue
         text = file.read_text(encoding="utf-8")
         social(text, f"solutions {slug}")
+        title = html.unescape(re.search(r"<title>(.*?)</title>", text, re.DOTALL).group(1))
+        check(title == edit["title"] and len(title) <= 60,
+              f"solutions {slug}: title oltre 60 caratteri o non allineato")
         check('href="/docs/"' in text, f"solutions {slug}: link docs mancante")
         check('href="/ats/' in text, f"solutions {slug}: cross-link ATS mancanti")
+        check('<main id="main-content">' in text, f"solutions {slug}: main mancante")
+        check('<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">' in text,
+              f"solutions {slug}: favicon mancante")
+        check('<details class="sm:hidden relative">' in text and ">Try live</a>" in text,
+              f"solutions {slug}: navigazione mobile incompleta")
+        check(f'data-copy-target="curl-{slug}"' in text, f"solutions {slug}: Copy mancante")
+        check("Example JSON response" in text, f"solutions {slug}: risposta JSON mancante")
+        check(10 <= len(edit["response_example"].splitlines()) <= 14,
+              f"solutions {slug}: risposta JSON fuori intervallo 10-14 righe")
+        check("Provenance &amp; data methodology" in text,
+              f"solutions {slug}: box provenance mancante")
+        check("Editorial review:" not in text, f"solutions {slug}: nota interna visibile")
+        check("Book a 15-min walk-through" in text, f"solutions {slug}: CTA finale incompleta")
+        for faq in edit["faqs"]:
+            check(html.escape(faq["q"]) in text and html.escape(faq["a"]) in text,
+                  f"solutions {slug}: FAQ visibile mancante")
         check(text.count('font-mono text-[12px] font-bold text-brand-600">0') == 3,
               f"solutions {slug}: attesi tre scenari")
         blocks = _jsonld(text)
         graph = next((b.get("@graph") for b in blocks if b.get("@graph")), [])
         types = {b.get("@type") for b in graph}
-        check({"WebPage", "BreadcrumbList"} <= types, f"solutions {slug}: JSON-LD incompleto")
+        check(types == {"WebPage", "Service", "BreadcrumbList"},
+              f"solutions {slug}: JSON-LD incompleto")
         check("FAQPage" not in types, f"solutions {slug}: FAQPage non consentito")
         webpage = next((b for b in graph if b.get("@type") == "WebPage"), {})
+        service = next((b for b in graph if b.get("@type") == "Service"), {})
         check(webpage.get("dateModified") == edit["updated_at"],
               f"solutions {slug}: dateModified editoriale errato")
+        check(service.get("provider", {}).get("name") == "Nivult"
+              and service.get("provider", {}).get("@type") == "Organization",
+              f"solutions {slug}: Service.provider errato")
 
     sitemap_sito = _sitemap(root / "sitemap-sito.xml")
     required_sito = {"https://nivult.com/docs/", "https://nivult.com/solutions/"} | {

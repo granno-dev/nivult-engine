@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>B2B Lead Generation with Hiring &amp; Account Signals | Nivult</title>
+<title>B2B Lead Generation &amp; Hiring Signals API | Nivult</title>
 <meta name="description" content="Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.">
 <link rel="canonical" href="https://nivult.com/solutions/b2b-lead-generation/">
-<meta property="og:title" content="B2B Lead Generation with Hiring &amp; Account Signals | Nivult">
+<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
+<meta property="og:title" content="B2B Lead Generation &amp; Hiring Signals API | Nivult">
 <meta property="og:description" content="Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/solutions/b2b-lead-generation/">
@@ -16,7 +17,7 @@
 <meta property="og:image:height" content="800">
 <meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="B2B Lead Generation with Hiring &amp; Account Signals | Nivult">
+<meta name="twitter:title" content="B2B Lead Generation &amp; Hiring Signals API | Nivult">
 <meta name="twitter:description" content="Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.">
 <meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
 <meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
@@ -44,6 +45,7 @@ tailwind.config = {
 .codebox::-webkit-scrollbar-track { background: transparent; }
 .codebox::-webkit-scrollbar-thumb { background: #33415c; border-radius: 99px; }
 .k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}
+summary::-webkit-details-marker { display:none; }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none !important; } }
 </style>
 <script type="application/ld+json">
@@ -52,11 +54,23 @@ tailwind.config = {
  "@graph": [
   {
    "@type": "WebPage",
-   "name": "B2B Lead Generation with Hiring & Account Signals | Nivult",
+   "name": "B2B Lead Generation & Hiring Signals API | Nivult",
    "description": "Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.",
    "url": "https://nivult.com/solutions/b2b-lead-generation/",
    "datePublished": "2026-12-02",
    "dateModified": "2026-12-02"
+  },
+  {
+   "@type": "Service",
+   "name": "B2B Lead Generation & Account Signals",
+   "description": "Build B2B account lists from direct hiring signals. Segment expanding companies by country, headcount, department and technology with the Nivult API.",
+   "url": "https://nivult.com/solutions/b2b-lead-generation/",
+   "serviceType": "B2B lead generation",
+   "provider": {
+    "@type": "Organization",
+    "name": "Nivult",
+    "url": "https://nivult.com"
+   }
   },
   {
    "@type": "BreadcrumbList",
@@ -88,7 +102,7 @@ tailwind.config = {
 <body class="bg-paper text-slate-900 font-sans antialiased">
 
 <nav class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
-  <div class="max-w-7xl mx-auto px-6 h-16 flex items-center gap-8">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 sm:gap-8">
     <a href="/"><img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
     <div class="hidden sm:flex items-center gap-8">
       <a href="/#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
@@ -96,15 +110,28 @@ tailwind.config = {
       <a href="/#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
       <a href="/#api" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">API</a>
       <a href="/#pricing" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Pricing</a>
-      <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
+      <a href="/ats/" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">ATS coverage</a>
+      <a href="/solutions/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">Solutions</a>
     </div>
     <div class="flex-1"></div>
+    <a href="/#query-widget" class="sm:hidden rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-bold text-white">Try live</a>
+    <details class="sm:hidden relative">
+      <summary class="cursor-pointer list-none rounded-lg border border-slate-900/10 bg-white px-3 py-2 text-[12px] font-bold text-slate-600">Menu</summary>
+      <div class="absolute right-0 top-11 w-52 rounded-xl border border-slate-900/10 bg-white p-3 shadow-xl">
+        <a href="/#data" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Data & coverage</a>
+        <a href="/#api" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API</a>
+        <a href="/ats/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">ATS coverage</a>
+        <a href="/solutions/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Solutions</a>
+        <a href="/account" class="block rounded-lg px-3 py-2 text-sm font-semibold text-brand-600 hover:bg-brand-50">Sign in / trial key</a>
+      </div>
+    </details>
     <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
     <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
     <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
 </nav>
 
+<main id="main-content">
 <header class="pt-28 pb-14 relative overflow-hidden">
   <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
   <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
@@ -116,7 +143,7 @@ tailwind.config = {
     </nav>
     <p class="text-[12px] font-bold uppercase tracking-[0.16em] text-brand-600">Account selection before outreach</p>
     <h1 class="mt-5 max-w-4xl text-4xl sm:text-5xl lg:text-6xl font-black leading-[1.04] tracking-tight">B2B Lead Generation &amp; Account Signals</h1>
-    <p class="mt-6 max-w-3xl text-lg text-slate-600 leading-relaxed">Build a lead list from what companies are actively trying to hire, not from a static database alone. Nivult connects normalized company records with active job postings, helping growth teams find expansion signals by market, headcount, function and technology while keeping employer sources available for review.</p>
+    <p class="mt-6 max-w-3xl text-lg text-slate-600 leading-relaxed">Build a lead list from what companies are actively trying to hire and enrich it with the context sales needs. Nivult connects normalized company records with active job postings, helping growth teams find expansion signals by market, headcount, function and technology.</p>
     <div class="mt-8 flex flex-wrap gap-3.5">
       <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
       <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Start with 500 free credits</a>
@@ -132,17 +159,17 @@ tailwind.config = {
       <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
         <span class="font-mono text-[12px] font-bold text-brand-600">01</span>
         <h3 class="mt-3 text-xl font-black tracking-tight">New sales-capacity signals</h3>
-        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A sales-enablement vendor can look for direct employers with several active Sales openings in a priority country. Category and posted date create an initial trigger; company size and domain support territory assignment. The team can inspect actual role titles before deciding whether the account needs onboarding, training or pipeline technology.</p>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A sales-enablement vendor can find direct employers with several active Sales openings in a priority country. Combine category and posted date with company size and domain, then assign the account to the right territory with role titles that clarify onboarding, training or pipeline needs.</p>
       </article>
       <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
         <span class="font-mono text-[12px] font-bold text-brand-600">02</span>
         <h3 class="mt-3 text-xl font-black tracking-tight">Department-specific territory building</h3>
-        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A B2B software company serving finance teams can combine company employee bounds with active Finance or Technology postings. This separates accounts with a plausible departmental initiative from firms that merely match an industry profile. Local subsidiaries and duplicated sources require review through company_slug, domain and ATS identifiers.</p>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A B2B software company serving finance teams can combine employee bounds with active Finance or Technology postings. Build separate audiences for each buying center and use company_slug, domain and ATS identifiers to route subsidiaries and prevent duplicate CRM accounts.</p>
       </article>
       <article class="rounded-2xl border border-slate-900/5 bg-white p-7 shadow-sm">
         <span class="font-mono text-[12px] font-bold text-brand-600">03</span>
         <h3 class="mt-3 text-xl font-black tracking-tight">Agency and partner prospecting</h3>
-        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A recruitment or implementation partner can monitor companies advertising repeated roles in its specialism, then prioritise employers with sustained hiring rather than one easily filled opening. First_seen and last_seen support an ageing rule, while the original URL lets a consultant verify team, location and requirements before making contact.</p>
+        <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">A recruitment or implementation partner can monitor companies advertising repeated roles in its specialty, then prioritize employers with sustained hiring. First_seen and last_seen support practical aging rules, while original role URLs give consultants the team, location and requirements for a tailored opening message.</p>
       </article></div>
   </div>
 </section>
@@ -150,8 +177,8 @@ tailwind.config = {
 <section class="py-16 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">Operating model</p>
-    <h2 class="text-3xl font-black tracking-tight">A signal is useful only when it survives qualification</h2>
-    <p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Construct an audience from the company endpoint using country, employee range, industry and technology where those fields are reliable for your market. Save ATS and company_slug with the employer domain so your CRM can merge observations deterministically. Industry and headcount have provenance and may be missing; treat them as qualification inputs, not universal truths.</p><p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Enrich the shortlist with active postings that reveal department, seniority, location and technologies. A practical scoring model can reward several recent direct roles in a target function and penalise aggregator-only records. Do not infer revenue, budget or purchase intent that the source cannot show. The output is a better research queue, not an automatic decision to contact someone.</p>
+    <h2 class="text-3xl font-black tracking-tight">Turn hiring activity into a qualified account queue</h2>
+    <p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Construct an audience from the company endpoint using country, employee range, industry and technology. Save ATS and company_slug with the employer domain so your CRM merges observations deterministically. Carry field provenance into the account record and use active_jobs to prioritize companies with broader current demand.</p><p class="mt-4 text-[16px] text-slate-600 leading-relaxed">Enrich the shortlist with postings that reveal department, seniority, location and technologies. A scoring model can reward several recent direct roles in a target function and penalize aggregator-only records. Send ranked accounts to reps with role evidence, source links and timestamps so every next action starts with concrete context.</p>
   </div>
 </section>
 
@@ -160,23 +187,42 @@ tailwind.config = {
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Real API contract</p>
     <h2 class="text-3xl font-black tracking-tight">Query, inspect and reconcile</h2>
     <div class="mt-8 grid lg:grid-cols-2 gap-6 items-start">
-      <div><div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+      <div class="space-y-4"><div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg min-w-0">
   <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
-    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
-    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Find recent direct Sales hiring in Great Britain</span>
+    <span class="font-mono text-[11.5px] text-slate-500">Find recent direct Sales hiring in Great Britain</span>
+    <button type="button" data-copy-target="curl-b2b-lead-generation" class="ml-auto rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-bold text-slate-300 hover:bg-white/20 transition">Copy</button>
   </div>
-  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">curl -G &#x27;https://api.nivult.com/v1/jobs&#x27; \
+  <pre id="curl-b2b-lead-generation" class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">curl -G &#x27;https://api.nivult.com/v1/jobs&#x27; \
   -H &#x27;X-Api-Key: $NIVULT_API_KEY&#x27; \
   --data-urlencode &#x27;country=GB&#x27; \
   --data-urlencode &#x27;category=Sales&#x27; \
   --data-urlencode &#x27;source_type=direct&#x27; \
   --data-urlencode &#x27;posted_after=2026-11-01T00:00:00Z&#x27; \
   --data-urlencode &#x27;limit=25&#x27;</pre>
+</div><div class="relative rounded-xl bg-slate-950 border border-slate-900/10 overflow-hidden shadow-lg shadow-slate-900/10 min-w-0">
+  <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10">
+    <div class="flex gap-1.5"><i class="h-2.5 w-2.5 rounded-full bg-[#ff6159] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e] block"></i><i class="h-2.5 w-2.5 rounded-full bg-[#28c840] block"></i></div>
+    <span class="ml-2 font-mono text-[11.5px] text-slate-500">Example JSON response</span>
+  </div>
+  <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{
+ &quot;data&quot;: [{
+  &quot;title&quot;: &quot;Sales Director&quot;,
+  &quot;company&quot;: &quot;Example Ltd&quot;,
+  &quot;ats&quot;: &quot;greenhouse&quot;,
+  &quot;country&quot;: &quot;GB&quot;,
+  &quot;city&quot;: &quot;London&quot;,
+  &quot;category&quot;: &quot;Sales&quot;,
+  &quot;technologies&quot;: [&quot;Salesforce&quot;],
+  &quot;posted_at&quot;: &quot;2026-11-20T00:00:00+00:00&quot;
+ }],
+ &quot;next_cursor&quot;: null,
+ &quot;count_page&quot;: 1
+}</pre>
 </div>
-        <p class="mt-4 text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
+        <p class="text-[13px] text-slate-500">Authentication, pagination and the full response schema are in the <a href="/docs/" class="text-brand-600 font-semibold hover:underline">Nivult API documentation</a>.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden">
-        <table class="w-full"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">category</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Focus on normalized job families such as Sales, Technology or Finance.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">country / city / state</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Align accounts and vacancies with territories and local coverage.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">employees_min / employees_max</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Company endpoint bounds for size-based account segmentation.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">industry</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Exact company industry where populated; retain its provenance during review.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">posted_after</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Keep the trigger window recent and explicit with an ISO timestamp.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">source_type=direct</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Prioritise postings observed on an employer&#x27;s own career system.</td></tr></tbody></table>
+        <table class="w-full"><tbody class="divide-y divide-slate-100"><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">category</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Focus on normalized job families such as Sales, Technology or Finance.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">country / city / state</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Align accounts and vacancies with territories and local coverage.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">employees_min / employees_max</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Company endpoint bounds for size-based account segmentation.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">industry</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Exact company industry where populated; retain its provenance during review.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">posted_after</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Keep the trigger window recent and explicit with an ISO timestamp.</td></tr><tr><th class="px-5 py-3.5 text-left font-mono text-[12px] font-semibold text-brand-700">source_type=direct</th><td class="px-5 py-3.5 text-[14px] text-slate-600">Prioritize postings observed on an employer&#x27;s own career system.</td></tr></tbody></table>
       </div>
     </div>
   </div>
@@ -186,17 +232,78 @@ tailwind.config = {
   <div class="max-w-5xl mx-auto px-6">
     <h2 class="text-2xl font-black tracking-tight">Inspect the source coverage behind the workflow</h2>
     <div class="mt-5 flex flex-wrap gap-2.5"><a href="/ats/greenhouse/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Greenhouse</a><a href="/ats/workday/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Workday</a><a href="/ats/workable/" class="rounded-xl border border-slate-900/10 bg-white px-4 py-2.5 text-[13.5px] font-bold text-slate-600 hover:border-brand-500/50 hover:text-brand-600 transition">Workable</a><a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600">All ATS sources →</a></div>
-    <p class="mt-6 text-[15px] text-slate-600 leading-relaxed">Hiring is one account signal among many. Company size, industry and technology can be sparse, and duplicated employer entities require CRM governance. Use business contact data from lawful sources separately; Nivult job and company records are not a candidate-contact database.</p>
   </div>
 </section>
 
-<section class="py-12 border-t border-slate-900/5 bg-white/60">
+<section class="py-16 border-t border-slate-900/5 bg-white/60">
+  <div class="max-w-6xl mx-auto px-6">
+    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Buyer questions</p>
+    <h2 class="text-3xl font-black tracking-tight">Evaluate the workflow with your team</h2>
+    <div class="mt-8 grid md:grid-cols-2 gap-5">
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-6">
+        <h3 class="font-bold text-[16px] tracking-tight">How current are the account signals?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">The index is refreshed daily, and every posting carries source timestamps. Build daily or weekly audiences with posted_after, then use last_seen to confirm the latest observation before a high-priority sales sequence begins.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-6">
+        <h3 class="font-bold text-[16px] tracking-tight">Can I use Nivult without collecting candidate personal data?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">Yes. Nivult supplies company and job-posting business data rather than candidate profiles or dedicated personal-contact fields. Your existing business contact and consent processes remain separate, and Nivult provides GDPR documentation and a DPA.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-6">
+        <h3 class="font-bold text-[16px] tracking-tight">How far do the 500 free trial credits go?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">The no-card trial provides 500 one-time credits. Jobs consume one credit per returned record and companies three, with no charge for empty results. Teams can validate filters, CRM mapping and account quality before committing to a plan.</p>
+      </article>
+      <article class="rounded-2xl border border-slate-900/5 bg-white p-6">
+        <h3 class="font-bold text-[16px] tracking-tight">Which delivery format fits RevOps workflows?</h3>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">REST works well for on-demand enrichment and recurring territory queries. Filtered JSONL exports fit scheduled warehouse or CRM ingestion, while the delta feed keeps downstream job datasets aligned with new, updated and closed records.</p>
+      </article></div>
+  </div>
+</section>
+
+<section class="py-12 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <h2 class="text-xl font-black tracking-tight">Related B2B workflows</h2>
     <div class="mt-4 flex flex-wrap gap-x-5 gap-y-3 text-[14px]"><a href="/solutions/technographics/" class="text-brand-600 font-semibold hover:underline">Technographics</a><a href="/solutions/recruiting-intelligence/" class="text-brand-600 font-semibold hover:underline">Recruiting intelligence</a><a href="/solutions/job-market-data-api/" class="text-brand-600 font-semibold hover:underline">Job market data API</a><a href="/solutions/" class="text-brand-600 font-semibold hover:underline">All solutions</a></div>
-    <p class="mt-6 text-[12px] text-slate-400">Editorial review: 2026-12-02. Static guidance; no live count or database query is embedded in this page.</p>
   </div>
 </section>
+
+<section class="pb-12">
+  <div class="max-w-5xl mx-auto px-6">
+    <div class="rounded-2xl border border-mint-500/20 bg-mint-500/5 p-7">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600">Provenance &amp; data methodology</p>
+      <h2 class="mt-3 text-2xl font-black tracking-tight">Evidence your team can inspect</h2>
+      <p class="mt-3 text-[15px] text-slate-600 leading-relaxed">Nivult connects company and job records through ATS and employer identifiers, then preserves domain, source_type and original URLs. RevOps teams can audit account membership, measure source quality and synchronize evidence-backed signals into existing territories.</p>
+      <p class="mt-3 text-[14px] text-slate-500 leading-relaxed">Nivult reads supported employer systems and public sources daily, normalizes business fields and preserves source URLs. Active postings are tracked through source observations, with closures recorded when they leave the source.</p>
+    </div>
+  </div>
+</section>
+
+<section class="pb-16">
+  <div class="max-w-5xl mx-auto px-6">
+    <div class="rounded-3xl bg-slate-950 p-8 sm:p-10 text-white shadow-xl">
+      <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-400">Build your first workflow</p>
+      <h2 class="mt-3 text-3xl font-black tracking-tight">See the data on your target market</h2>
+      <p class="mt-3 max-w-2xl text-[15px] text-slate-300 leading-relaxed">Run a live query, validate the API with trial credits or review your use case with the Nivult team.</p>
+      <div class="mt-7 flex flex-col sm:flex-row flex-wrap gap-3.5">
+        <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 px-6 py-3 text-center font-bold text-white transition">Try live query</a>
+        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with 500 free credits</a>
+        <a href="/booking" class="rounded-xl border border-white/20 px-6 py-3 text-center font-bold text-white hover:bg-white/10 transition">Book a 15-min walk-through</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+<script>
+document.querySelectorAll('[data-copy-target]').forEach(button => {
+  button.addEventListener('click', async () => {
+    const code = document.getElementById(button.dataset.copyTarget).textContent;
+    try {
+      await navigator.clipboard.writeText(code);
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 1600);
+    } catch { button.textContent = 'Copy unavailable'; }
+  });
+});
+</script>
 
 <footer class="relative overflow-hidden bg-slate-950 text-slate-400">
   <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>

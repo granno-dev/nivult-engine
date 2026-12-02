@@ -136,23 +136,70 @@ def test_quattro_landing_hanno_contratto_statico_e_jsonld(tmp_path):
     assert set(solutions) == {"technographics", "b2b-lead-generation",
                               "recruiting-intelligence", "job-market-data-api"}
     genera_editoriali(tmp_path, {}, solutions, 77)
-    sito = _sitemap(tmp_path / "sitemap-sito.xml") if (tmp_path / "sitemap-sito.xml").exists() else {}
-    assert not sito
     for slug, edit in solutions.items():
         text = (tmp_path / "solutions" / slug / "index.html").read_text()
+        assert len(edit["title"]) <= 60
+        assert f"<title>{html.escape(edit['title'])}</title>" in text
         assert 'href="/#query-widget"' in text
         assert 'href="/account"' in text
         assert 'href="/docs/"' in text
         assert 'href="/ats/' in text
+        assert '<main id="main-content">' in text
+        assert '<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">' in text
+        assert '<details class="sm:hidden relative">' in text
+        assert '>Try live</a>' in text
+        assert f'data-copy-target="curl-{slug}"' in text
+        assert "Example JSON response" in text
+        assert "Provenance &amp; data methodology" in text
+        assert "Editorial review:" not in text
+        assert "Book a 15-min walk-through" in text
         assert text.count('font-mono text-[12px] font-bold text-brand-600">0') == 3
+        for faq in edit["faqs"]:
+            assert html.escape(faq["q"]) in text
+            assert html.escape(faq["a"]) in text
+        for termine in ("Prioritise", "labour-market", "Labour-market", "specialism",
+                        "licence", "penalise", "programmes", "Editorial review"):
+            assert termine not in text
         blocks = re.findall(
             r'<script type="application/ld\+json">\s*(.*?)\s*</script>', text, re.DOTALL)
         graph = json.loads(blocks[0])["@graph"]
-        assert {x["@type"] for x in graph} == {"WebPage", "BreadcrumbList"}
+        assert {x["@type"] for x in graph} == {"WebPage", "Service", "BreadcrumbList"}
         webpage = next(x for x in graph if x["@type"] == "WebPage")
+        service = next(x for x in graph if x["@type"] == "Service")
         assert webpage["dateModified"] == edit["updated_at"] == SOLUTIONS_LASTMOD
+        assert service["provider"] == {"@type": "Organization", "name": "Nivult",
+                                       "url": "https://nivult.com"}
         assert "FAQPage" not in text
 
+
+def test_risposte_solutions_rispettano_openapi_e_lunghezza():
+    openapi = json.loads((ROOT / "vetrina/openapi.json").read_text())
+    solutions = carica_editoriali(DATI, "solutions.json")
+    for edit in solutions.values():
+        assert 10 <= len(edit["response_example"].splitlines()) <= 14
+        payload = json.loads(edit["response_example"])
+        schema = "Company" if "/v1/companies" in edit["snippet"] else "Job"
+        campi = set(openapi["components"]["schemas"][schema]["properties"])
+        assert set(payload) == {"data", "next_cursor", "count_page"}
+        assert len(payload["data"]) == 1
+        assert set(payload["data"][0]) <= campi
+
+
+def test_hub_solutions_collection_e_formati(tmp_path):
+    solutions = carica_editoriali(DATI, "solutions.json")
+    genera_editoriali(tmp_path, {}, solutions, 77)
+    text = (tmp_path / "solutions/index.html").read_text()
+    assert '<main id="main-content">' in text
+    assert 'aria-label="Breadcrumb"' in text
+    for formato in ("REST API", "Filtered JSONL Exports", "Daily Delta Feed"):
+        assert formato in text
+    blocks = re.findall(
+        r'<script type="application/ld\+json">\s*(.*?)\s*</script>', text, re.DOTALL)
+    graph = json.loads(blocks[0])["@graph"]
+    assert {x["@type"] for x in graph} == {"CollectionPage", "ItemList", "BreadcrumbList"}
+    items = next(x for x in graph if x["@type"] == "ItemList")
+    assert items["numberOfItems"] == 4
+    assert len(items["itemListElement"]) == 4
 
 def test_refresh_offline_preserva_contenuto_ats_ed_e_idempotente():
     originale = (ROOT / "vetrina/ats/greenhouse/index.html").read_text()
