@@ -32,7 +32,7 @@ def live_demo(tmp_path, monkeypatch):
         );
         CREATE TABLE offerte (
             raw VARCHAR, id VARCHAR, title VARCHAR, company VARCHAR, ats VARCHAR,
-            country VARCHAR, category VARCHAR, seniority VARCHAR, language VARCHAR,
+            company_slug VARCHAR, country VARCHAR, city VARCHAR, category VARCHAR, seniority VARCHAR, language VARCHAR,
             remote VARCHAR, technologies VARCHAR[], posted_at TIMESTAMP
         )
     """)
@@ -71,9 +71,10 @@ def live_demo(tmp_path, monkeypatch):
             "recruiter": "private@example.com", "contact_email": "private@example.com",
         }
         conn.execute(
-            "INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [json.dumps(job_raw), f"job-{i}", f"Data Engineer {i}", f"Acme {i:02d}",
-             ats, country, "Data & Analytics", "mid", "en",
+             ats, f"acme-{i}", country, "Berlin" if country == "DE" else "New York",
+             "Data & Analytics", "mid", "en",
              "remote" if i % 2 == 0 else "onsite", technologies,
              posted.replace(tzinfo=None)])
     bad_companies = [
@@ -94,9 +95,9 @@ def live_demo(tmp_path, monkeypatch):
     bad_job = {"id": "bad-job", "title": "Bad Portal Job", "company": "Portal",
                "company_slug": "portal", "company_domain": "jobtarget.com", "ats": "jsonld",
                "source_type": "direct", "technologies": ["SAP"], "posted_at": now.isoformat()}
-    conn.execute("INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    conn.execute("INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  [json.dumps(bad_job), "bad-job", "Bad Portal Job", "Portal", "jsonld",
-                  "DE", "Data & Analytics", "mid", "en", "onsite", ["SAP"],
+                  "portal", "DE", "Berlin", "Data & Analytics", "mid", "en", "onsite", ["SAP"],
                   now.replace(tzinfo=None)])
     conn.close()
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps({"date": "2026-11-30"}))
@@ -151,7 +152,7 @@ def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
         "Data Engineer 1", "Data Engineer 2", "Data Engineer 3",
         "Data Engineer 4", "Data Engineer 5"]
     assert payload["data"][0]["last_seen_at"]
-    assert payload["data"][0]["company_logo_url"] == "/loghi/lever.png"
+    assert payload["data"][0]["company_logo_url"] == "https://api.nivult.com/logo/acme-1"
     assert "work_mode" not in payload["data"][0]
     assert _all_keys(payload).isdisjoint({
         "id", "company_slug", "description", "recruiter", "contact_email",
@@ -294,22 +295,22 @@ def test_cache_canonicalizes_filters_expires_and_stores_only_payload(monkeypatch
     clock = [100.0]
     monkeypatch.setattr(demo, "_cache", demo.DemoCache(clock=lambda: clock[0]))
     calls = []
-    original = dati.demo_companies
+    original = dati.demo_snapshot
 
-    def counted(filters, limit):
-        calls.append((filters, limit))
-        return original(filters, limit)
+    def counted():
+        calls.append(1)
+        return original()
 
-    monkeypatch.setattr(dati, "demo_companies", counted)
+    monkeypatch.setattr(dati, "demo_snapshot", counted)
     first = live_demo.get("/v1/demo/companies?technology=SAP,Python")
     second = live_demo.get("/v1/demo/companies?technology=python,sap")
     assert first.json() == second.json()
     assert len(calls) == 1
     assert live_demo.get("/v1/demo/companies?technology=python,sap&country=DE").status_code == 200
-    assert len(calls) == 2
+    assert len(calls) == 1
     clock[0] += 601
     assert live_demo.get("/v1/demo/companies?technology=SAP,Python").status_code == 200
-    assert len(calls) == 3
+    assert len(calls) == 1
     cached = demo._cache.get(demo._cache_key("companies", {
         "technologies": ["sap", "python"], "limit": 5}, False))
     assert cached is not None
@@ -320,8 +321,13 @@ def test_cached_requests_consume_sliding_minute_quota(monkeypatch, live_demo):
     clock = [1000.0]
     monkeypatch.setattr(v1, "_demo_rate_limiter", SlidingWindowRateLimiter(clock=lambda: clock[0]))
     calls = []
-    monkeypatch.setattr(dati, "demo_companies",
-                        lambda filters, limit: calls.append(filters) or ([], 0, None))
+    original = dati.demo_snapshot
+
+    def counted():
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(dati, "demo_snapshot", counted)
     headers = {"CF-Connecting-IP": "203.0.113.10"}
     for expected_remaining in range(19, -1, -1):
         response = live_demo.get("/v1/demo/companies", headers=headers)

@@ -59,10 +59,15 @@ class DemoCache:
 
 
 _cache = DemoCache()
+_snapshot = None
+_snapshot_lock = threading.Lock()
 
 
 def clear_cache() -> None:
+    global _snapshot
     _cache.clear()
+    with _snapshot_lock:
+        _snapshot = None
 
 
 def _single(params, key: str) -> str | None:
@@ -363,9 +368,88 @@ def companies(params) -> dict:
     return _cached("companies", filters, lambda: _load_companies(filters))
 
 
+def _snapshot_rows() -> dict:
+    global _snapshot
+    try:
+        mtime = os.path.getmtime(dati._percorso)
+    except OSError:
+        mtime = None
+    key = (dati._percorso, mtime)
+    cached = _snapshot
+    if cached is not None and cached["key"] == key:
+        return cached
+    with _snapshot_lock:
+        cached = _snapshot
+        if cached is not None and cached["key"] == key:
+            return cached
+        companies, jobs, snapshot_date, loaded_key = dati.demo_snapshot()
+        _snapshot = {"key": loaded_key, "companies": companies, "jobs": jobs,
+                     "snapshot_date": snapshot_date}
+        return _snapshot
+
+
+def _row_technologies(row: dict) -> list[str]:
+    values = row.get("technologies") or []
+    out = []
+    for value in values:
+        if isinstance(value, dict):
+            value = value.get("technology") or value.get("name")
+        if isinstance(value, str):
+            out.append(value)
+    return out
+
+
+def _snapshot_match(row: dict, filters: dict, kind: str) -> bool:
+    if filters.get("country") and str(row.get("country") or "").upper() != filters["country"]:
+        return False
+    if filters.get("ats") and str(row.get("ats") or "").lower() != filters["ats"]:
+        return False
+    technologies = _row_technologies(row)
+    if filters.get("technologies"):
+        available = {value.casefold() for value in technologies}
+        if not any(value in available for value in filters["technologies"]):
+            return False
+    if filters.get("remote") and row.get("remote") != filters["remote"]:
+        return False
+    if filters.get("posted_after"):
+        try:
+            posted = datetime.fromisoformat(str(row["posted_at"]))
+            threshold = datetime.fromisoformat(filters["posted_after"])
+            if posted.tzinfo is None:
+                posted = posted.replace(tzinfo=UTC)
+            if threshold.tzinfo is None:
+                threshold = threshold.replace(tzinfo=UTC)
+        except (KeyError, TypeError, ValueError):
+            return False
+        if posted < threshold:
+            return False
+    if filters.get("q"):
+        fields = ([row.get("company"), row.get("domain"), *technologies] if kind == "companies"
+                  else [row.get("title"), row.get("company"), row.get("company_domain"),
+                        *technologies])
+        haystack = " ".join(str(value) for value in fields if value).casefold()
+        if filters["q"].casefold() not in haystack:
+            return False
+    return True
+
+
+def _snapshot_select(rows: list[dict], filters: dict, kind: str) -> tuple[list[dict], bool]:
+    selected = []
+    for row in rows:
+        if not _snapshot_match(row, filters, kind):
+            continue
+        if len(selected) < filters["limit"]:
+            selected.append(row)
+        else:
+            return selected, True
+    return selected, False
+
+
 def _load_companies(filters: dict) -> dict:
-    rows, has_more, snapshot_date = dati.demo_companies(filters, filters["limit"])
-    return _payload("companies", filters, rows, has_more, snapshot_date, "daily_snapshot")
+    snapshot = _snapshot_rows()
+    rows, has_more = _snapshot_select(snapshot["companies"], filters, "companies")
+    return _payload("companies", filters, rows, has_more,
+                    snapshot["snapshot_date"], "daily_snapshot")
 
 
 def jobs(params) -> dict:
@@ -373,23 +457,12 @@ def jobs(params) -> dict:
     return _cached("jobs", filters, lambda: _load_jobs(filters))
 
 
-def _with_company_logos(rows: list[dict]) -> list[dict]:
-    references = sorted({f"{row['ats']}:{row['company_slug']}" for row in rows
-                         if row.get("ats") and row.get("company_slug")})
-    if not references:
-        return rows
-    profiles = dati.profili_aziende(references)
-    out = []
-    for row in rows:
-        profile = profiles.get(f"{row.get('ats')}:{row.get('company_slug')}") or {}
-        logo = profile.get("logo") or profile.get("logo_url")
-        out.append({**row, "company_logo_url": logo} if logo else row)
-    return out
-
-
 def _load_jobs(filters: dict) -> dict:
     wave3_path = bool(filters.get("remote_scope") or filters.get("geoname_id"))
-    loader = vivo.demo_jobs if wave3_path else dati.demo_jobs
-    rows, has_more, snapshot_date = loader(filters, filters["limit"])
-    source = "postgres_wave3" if wave3_path else "daily_snapshot"
-    return _payload("jobs", filters, _with_company_logos(rows), has_more, snapshot_date, source)
+    if wave3_path:
+        rows, has_more, snapshot_date = vivo.demo_jobs(filters, filters["limit"])
+        return _payload("jobs", filters, rows, has_more, snapshot_date, "postgres_wave3")
+    snapshot = _snapshot_rows()
+    rows, has_more = _snapshot_select(snapshot["jobs"], filters, "jobs")
+    return _payload("jobs", filters, rows, has_more,
+                    snapshot["snapshot_date"], "daily_snapshot")
