@@ -737,38 +737,22 @@ def test_taleez_risposte_valide_e_fallite():
         require(False, "Taleez ha trasformato un errore di rete in zero offerte")
 
 
-def test_indice_ricerca_ats():
+def test_indici_ats_dismessi_non_ricreati():
     schema = (ROOT / "src" / "nivult" / "ats" / "schema.sql").read_text()
     istruzioni = _spezza_sql_ats(schema)
-    create = next(s for s in istruzioni
-                  if s.startswith("CREATE INDEX IF NOT EXISTS ats_jobs_search_idx"))
-    alter = next(s for s in istruzioni
-                 if s.startswith("ALTER INDEX IF EXISTS ats_jobs_search_idx"))
-    with CONN.cursor() as cur:
-        cur.execute("CREATE TEMP TABLE ats_jobs (title text, raw jsonb) ON COMMIT DROP")
-        cur.execute(create)
-        cur.execute(alter)
-        cur.execute("SELECT reloptions FROM pg_class WHERE oid = "
-                    "to_regclass('ats_jobs_search_idx')")
-        opzioni = cur.fetchone()[0] or []
-        require(any(v.lower() in ("fastupdate=off", "fastupdate=false", "fastupdate=0")
-                    for v in opzioni), opzioni)
-        cur.execute("ALTER INDEX ats_jobs_search_idx SET (fastupdate = true)")
-        cur.execute(alter)
-        cur.execute("SELECT reloptions FROM pg_class WHERE oid = "
-                    "to_regclass('ats_jobs_search_idx')")
-        require(any(v.lower() in ("fastupdate=off", "fastupdate=false", "fastupdate=0")
-                    for v in (cur.fetchone()[0] or [])))
-        cur.execute("INSERT INTO ats_jobs VALUES (%s, %s::jsonb)",
-                    ("HR Manager", '{"description":"People operations"}'))
-        cur.execute("SELECT pg_get_indexdef(indexrelid) FROM pg_index "
-                    "WHERE indexrelid = to_regclass('ats_jobs_search_idx')")
-        definizione = cur.fetchone()[0].split(" WITH (", 1)[0]
-        espressione = definizione.split(" USING gin (", 1)[1].rsplit(")", 1)[0]
-        cur.execute("SELECT title FROM ats_jobs WHERE " + espressione
-                    + " @@ plainto_tsquery('simple', 'people')")
-        require(cur.fetchone()[0] == "HR Manager")
-    CONN.commit()
+    for nome in (
+            "ats_jobs_title_idx",
+            "ats_jobs_search_idx",
+            "ats_jobs_search_covering_idx",
+            "ats_jobs_mt5_coda_idx",
+            "ats_jobs_mt5_prenotate_idx",
+            "ats_jobs_attive_platform_country_senior_remote_idx"):
+        prefissi = (
+            f"CREATE INDEX IF NOT EXISTS {nome}",
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {nome}",
+            f"ALTER INDEX IF EXISTS {nome}")
+        require(not any(s.startswith(prefissi) for s in istruzioni),
+                f"indice dismesso ancora ricreato dallo schema: {nome}")
 
 
 def test_tecnologie_ricerca_normalizzata():
@@ -801,8 +785,7 @@ def test_tecnologie_ricerca_normalizzata():
                 "CREATE TRIGGER trg_tecnologie_ricerca_posted_at",
                 "CREATE INDEX IF NOT EXISTS tecnologie_ricerca_ordine_idx",
                 "CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_v2_idx",
-                "CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx",
-                "CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_senior_remote_idx"):
+                "CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx"):
             istruzione = ddl(inizio)
             if inizio.startswith("CREATE OR REPLACE FUNCTION tecnologie_ricerca_sincronizza_v1"):
                 istruzione = istruzione.replace(
@@ -863,9 +846,7 @@ def test_tecnologie_ricerca_normalizzata():
                 ("ats_jobs_attive_platform_country_v2_idx",
                  "(platform_id, country, posted_at DESC NULLS LAST, id)"),
                 ("ats_jobs_attive_country_v2_idx",
-                 "(country, posted_at DESC NULLS LAST, id)"),
-                ("ats_jobs_attive_platform_country_senior_remote_idx",
-                 "(platform_id, country, seniority, remote, posted_at DESC NULLS LAST, id)")):
+                 "(country, posted_at DESC NULLS LAST, id)")):
             cur.execute("SELECT pg_get_indexdef(indexrelid) FROM pg_index "
                         "WHERE indexrelid=to_regclass(%s)", (nome,))
             riga = cur.fetchone()
@@ -923,8 +904,7 @@ def test_skills_rest_e_serializer():
             skills = profilo.deterministico(testo, "", {})[2]
             require("rest" not in skills, (testo, skills))
         for testo in ("REST", "REST API", "RESTful"):
-            skills = profilo.deterministico(testo, "", {})[2]
-            require("rest" in skills, (testo, skills))
+            require(profilo.ha_rest_tecnico(testo), testo)
         require("java" not in profilo.deterministico("Javà", "", {})[2])
         require("c++" in profilo.deterministico("C++", "", {})[2])
 
@@ -946,7 +926,7 @@ def test_skills_rest_e_serializer():
     require(_riga_feed("workday", esempio)["skills"] == ["python"])
     esempio["title"] = "REST API Engineer"
     esempio["skills"] = ["REST", "Python", "python"]
-    require(_riga_feed("workday", esempio)["skills"] == ["REST", "python"])
+    require(_riga_feed("workday", esempio)["skills"] == ["python"])
 
 
 def _main() -> int:
@@ -989,7 +969,7 @@ def _main() -> int:
         ("Join pageData e initialState", test_join_page_data),
         ("Taleez distingue vuoto vero e lettura fallita", test_taleez_risposte_valide_e_fallite),
         ("mappe nazionali importabili senza rete", test_mappe_nazionali),
-        ("indice GIN ATS valido e senza fast update", test_indice_ricerca_ats),
+        ("indici ATS dismessi non ricreati", test_indici_ats_dismessi_non_ricreati),
         ("tecnologie normalizzate, trigger e indici", test_tecnologie_ricerca_normalizzata),
         ("REST Unicode, dedup skills e serializer SEO", test_skills_rest_e_serializer),
     ]

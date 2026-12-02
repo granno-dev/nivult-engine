@@ -261,9 +261,6 @@ def setup(dsn: str) -> None:
                 colonne.setdefault(tab, set()).add(col)
             indici = {r[0] for r in cur.execute(
                 "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'").fetchall()}
-            fastupdate_off = cur.execute(
-                "SELECT COALESCE((SELECT reloptions::text FROM pg_class "
-                "WHERE oid = to_regclass('public.ats_jobs_search_idx')), '')").fetchone()[0]
             triggers = {r[0] for r in cur.execute(
                 "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal").fetchall()}
             # i lock restanti (i CREATE TABLE di controllo, i SET DEFAULT…)
@@ -286,12 +283,6 @@ def setup(dsn: str) -> None:
                     continue
                 m = re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)", testa, re.IGNORECASE)
                 if m and m.group(1) in indici:
-                    continue
-                m = re.match(
-                    r"ALTER\s+INDEX\s+IF\s+EXISTS\s+ats_jobs_search_idx\s+"
-                    r"SET\s+\(\s*fastupdate\s*=\s*false\s*\)", testa, re.IGNORECASE)
-                if m and re.search(r"fastupdate\s*=\s*(?:off|false|0)\b",
-                                   fastupdate_off, re.IGNORECASE):
                     continue
                 m = re.match(r"DROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)", testa, re.IGNORECASE)
                 if m and m.group(1) in triggers:

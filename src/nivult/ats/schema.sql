@@ -113,29 +113,6 @@ ALTER TABLE ats_platforms ADD COLUMN IF NOT EXISTS market TEXT;
 ALTER TABLE ats_platforms ADD COLUMN IF NOT EXISTS priority SMALLINT DEFAULT 3;
 
 CREATE INDEX IF NOT EXISTS ats_jobs_platform_idx ON ats_jobs(platform_id, fetched_at DESC);
-CREATE INDEX IF NOT EXISTS ats_jobs_title_idx ON ats_jobs USING gin(to_tsvector('simple', title));
-CREATE INDEX IF NOT EXISTS ats_jobs_search_idx ON ats_jobs USING gin(
-    to_tsvector('simple', title || ' ' ||
-        COALESCE(NULLIF(raw->>'description', ''), NULLIF(raw->>'content', ''),
-                 NULLIF(raw->>'descriptionHtml', ''), NULLIF(raw->>'descriptionPlain', ''),
-                 NULLIF(raw->>'externalDescription', ''), NULLIF(raw->>'jobDescription', ''),
-                 NULLIF(raw->>'job_description', ''), NULLIF(raw->>'Job_Description', ''),
-                 NULLIF(raw->>'body', ''), NULLIF(raw->>'content_html', ''),
-                 NULLIF(raw->>'description_html', ''), NULLIF(raw->>'descriptionBody', ''),
-                 NULLIF(raw->>'text', ''), NULLIF(raw->'_jobposting'->>'description', ''),
-                 NULLIF(raw->>'ShortDescriptionStr', '')))) WITH (fastupdate = false);
-ALTER INDEX IF EXISTS ats_jobs_search_idx SET (fastupdate = false);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_search_covering_idx ON ats_jobs USING gin(
-    to_tsvector('simple', title || ' ' ||
-        COALESCE(NULLIF(raw->>'description', ''), NULLIF(raw->>'content', ''),
-                 NULLIF(raw->>'descriptionHtml', ''), NULLIF(raw->>'descriptionPlain', ''),
-                 NULLIF(raw->>'externalDescription', ''), NULLIF(raw->>'jobDescription', ''),
-                 NULLIF(raw->>'job_description', ''), NULLIF(raw->>'Job_Description', ''),
-                 NULLIF(raw->>'body', ''), NULLIF(raw->>'content_html', ''),
-                 NULLIF(raw->>'description_html', ''), NULLIF(raw->>'descriptionBody', ''),
-                 NULLIF(raw->>'text', ''), NULLIF(raw->'_jobposting'->>'description', ''),
-                 NULLIF(raw->>'ShortDescriptionStr', ''))))
-;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_search_us_v3_idx ON ats_jobs USING gin(
     to_tsvector('simple', title || ' ' ||
         COALESCE(NULLIF(raw->>'description', ''), NULLIF(raw->>'content', ''),
@@ -735,14 +712,6 @@ ALTER TABLE sintesi_mt5 ADD COLUMN IF NOT EXISTS sintesi_pulita TEXT;
 ALTER TABLE sintesi_mt5 ADD COLUMN IF NOT EXISTS pulita_at TIMESTAMPTZ;
 ALTER TABLE sintesi_mt5 ADD COLUMN IF NOT EXISTS frasi_tolte INTEGER;
 
--- Stesso ordine e stesso WHERE della query che prenota, o l'indice non viene
--- usato: il 18/09 un (posted_at DESC) contro una query DESC NULLS LAST costava
--- 131 secondi invece di 177 millisecondi.
-CREATE INDEX IF NOT EXISTS ats_jobs_mt5_coda_idx
-    ON ats_jobs (posted_at DESC NULLS LAST)
-    WHERE expired_at IS NULL AND sintesi_mt5_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_mt5_prenotate_idx
-    ON ats_jobs (preso_mt5_at) WHERE preso_mt5_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sintesi_mt5_ripasso_idx
     ON sintesi_mt5 (fiducia) WHERE ripassata_at IS NULL AND sintesi IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sintesi_mt5_hash_idx ON sintesi_mt5 (testo_hash);
@@ -980,9 +949,6 @@ CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_v2_idx
     WHERE expired_at IS NULL;
 CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx
     ON ats_jobs (country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_senior_remote_idx
-    ON ats_jobs (platform_id, country, seniority, remote, posted_at DESC NULLS LAST, id)
-    WHERE expired_at IS NULL;
 CREATE INDEX IF NOT EXISTS ats_jobs_attive_posted_idx
     ON ats_jobs (posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
 CREATE INDEX IF NOT EXISTS ats_jobs_duplicate_key_idx
