@@ -143,4 +143,3 @@ def test_scrape_uses_autocommit_before_network_fetch(monkeypatch):
     monkeypatch.setattr(runner.psycopg, "connect", connect)
     assert runner.scrape("postgresql://test")["aziende"] == 0
     assert seen["autocommit"] is True
-
