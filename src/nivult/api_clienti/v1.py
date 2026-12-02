@@ -483,6 +483,7 @@ def demo_companies(request: Request):
 
 
 @router.get("/demo/jobs")
+@router.get("/demo/postings")
 def demo_jobs(request: Request):
     return _demo_data(request, "jobs")
 

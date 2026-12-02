@@ -361,11 +361,12 @@ class OpenApiTest(unittest.TestCase):
                         self.assertIn("name", parameter)
                         self.assertIn("schema", parameter)
 
-    def test_all_twelve_v1_paths_are_documented(self):
+    def test_all_thirteen_v1_paths_are_documented(self):
         self.assertEqual(set(OPENAPI["paths"]), {
             "/v1/jobs", "/v1/companies", "/v1/companies/{piattaforma}/{slug}",
             "/v1/changes", "/v1/coverage", "/v1/usage",
-            "/v1/demo/companies", "/v1/demo/jobs", "/v1/demo/tecnologie", "/v1/demo/stats",
+            "/v1/demo/companies", "/v1/demo/jobs", "/v1/demo/postings",
+            "/v1/demo/tecnologie", "/v1/demo/stats",
             "/v1/demo/sample-export", "/v1/demo/export-campione",
         })
         for path in OPENAPI["paths"]:
@@ -517,7 +518,8 @@ class OpenApiTest(unittest.TestCase):
             "/v1/companies/{piattaforma}/{slug}": "Companies", "/v1/changes": "Delta Feed",
             "/v1/coverage": "Account & Coverage", "/v1/usage": "Account & Coverage",
             "/v1/demo/companies": "Public Demo", "/v1/demo/jobs": "Public Demo",
-            "/v1/demo/tecnologie": "Public Demo", "/v1/demo/stats": "Public Demo",
+            "/v1/demo/postings": "Public Demo", "/v1/demo/tecnologie": "Public Demo",
+            "/v1/demo/stats": "Public Demo",
             "/v1/demo/sample-export": "Public Demo", "/v1/demo/export-campione": "Public Demo",
         }
         for path, tag in expected.items():

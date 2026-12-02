@@ -75,7 +75,8 @@ SOURCE_TYPES = frozenset({"direct", "aggregator", "staffing", "public_board"})
 
 def _testo(keyword: str) -> dict:
     return {"multi_match": {
-        "query": keyword, "fields": ["title^2", "description"],
+        "query": keyword,
+        "fields": ["title^2", "description", "company", "company_domain", "technologies"],
         "operator": "and", "type": "best_fields"}}
 
 

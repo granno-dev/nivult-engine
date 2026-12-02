@@ -89,6 +89,16 @@ def fulfill_demo(route, kind: str, wave3: bool = False):
         payload["meta"]["filters"]["technology"] = query["technology"][0].lower().split(",")
     if "recency" in query:
         payload["meta"]["filters"]["posted_after"] = "2026-11-23T00:00:00+00:00"
+    q = query.get("q", [""])[0]
+    if q:
+        if kind == "companies":
+            payload["data"][0].update({
+                "company": "Danone" if q.casefold() == "danone" else f"{q.title()} Corp",
+                "domain": "danone.com" if q.casefold() == "danone" else f"{q.casefold()}.example",
+            })
+        else:
+            payload["data"][0]["title"] = (
+                "Python Engineer" if q.casefold() == "python" else f"{q.title()} Engineer")
     route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
 
 
@@ -700,7 +710,7 @@ class LandingChromiumTest(unittest.TestCase):
                             "imgs => imgs.every(img => img.getAttribute('src') === '/loghi/greenhouse.png')"))
                         self.assertNotIn("CANARY", page.locator("#demo-json").inner_text())
                         self.assertEqual(page.locator("#tab-off").get_attribute("aria-selected"), "true")
-                        self.assertIn("Search job titles", page.locator("#q").get_attribute("placeholder"))
+                        self.assertIn("Search roles", page.locator("#q").get_attribute("placeholder"))
                         self.assertTrue(page.locator("#demo-recency-wrap").is_visible())
                         self.assertFalse(page.locator("#demo-work-wrap").is_visible())
                         page.locator("#demo-recency").select_option("7d")
@@ -768,6 +778,88 @@ class LandingChromiumTest(unittest.TestCase):
                         (ARTIFACTS / "chromium-report.json").write_text(
                             json.dumps(self.results, indent=2, ensure_ascii=False))
                         page.close()
+            browser.close()
+
+    def test_live_typing_json_curl_reset_and_stale_response_abort(self):
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.route("https://api.nivult.com/v1/demo/companies?*",
+                       lambda route: fulfill_demo(route, "companies"))
+            page.route("https://api.nivult.com/v1/demo/jobs?*",
+                       lambda route: fulfill_demo(route, "jobs"))
+            page.goto(self.base_url, wait_until="networkidle", timeout=45000)
+            page.locator("#q").fill("danone")
+            page.locator("#risultati").get_by_text("Danone", exact=True).wait_for()
+            page.locator("#tab-json").click()
+            companies = json.loads(page.locator("#demo-json").inner_text())
+            assert companies["meta"]["filters"]["q"] == "danone"
+            assert companies["data"][0]["company"] == "Danone"
+            page.locator("#tab-curl").click()
+            assert "q=danone" in page.locator("#demo-curl").inner_text()
+            assert "/v1/companies" in page.locator("#demo-curl").inner_text()
+
+            page.locator("#q").fill("stripe")
+            with page.expect_response(lambda response: "/demo/companies" in response.url
+                                      and "q=stripe" in response.url, timeout=5000):
+                page.locator("#q").press("Enter")
+            page.locator("#tab-preview").click()
+            page.get_by_text("Stripe Corp", exact=True).wait_for()
+            page.locator("#tab-curl").click()
+            assert "q=stripe" in page.locator("#demo-curl").inner_text()
+
+            with page.expect_response(lambda response: "/demo/jobs" in response.url):
+                page.locator("#tab-off").click()
+            page.locator("#q").fill("python")
+            page.get_by_text("Python Engineer", exact=True).wait_for()
+            page.locator("#tab-json").click()
+            jobs = json.loads(page.locator("#demo-json").inner_text())
+            assert jobs["meta"]["filters"]["q"] == "python"
+            assert jobs["data"][0]["title"] == "Python Engineer"
+            page.locator("#tab-curl").click()
+            assert "q=python" in page.locator("#demo-curl").inner_text()
+            assert "/v1/jobs" in page.locator("#demo-curl").inner_text()
+
+            with page.expect_response(lambda response: "/demo/jobs" in response.url):
+                page.locator("#demo-reset").click()
+            page.locator("#tab-preview").click()
+            page.get_by_text("Data Engineer 1", exact=True).wait_for()
+            assert page.locator("#q").input_value() == ""
+            assert "q=" not in page.locator("#demo-curl").inner_text()
+            with page.expect_response(lambda response: "/demo/companies" in response.url):
+                page.locator("#tab-tec").click()
+
+            slow = demo_payload("companies")
+            fast = demo_payload("companies")
+            slow["data"][0]["company"] = "Slow Corp"
+            fast["data"][0]["company"] = "Fast Corp"
+            page.evaluate("""async payloads => {
+              window.fetch = (url, options) => new Promise(resolve => {
+                const slow = url.includes('q=slow');
+                const payload = slow ? payloads.slow : payloads.fast;
+                if (slow) {
+                  window.slowSignal = options.signal;
+                  window.resolveSlow = () => resolve(new Response(JSON.stringify(payload),
+                    {status: 200, headers: {'Content-Type': 'application/json'}}));
+                } else {
+                  resolve(new Response(JSON.stringify(payload),
+                    {status: 200, headers: {'Content-Type': 'application/json'}}));
+                }
+              });
+              document.querySelector('#q').value = 'slow';
+              cerca(true);
+              await new Promise(resolve => setTimeout(resolve, 30));
+              document.querySelector('#q').value = 'fast';
+              cerca(true);
+            }""", {"slow": slow, "fast": fast})
+            page.get_by_text("Fast Corp", exact=True).wait_for()
+            assert page.evaluate("window.slowSignal.aborted") is True
+            page.evaluate("window.resolveSlow()")
+            page.wait_for_timeout(100)
+            self.assertIn("Fast Corp", page.locator("#risultati").inner_text())
+            self.assertNotIn("Slow Corp", page.locator("#risultati").inner_text())
             browser.close()
 
     def test_attribute_payload_cannot_create_or_execute_html_handlers(self):
@@ -845,7 +937,7 @@ class LandingChromiumTest(unittest.TestCase):
             self.assertFalse(page.locator("#demo-conversion").is_visible())
             page.unroute("https://api.nivult.com/v1/demo/companies?*", empty)
             page.locator("#demo-empty-reset").click()
-            page.wait_for_function("demoPayload?.data[0]?.company === 'Acme 1'")
+            page.locator("#risultati").get_by_text("Acme 1", exact=True).wait_for()
             self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
 
             def limited(route):
@@ -861,8 +953,11 @@ class LandingChromiumTest(unittest.TestCase):
             self.assertIn("Try again in 17 seconds", page.locator("#risultati").inner_text())
             self.assertEqual(page.locator("[data-demo-real-row]").count(), 0)
             page.unroute("https://api.nivult.com/v1/demo/companies?*", limited)
-            page.get_by_role("button", name="Retry").click()
-            page.wait_for_function("demoPayload?.data[0]?.company === 'Acme 1'")
+            with page.expect_response(lambda response: "/demo/companies" in response.url,
+                                      timeout=10000) as retry_response:
+                page.get_by_role("button", name="Retry").click()
+            self.assertEqual(retry_response.value.status, 200)
+            page.locator("#risultati").get_by_text("Rate Corp", exact=True).wait_for()
             self.assertEqual(page.locator("[data-demo-real-row]").count(), 5)
             page.close()
             browser.close()

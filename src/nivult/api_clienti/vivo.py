@@ -47,7 +47,16 @@ from nivult.ats.tech_projection import carica_proiezione, filtra_tecnologie
 from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
 
-from .dati import _cursore, _iso, _leggi_cursore, _like, _norm_ts
+from .dati import (
+    DEMO_DIRECT_ATS,
+    DEMO_DOMAIN_BLOCKLIST,
+    DEMO_STAFFING_MARKERS,
+    _cursore,
+    _iso,
+    _leggi_cursore,
+    _like,
+    _norm_ts,
+)
 
 log = logging.getLogger("nivult.api_clienti.vivo")
 
@@ -232,7 +241,22 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
              "           j.id))")]
     if filtri.get("_demo_wave3"):
         dove.append("NULLIF(btrim((" + COMPANY_SQL + "), ''), '') IS NOT NULL")
+        dove.extend([
+            f"{SOURCE_TYPE_SQL} = 'direct'",
+            "j.platform_id = ANY(%(demo_direct_ats)s)",
+            "lower(btrim(coalesce(co.site_domain, ''))) "
+            "~ '^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$'",
+            "lower(btrim(coalesce(co.site_domain, ''))) "
+            "NOT IN (SELECT unnest(%(demo_blocked_domains)s::text[]))",
+            "coalesce((" + COMPANY_SQL + "), '') NOT ILIKE ANY(%(demo_staffing)s)",
+        ])
     par: dict = {}
+    if filtri.get("_demo_wave3"):
+        par.update({
+            "demo_direct_ats": sorted(DEMO_DIRECT_ATS),
+            "demo_blocked_domains": sorted(DEMO_DOMAIN_BLOCKLIST),
+            "demo_staffing": [f"%{marker}%" for marker in DEMO_STAFFING_MARKERS],
+        })
     for campo, colonna, trasforma in (
             ("country", "j.country", str.upper), ("category", "x.family", None),
             ("ats", "j.platform_id", _alias_ats),
@@ -316,8 +340,20 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
                             "lower(co.site_domain), '[^a-z0-9]+', '', 'g') "
                             "NOT ILIKE %(q_brand)s ESCAPE '\\')")
                 par["q_brand"] = _like(q_normalizzato)
+        elif filtri.get("_demo_wave3"):
+            dove.append("(coalesce(j.title, '') ILIKE %(q_testo)s ESCAPE '\\'"
+                        " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
+                        " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
+                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
+                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
+            par["q_testo"] = _like(str(filtri["q"]))
         else:
-            dove.append(f"{_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)")
+            dove.append(f"({_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)"
+                        " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
+                        " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
+                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
+                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
+            par["q_testo"] = _like(str(filtri["q"]))
         par["q"] = str(filtri["q"])
     if filtri.get("title"):
         dove.append("to_tsvector('simple', coalesce(j.title, '')) "
@@ -525,11 +561,10 @@ def offerte(filtri: dict, cursore: str | None,
     statement_timeout_ms = (3000 if filtri.get("remote_scope")
                             or filtri.get("_demo_wave3") else None)
     con_tecnologia = bool(filtri.get("technology"))
-    testo_separato = bool(filtri.get("q")) and not con_tecnologia and not portale
     data_pubblicazione = "tr.posted_at" if con_tecnologia else "j.posted_at"
     sorgente = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
                 if con_tecnologia else "ats_jobs j")
-    dove, par = _dove({**filtri, "q": None} if testo_separato else filtri, portale)
+    dove, par = _dove(filtri, portale)
     if cursore:
         ts, pid = _leggi_cursore(cursore)
         par["pid"] = pid
@@ -545,7 +580,7 @@ def offerte(filtri: dict, cursore: str | None,
     # niente espansione JSONB e niente ordinamento di tutti i candidati.
     serve_azienda = portale or filtri.get("_demo_wave3") or any(
         filtri.get(campo) is not None for campo in (
-            "source_type", "company", "company_domain"))
+            "source_type", "company", "company_domain", "q"))
     join_azienda = ("LEFT JOIN ats_companies co ON co.platform_id = j.platform_id "
                     "AND co.slug = j.slug" if serve_azienda else "")
     distinta = "DISTINCT " if con_tecnologia else ""
@@ -554,26 +589,7 @@ def offerte(filtri: dict, cursore: str | None,
                       LEFT JOIN job_classifications x ON x.job_id = j.id
                       {join_azienda}
                      WHERE {dove}"""
-    if testo_separato:
-        paesi = _token(filtri["country"], str.upper) \
-            if filtri.get("country") is not None else []
-        filtro_paese = "AND j.country = ANY(%(country)s)" if paesi else ""
-        selezione = f"""WITH matched AS MATERIALIZED (
-            SELECT j.id, j.title, j.posted_at, j.country, j.duplicate_key,
-                   j.created_at, j.fetched_at, j.expired_at, j.platform_id,
-                   j.slug, j.seniority, j.lang, j.remote, j.remote_scope, j.city,
-                   j.employment_type, j.department, j.skills, j.salary_min,
-                   j.salary_max, j.salary_currency, j.raw
-              FROM ats_jobs j
-             WHERE j.expired_at IS NULL {filtro_paese}
-               AND {_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)
-        )
-        SELECT j.id, j.posted_at FROM matched j
-          LEFT JOIN job_classifications x ON x.job_id = j.id
-          {join_azienda}
-         WHERE {dove}"""
-        par["q"] = str(filtri["q"])
-    elif filtri.get("q"):
+    if filtri.get("q"):
         selezione = f"""WITH matched AS MATERIALIZED ({selezione})
                         SELECT id, posted_at FROM matched"""
     with _conn(statement_timeout_ms) as conn:

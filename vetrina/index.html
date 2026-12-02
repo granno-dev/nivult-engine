@@ -1396,7 +1396,7 @@ function cerca(immediate=false){
   clearTimeout(demoTimer);
   if(demoAbort)demoAbort.abort();
   demoSkeleton();
-  demoTimer=setTimeout(()=>eseguiCerca(seq),immediate?0:250);
+  demoTimer=setTimeout(()=>eseguiCerca(seq),immediate?0:350);
 }
 function dipingeSugs(){
   sugs.querySelectorAll('button').forEach(button=>{
@@ -1427,8 +1427,8 @@ function setVista(view){
     tab.className=selected?'rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow-sm':'rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500';
   }
 }
-tabTec.onclick=()=>{modoDemo='companies';q.placeholder='Search a company name…';dipingeTab();setVista('preview');cerca(true);};
-tabOff.onclick=()=>{modoDemo='jobs';q.placeholder='Search job titles and descriptions…';dipingeTab();setVista('preview');cerca(true);};
+tabTec.onclick=()=>{modoDemo='companies';q.placeholder='Search companies, domains or technologies…';dipingeTab();setVista('preview');cerca(true);};
+tabOff.onclick=()=>{modoDemo='jobs';q.placeholder='Search roles, companies or technologies…';dipingeTab();setVista('preview');cerca(true);};
 for(const view of ['preview','json','curl'])document.getElementById('tab-'+view).onclick=()=>setVista(view);
 document.querySelectorAll('[data-demo-tabs]').forEach(list=>{
   list.addEventListener('keydown',event=>{

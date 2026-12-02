@@ -76,6 +76,28 @@ def live_demo(tmp_path, monkeypatch):
              ats, country, "Data & Analytics", "mid", "en",
              "remote" if i % 2 == 0 else "onsite", technologies,
              posted.replace(tzinfo=None)])
+    bad_companies = [
+        ("Portal", "jsonld", "portal", "jobtarget.com", 10),
+        ("Government", "mycareersfuture", "government", "gov.sg", 10),
+        ("Collapsed", "lever", "collapsed", "collapsed.example", 10000),
+        ("No Domain", "lever", "no-domain", None, 10),
+        ("MANPOWER", "lever", "manpower", "manpower.com", 50),
+        ("Aggregated", "lever", "aggregated", "aggregated.example", 10),
+    ]
+    for company, ats, slug, domain, active in bad_companies:
+        raw = {"company": company, "company_slug": slug, "domain": domain, "ats": ats,
+               "source_type": "aggregator" if company == "Aggregated" else "direct",
+               "size_range": "201-500", "active_jobs": active,
+               "technologies": [{"technology": "SAP"}]}
+        conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     [json.dumps(raw), company, ats, slug, "DE", "Software", 10000, ["SAP"]])
+    bad_job = {"id": "bad-job", "title": "Bad Portal Job", "company": "Portal",
+               "company_slug": "portal", "company_domain": "jobtarget.com", "ats": "jsonld",
+               "source_type": "direct", "technologies": ["SAP"], "posted_at": now.isoformat()}
+    conn.execute("INSERT INTO offerte VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 [json.dumps(bad_job), "bad-job", "Bad Portal Job", "Portal", "jsonld",
+                  "DE", "Data & Analytics", "mid", "en", "onsite", ["SAP"],
+                  now.replace(tzinfo=None)])
     conn.close()
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps({"date": "2026-11-30"}))
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
@@ -101,9 +123,9 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert payload["count_page"] == len(payload["data"]) == 5
     assert payload["has_more"] is True
     assert [row["company"] for row in payload["data"]] == [
-        "Acme 07", "Acme 06", "Acme 05", "Acme 04", "Acme 03"]
-    assert payload["data"][0]["domain"] == "acme7.example"
-    assert payload["data"][0]["active_postings_count"] == 70
+        "Acme 01", "Acme 02", "Acme 03", "Acme 04", "Acme 05"]
+    assert payload["data"][0]["domain"] == "acme1.example"
+    assert payload["data"][0]["active_postings_count"] == 10
     assert payload["data"][0]["technologies"] == ["SAP", "Python"]
     assert payload["data"][0]["logo_url"] == "/loghi/lever.png"
     assert payload["data"][0]["snapshot_date"] == "2026-11-30"
@@ -138,10 +160,74 @@ def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
     assert live_demo.get("/v1/demo/jobs").json() == payload
 
 
+@pytest.mark.parametrize(("dataset", "query", "expected"), [
+    ("companies", "acme1.example", "Acme 01"),
+    ("companies", "SAP", "Acme 01"),
+    ("jobs", "Data Engineer 1", "Acme 01"),
+    ("jobs", "Acme 02", "Acme 02"),
+    ("jobs", "acme2.example", "Acme 02"),
+    ("jobs", "SAP", "Acme 01"),
+    ("postings", "SAP", "Acme 01"),
+])
+def test_live_search_matches_company_domain_title_and_technology(live_demo, dataset, query, expected):
+    response = live_demo.get(f"/v1/demo/{dataset}", params={"q": query})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count_page"] > 0
+    assert payload["data"][0]["company"] == expected
+    assert payload["meta"]["filters"]["q"] == query
+
+
+def test_search_combines_text_country_ats_and_technology_chips(live_demo):
+    params = {"q": "SAP", "country": "DE", "ats": "greenhouse", "technology": "python"}
+    companies = live_demo.get("/v1/demo/companies", params=params).json()
+    jobs = live_demo.get("/v1/demo/jobs", params=params).json()
+    assert [row["company"] for row in companies["data"]] == ["Acme 04"]
+    assert [row["title"] for row in jobs["data"]] == ["Data Engineer 4"]
+
+
+def test_default_demo_excludes_portals_staffing_missing_domains_and_outliers(live_demo):
+    companies = live_demo.get("/v1/demo/companies").json()
+    jobs = live_demo.get("/v1/demo/jobs").json()
+    serialized = json.dumps({"companies": companies, "jobs": jobs})
+    for forbidden in ("Portal", "Government", "Collapsed", "No Domain", "MANPOWER",
+                      "Aggregated", "jobtarget.com", "gov.sg", "jsonld", "mycareersfuture"):
+        assert forbidden not in serialized
+    assert all(row["ats"] in dati.DEMO_DIRECT_ATS for row in companies["data"])
+    assert all(row.get("domain") for row in companies["data"])
+    assert all(row["active_postings_count"] <= 500 for row in companies["data"])
+
+
+def test_technology_tags_are_canonical_deduplicated_and_b2b_first():
+    row = demo.company_dto({"company": "Acme", "technologies": [
+        "MS Office", "MS-Office", "Microsoft Office", "Excel", "SAP", "Snowflake", "Python",
+    ]}, None)
+    assert row["technologies"] == ["SAP", "Snowflake", "Python", "Microsoft Office", "Excel"]
+    assert demo._technologies(["Excel", "SAP S/4HANA"]) == ["SAP S/4HANA", "Excel"]
+
+
+def test_job_search_never_scans_descriptions(live_demo):
+    response = live_demo.get("/v1/demo/jobs", params={"q": "private full description"})
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+
+
+def test_wave3_demo_uses_direct_quality_and_search_fields():
+    where, params = vivo._dove({"_demo_wave3": True, "q": "danone"})
+    assert "j.platform_id = ANY(%(demo_direct_ats)s)" in where
+    assert "demo_direct_ats" in params and "demo_blocked_domains" in params
+    assert "demo_staffing" in params
+    assert "j.title" in where and "co.site_domain" in where and "tecnologie_v1" in where
+    assert "plainto_tsquery" not in where
+    assert "description" not in where
+    assert params["q_testo"] == "%danone%"
+
+
 @pytest.mark.parametrize("query", [
     "limit=0", "limit=6", "limit=5.0", "limit=many", "page=1", "offset=5",
     "cursor=abc", "sort=random", "unknown=value", "technology=sap,python,snowflake",
     "country=US,DE", "country=USA", "ats=greenhouse,lever", "q=one&q=two",
+    "ats=jsonld", "ats=mycareersfuture", "ats=bundesagentur",
 ])
 def test_demo_rejects_scraping_and_invalid_parameters(live_demo, query):
     response = live_demo.get(f"/v1/demo/companies?{query}")
@@ -317,7 +403,7 @@ def test_remote_scope_filter_is_parametrized():
     assert params["remote_scope"] == ["country"]
 
 
-def test_remote_scope_and_text_search_share_a_guarded_cte(monkeypatch):
+def test_remote_scope_and_text_search_use_guarded_query(monkeypatch):
     statements = []
     timeouts = []
 
@@ -339,7 +425,6 @@ def test_remote_scope_and_text_search_share_a_guarded_cte(monkeypatch):
     rows, cursor = vivo.offerte({"q": "engineer", "remote_scope": "country"}, None, 5)
     assert rows == [] and cursor is None
     assert timeouts == [3000]
-    assert "j.remote, j.remote_scope, j.city" in statements[0][0]
     assert "j.remote_scope = ANY(%(remote_scope)s)" in statements[0][0]
 
 

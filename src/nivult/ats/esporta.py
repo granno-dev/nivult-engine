@@ -52,7 +52,7 @@ from nivult.ats.normalizzazione import (
     titolo_pubblico,
 )
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
-from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL
+from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL, classifica
 from nivult.ats.tech_projection import (
     carica_proiezione_sicura,
     filtra_skills,
@@ -447,6 +447,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
         f.write(_riga(
             ats=canon["ats"], company_slug=canon["company_slug"], company=company,
             country=country, domain=dominio, logo=r[5],
+            source_type=classifica(canon["ats"], canon["company_slug"]),
             active_jobs=canon["active_jobs"], employees=dip_best,
             employees_scope=dip_scope, employees_source=dip_da, industry=r[8],
             employees_legal_entity=e_reg, employees_legal_entity_band=r[9],

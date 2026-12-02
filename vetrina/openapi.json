@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; authentication and rate limits still apply. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
@@ -31,7 +31,7 @@
           { "name": "remote", "in": "query", "schema": { "type": "string", "example": "remote,hybrid" }, "description": "remote, hybrid or onsite; comma-separated OR" },
           { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Wave 3 remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true and uses PostgreSQL with a 3000ms statement timeout." },
           { "name": "language", "in": "query", "schema": { "type": "string", "example": "en,it" }, "description": "Posting language; comma-separated OR" },
-          { "name": "q", "in": "query", "schema": { "type": "string", "example": "MBSE SysML" }, "description": "Full-text search over title and description; all terms are required (AND)" },
+          { "name": "q", "in": "query", "schema": { "type": "string", "example": "MBSE SysML" }, "description": "Search title and description, plus company name, company domain and technologies; all full-text terms are required (AND)" },
           { "name": "q_any", "in": "query", "schema": { "type": "string", "example": "MBSE,SysML,CATIA" }, "description": "At least one comma-separated keyword must match title or description (OR); maximum 15. Can be combined with q." },
           { "name": "title", "in": "query", "schema": { "type": "string", "example": "systems engineer" }, "description": "Full-text search restricted to title; all terms are required (AND)" },
           { "name": "technology", "in": "query", "schema": { "type": "string", "example": "SAP,Teamcenter" }, "description": "Case-insensitive exact match against normalized technologies; comma-separated OR" },
@@ -90,7 +90,7 @@
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "DE" }, "description": "Exact country of the company record" },
           { "name": "industry", "in": "query", "schema": { "type": "string" }, "description": "Exact industry value" },
-          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Case-insensitive company-name substring search" },
+          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Case-insensitive substring search over company name, domain and technologies" },
           { "name": "technology", "in": "query", "schema": { "type": "string", "example": "Kubernetes,Python" }, "description": "Case-insensitive exact match on the company-level technology aggregate; comma-separated OR" },
           { "name": "ats", "in": "query", "schema": { "type": "string", "example": "greenhouse" }, "description": "Exact ATS platform slug, case-insensitive" },
           { "name": "employees_min", "in": "query", "schema": { "type": "integer", "minimum": 0, "example": 500 }, "description": "employees >= N. Negative, non-integer and inverted ranges return 400 with a string detail." },
@@ -373,6 +373,40 @@
         }
       }
     },
+    "/v1/demo/postings": {
+      "get": {
+        "summary": "Query five live-index posting previews (alias)",
+        "operationId": "demoPostings",
+        "tags": ["Public Demo"],
+        "security": [],
+        "description": "Alias of /v1/demo/jobs with the same five-record cap, filters, sanitization, rate limits and has_more contract.",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoQuery" },
+          { "$ref": "#/components/parameters/DemoTechnology" },
+          { "$ref": "#/components/parameters/DemoCountry" },
+          { "$ref": "#/components/parameters/DemoAts" },
+          { "name": "recency", "in": "query", "schema": { "type": "string", "enum": ["7d", "30d"] } },
+          { "name": "remote", "in": "query", "schema": { "type": "string", "enum": ["remote", "hybrid", "onsite"] } },
+          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "enum": ["unknown", "worldwide", "country", "state", "city"] } },
+          { "name": "geoname_id", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          { "$ref": "#/components/parameters/DemoLimit" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Same sanitized posting page and rate-limit headers as /v1/demo/jobs",
+            "headers": {
+              "X-RateLimit-Limit": { "schema": { "type": "string", "example": "20" } },
+              "X-RateLimit-Remaining": { "schema": { "type": "string", "example": "19" } },
+              "X-RateLimit-Reset": { "schema": { "type": "string", "example": "60" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DemoJobPage" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "429": { "$ref": "#/components/responses/DemoRateLimited" },
+          "503": { "$ref": "#/components/responses/DemoUnavailable" }
+        }
+      }
+    },
     "/v1/demo/tecnologie": {
       "get": {
         "summary": "Anonymous technology demo",
@@ -496,7 +530,7 @@
     "parameters": {
       "DemoQuery": {
         "name": "q", "in": "query", "schema": { "type": "string", "maxLength": 80 },
-        "description": "Company-name substring for companies; title and description full text for jobs"
+        "description": "Companies search name, domain and technologies. Jobs/postings search title, company, domain and technologies without scanning descriptions"
       },
       "DemoTechnology": {
         "name": "technology", "in": "query", "schema": { "type": "string", "example": "sap,python" },
@@ -508,7 +542,7 @@
       },
       "DemoAts": {
         "name": "ats", "in": "query", "schema": { "type": "string", "example": "greenhouse" },
-        "description": "One ATS platform slug"
+        "description": "One direct ATS platform slug; portals, job boards, aggregators and public employment feeds are rejected"
       },
       "DemoLimit": {
         "name": "limit", "in": "query", "schema": { "type": "integer", "default": 5, "minimum": 1, "maximum": 5 },

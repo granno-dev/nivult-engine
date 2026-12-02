@@ -121,7 +121,10 @@ def normalize_filters(kind: str, params) -> dict:
     if ats:
         if not _ATS_RX.fullmatch(ats):
             raise ValueError("ats must be one valid platform slug")
-        out["ats"] = "bundesanstellung" if ats == "bundesagentur" else ats
+        ats = "bundesanstellung" if ats == "bundesagentur" else ats
+        if ats not in dati.DEMO_DIRECT_ATS:
+            raise ValueError("ats must be a direct ATS platform")
+        out["ats"] = ats
 
     raw_limit = _single(params, "limit")
     try:
@@ -180,18 +183,48 @@ def _iso(value) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else _text(value, 64)
 
 
+_TECH_NAMES = {
+    "sap": "SAP", "snowflake": "Snowflake", "python": "Python",
+    "salesforce": "Salesforce", "kubernetes": "Kubernetes", "powerbi": "Power BI",
+    "postgresql": "PostgreSQL", "aws": "AWS", "azure": "Azure", "gcp": "GCP",
+    "msoffice": "Microsoft Office", "microsoftoffice": "Microsoft Office",
+    "office365": "Microsoft Office", "msword": "Microsoft Word", "word": "Microsoft Word",
+}
+_TECH_HIGH_SIGNAL = frozenset({
+    "sap", "snowflake", "python", "salesforce", "kubernetes", "powerbi", "postgresql",
+    "aws", "azure", "gcp", "react", "java", "javascript", "typescript", "node.js",
+    "docker", "terraform", "kafka", "spark", "dbt", "airflow", "servicenow", "workday",
+    "saps4hana", "erp", "crm", "saas", "cloud", "dataengineering", "machinelearning",
+})
+_TECH_GENERIC = frozenset({
+    "excel", "microsoftoffice", "microsoftword", "windows", "iphone", "android",
+    "word", "msoffice", "msword", "office365", "haccp", "zoom", "ms-office",
+})
+
+
+def _tech_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9+#.]+", "", value.casefold())
+
+
 def _technologies(value) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
-    out = []
-    for item in value:
+    unique = {}
+    for index, item in enumerate(value):
         if isinstance(item, dict):
             item = item.get("technology") or item.get("name")
-        if isinstance(item, str) and (text := _text(item, 120)):
-            out.append(text)
-        if len(out) == 5:
-            break
-    return out
+        if not isinstance(item, str) or not (text := _text(item, 120)):
+            continue
+        key = _tech_key(text)
+        if not key:
+            continue
+        canonical = _TECH_NAMES.get(key, text)
+        unique.setdefault(_tech_key(canonical), (canonical, index))
+    ranked = sorted(unique.values(), key=lambda item: (
+        0 if _tech_key(item[0]) in _TECH_HIGH_SIGNAL else
+        2 if _tech_key(item[0]) in _TECH_GENERIC else 1,
+        item[1]))
+    return [text for text, _ in ranked[:5]]
 
 
 def _logo_url(value) -> str | None:

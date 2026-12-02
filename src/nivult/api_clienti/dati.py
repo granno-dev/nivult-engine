@@ -1061,7 +1061,9 @@ def aziende(filtri: dict, cursore: str | None,
             dove.append(f"{campo} = ${campo}")
             par[campo] = filtri[campo]
     if filtri.get("q"):
-        dove.append("company ILIKE $q ESCAPE '\\'")
+        dove.append("(company ILIKE $q ESCAPE '\\'"
+                    " OR coalesce(raw->>'domain', raw->>'website', '') ILIKE $q ESCAPE '\\'"
+                    " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
         par["q"] = _like(str(filtri["q"]))
     _where_tech(dove, par, filtri)
     if filtri.get("ats"):
@@ -1170,6 +1172,59 @@ def catalogo_export(campo: str, q: str = "", limite: int = 25) -> list[dict]:
     return out
 
 
+DEMO_DIRECT_ATS = frozenset({
+    "ashby", "bamboohr", "breezy", "greenhouse", "icims", "jazzhr", "jobvite",
+    "lever", "personio", "recruitee", "smartrecruiters", "successfactors", "taleo",
+    "teamtailor", "workable", "workday",
+})
+DEMO_DOMAIN_BLOCKLIST = frozenset({
+    "adzuna.com", "ams.at", "arbeitsagentur.de", "bundesagentur.de", "careerjet.com",
+    "findmeagoodjob.co.uk", "glassdoor.com", "gov.sg", "indeed.com", "jobtarget.com",
+    "linkedin.com", "mycareersfuture.gov.sg", "pole-emploi.fr", "francetravail.fr",
+    "ziprecruiter.com", "greenhouse.io", "lever.co", "workday.com", "ashbyhq.com",
+    "smartrecruiters.com", "icims.com", "bamboohr.com", "recruitee.com", "personio.de",
+    "teamtailor.com", "taleo.net", "jobvite.com", "breezy.hr", "jazzhr.com",
+})
+DEMO_STAFFING_MARKERS = (
+    "manpower", "adecco", "randstad", "allegis", "aerotek", "hays", "kelly services",
+    "robert half", "michael page", "experis", "insight global", "kforce", "teksystems",
+)
+
+
+def _demo_quality(table: str, par: dict) -> list[str]:
+    domain = ("lower(trim(coalesce(raw->>'company_domain', '')))" if table == "offerte"
+              else "lower(trim(coalesce(raw->>'domain', raw->>'website', '')))")
+    active = "TRY_CAST(raw->>'active_jobs' AS BIGINT)"
+    employee_fallback = ("TRY_CAST(raw->>'employees' AS INTEGER)" if table == "offerte"
+                         else "employees")
+    upper_employees = ("COALESCE(TRY_CAST(regexp_extract(coalesce(raw->>'size_range', "
+                       "raw->>'employee_range', ''), '(\\d+)$', 1) AS INTEGER), "
+                       + employee_fallback + ", 10001)")
+    direct_placeholders = ", ".join(
+        f"$direct_ats_{i}" for i in range(len(DEMO_DIRECT_ATS)))
+    blocked_placeholders = ", ".join(
+        f"$blocked_domain_{i}" for i in range(len(DEMO_DOMAIN_BLOCKLIST)))
+    dove = [
+        f"coalesce(raw->>'source_type', 'direct') = 'direct'",
+        f"ats IN ({direct_placeholders})",
+        f"{domain} <> ''",
+        f"regexp_matches({domain}, '^[a-z0-9][a-z0-9.-]*\\.[a-z]{{2,}}$')",
+    ]
+    if table == "aziende":
+        dove.extend((f"{active} > 0", f"{active} <= greatest(100, {upper_employees})"))
+    for i, value in enumerate(sorted(DEMO_DIRECT_ATS)):
+        par[f"direct_ats_{i}"] = value
+    if DEMO_DOMAIN_BLOCKLIST:
+        dove.append(f"{domain} NOT IN ({blocked_placeholders})")
+        for i, value in enumerate(sorted(DEMO_DOMAIN_BLOCKLIST)):
+            par[f"blocked_domain_{i}"] = value
+    for i, marker in enumerate(DEMO_STAFFING_MARKERS):
+        key = f"staffing_{i}"
+        dove.append(f"NOT contains(lower(company), ${key})")
+        par[key] = marker
+    return dove
+
+
 def _demo_snapshot_date() -> str | None:
     radice = os.environ.get("EXPORT_DIR", "/opt/nivult/exports")
     try:
@@ -1182,11 +1237,13 @@ def _demo_snapshot_date() -> str | None:
 
 def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
     limite = max(1, min(int(limite or 5), 5))
-    dove = ["company IS NOT NULL", "trim(company) <> ''"]
     par: dict = {}
+    dove = ["company IS NOT NULL", "trim(company) <> ''", *_demo_quality("aziende", par)]
     if filtri.get("q"):
-        dove.append("company ILIKE $q ESCAPE '\\'")
         par["q"] = _like(filtri["q"])
+        dove.append("(company ILIKE $q ESCAPE '\\'"
+                    " OR coalesce(raw->>'domain', raw->>'website', '') ILIKE $q ESCAPE '\\'"
+                    " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
     if filtri.get("country"):
         dove.append("upper(country) = $country")
         par["country"] = filtri["country"]
@@ -1199,9 +1256,7 @@ def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str
         righe = _conn().execute(f"""
             SELECT raw FROM aziende
              WHERE {condizione}
-             ORDER BY TRY_CAST(raw->>'active_jobs' AS BIGINT) DESC NULLS LAST,
-                      TRY_CAST(raw->>'jobs_posted_30d' AS BIGINT) DESC NULLS LAST,
-                      lower(company), ats, company_slug
+             ORDER BY employees DESC NULLS LAST, lower(company), ats, company_slug
              LIMIT {limite + 1}""", par).fetchall()
     return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
             len(righe) > limite, _demo_snapshot_date())
@@ -1210,7 +1265,6 @@ def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str
 def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
     limite = max(1, min(int(limite or 5), 5))
     mapped = {
-        "q": filtri.get("q"),
         "country": filtri.get("country"),
         "technologies": filtri.get("technologies"),
         "ats": filtri.get("ats"),
@@ -1219,6 +1273,13 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | No
     }
     dove, par = _dove_export(mapped)
     dove += " AND company IS NOT NULL AND trim(company) <> ''"
+    dove += " AND " + " AND ".join(_demo_quality("offerte", par))
+    if filtri.get("q"):
+        par["q"] = _like(filtri["q"])
+        dove += (" AND (title ILIKE $q ESCAPE '\\'"
+                 " OR company ILIKE $q ESCAPE '\\'"
+                 " OR coalesce(raw->>'company_domain', '') ILIKE $q ESCAPE '\\'"
+                 " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
     with _lock:
         righe = _conn().execute(f"""
             SELECT raw FROM offerte
