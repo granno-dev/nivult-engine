@@ -241,11 +241,39 @@ def test_opensearch_demo_query_is_bounded_direct_and_source_limited(monkeypatch)
     assert {"term": {"source_type": "direct"}} in query["filter"]
     assert {"exists": {"field": "company"}} in query["filter"]
     assert {"exists": {"field": "company_domain"}} in query["filter"]
-    assert {"wildcard": {"company": {"value": "*manpower*", "case_insensitive": True}}} in query["must_not"]
+    assert {"match_phrase": {"company": "manpower"}} in query["must_not"]
     assert {"match_phrase": {"company": "kelly services"}} in query["must_not"]
     assert query["must"][0]["multi_match"]["fields"] == [
         "title^2", "company", "company_domain", "technologies"]
     assert len(query["must_not"]) == 1 + len(dati.DEMO_STAFFING_MARKERS)
+
+
+def test_opensearch_post_filter_removes_concatenated_staffing(monkeypatch):
+    @contextmanager
+    def client():
+        yield object()
+
+    def call(_client, _path, _body):
+        return {"hits": {"hits": [
+            {"_source": {"id": "1", "company": "ManpowerGroup", "company_domain": "manpower.com"}},
+            {"_source": {"id": "2", "company": "CleanCo", "company_domain": "cleanco.example"}},
+        ]}}
+
+    monkeypatch.setattr(opensearch, "_http_client", client)
+    monkeypatch.setattr(opensearch, "_chiamata", call)
+    rows, _ = opensearch.demo_jobs({}, 5)
+    assert [row["company"] for row in rows] == ["CleanCo"]
+
+
+def test_company_snapshot_deduplicates_domains():
+    rows = [
+        {"company": "Acme", "domain": "acme.example", "technologies": []},
+        {"company": "Acme Inc.", "domain": "acme.example", "technologies": []},
+        {"company": "Beta", "domain": "beta.example", "technologies": []},
+    ]
+    selected, has_more = demo._snapshot_select(rows, {"limit": 5}, "companies")
+    assert [row["company"] for row in selected] == ["Acme", "Beta"]
+    assert has_more is False
 
 
 def test_wave3_demo_uses_direct_quality_and_search_fields():

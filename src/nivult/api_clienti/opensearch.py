@@ -170,12 +170,6 @@ def offerte(filtri: dict, cursore: str | None,
     return [sanitize_record(h["_source"]) for h in hits], prossimo
 
 
-def _staffing_clause(marker: str) -> dict:
-    if " " in marker:
-        return {"match_phrase": {"company": marker}}
-    return {"wildcard": {"company": {"value": f"*{marker}*", "case_insensitive": True}}}
-
-
 def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
     from . import dati
 
@@ -200,7 +194,7 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
         "filter": filters,
         "must_not": [
             {"terms": {"company_domain": sorted(dati.DEMO_DOMAIN_BLOCKLIST)}},
-            *[_staffing_clause(marker) for marker in dati.DEMO_STAFFING_MARKERS],
+            *[{"match_phrase": {"company": marker}} for marker in dati.DEMO_STAFFING_MARKERS],
         ],
     }}
     if filtri.get("q"):
@@ -219,8 +213,14 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
     with _http_client() as client:
         result = _chiamata(client, f"/{INDEX}/_search", body)
     hits = result["hits"]["hits"]
-    return ([sanitize_record(hit["_source"]) for hit in hits[:limite]],
-            len(hits) > limite)
+    rows = []
+    for hit in hits:
+        record = sanitize_record(hit["_source"])
+        company = str(record.get("company") or "").casefold()
+        if any(marker in company for marker in dati.DEMO_STAFFING_MARKERS):
+            continue
+        rows.append(record)
+    return rows[:limite], len(rows) > limite or len(hits) > limite
 
 
 def conteggio(filtri: dict) -> int:

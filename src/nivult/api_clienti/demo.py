@@ -435,11 +435,17 @@ def _snapshot_match(row: dict, filters: dict, kind: str) -> bool:
 
 def _snapshot_select(rows: list[dict], filters: dict, kind: str) -> tuple[list[dict], bool]:
     selected = []
+    seen_domains = set()
     for row in rows:
         if not _snapshot_match(row, filters, kind):
             continue
+        domain = str(row.get("domain") or "").casefold() if kind == "companies" else ""
+        if domain and domain in seen_domains:
+            continue
         if len(selected) < filters["limit"]:
             selected.append(row)
+            if domain:
+                seen_domains.add(domain)
         else:
             return selected, True
     return selected, False
