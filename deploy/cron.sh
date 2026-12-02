@@ -101,8 +101,9 @@ RIGHE=$(cat <<'EOF'
 # a 2.000 righe. La retention protegge sempre la coppia campione corrente.
 46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
 # le pagine SEO della vetrina: numeri vivi dal DB ATS, fill rate dal daily
-# export DuckDB. Il lastmod segue content_updated_at, non la data di build.
-50 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb .venv/bin/python -m nivult.ats.pagine_seo >> /var/log/nivult-pagine-seo.log 2>&1; /opt/nivult/engine/deploy/pubblica-vetrina.sh
+# export DuckDB. Lastmod dinamico solo per ATS; editoriali con date esplicite.
+# && impedisce di pubblicare output stantii se la generazione fallisce.
+50 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb .venv/bin/python -m nivult.ats.pagine_seo >> /var/log/nivult-pagine-seo.log 2>&1 && /opt/nivult/engine/deploy/pubblica-vetrina.sh
 # il DuckDB dei clienti, DAGLI EXPORT appena scritti: /v1 legge da qui,
 # mai dal Postgres di produzione. Vive sul disco di root (29/10/2026: il
 # volume dedicato non regge il file da oltre 40 GB + la copia temporanea).
@@ -201,7 +202,7 @@ OBSOLETE=$(cat <<'EOF'
 46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.esporta --attive --campione 2000 >> /var/log/nivult-esporta.log 2>&1
 20 7 * * * /opt/nivult/engine/deploy/rinfresca-viste.sh >> /var/log/nivult-esporta.log 2>&1
 50 6 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python scripts/costruisci_aziende.py --bacheche >> /opt/nivult/engine/logs/costruisci-aziende.log 2>&1
-50 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.pagine_seo >> /var/log/nivult-pagine-seo.log 2>&1; /opt/nivult/engine/deploy/pubblica-vetrina.sh
+50 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.pagine_seo >> /var/log/nivult-pagine-seo.log 2>&1 && /opt/nivult/engine/deploy/pubblica-vetrina.sh
 40 7 * * * cd /opt/nivult/engine && API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 40 7 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=2GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 30 13 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=2GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
