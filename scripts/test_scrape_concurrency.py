@@ -52,6 +52,8 @@ class _Cursor:
     def execute(self, sql, params=()):
         self.conn.queries.append((sql, params))
         if "INSERT INTO ats_jobs" in sql:
+            if params[2] in self.conn.error_ids:
+                raise runner.psycopg.OperationalError("synthetic bad row")
             self.conn.chiavi.append(params[:3])
             self.conn.dimensioni_lotti[-1] += 1
 
@@ -63,13 +65,15 @@ class _Cursor:
 
 
 class _Conn:
-    def __init__(self):
+    def __init__(self, error_ids=()):
         self.profondita = 0
         self.dimensioni_lotti = []
         self.savepoint = 0
         self.chiavi = []
         self.queries = []
         self.cursor_aperti = 0
+        self.error_ids = set(error_ids)
+        self.esiti = []
 
     def cursor(self, **_kwargs):
         return _Cursor(self)
@@ -83,6 +87,11 @@ class _Conn:
         self.profondita += 1
         try:
             yield
+        except Exception:
+            self.esiti.append(("rollback", self.dimensioni_lotti[-1]))
+            raise
+        else:
+            self.esiti.append(("commit", self.dimensioni_lotti[-1]))
         finally:
             self.profondita -= 1
 
@@ -96,7 +105,7 @@ def _job(external_id: str):
     )
 
 
-def test_upserts_are_sorted_and_committed_in_batches_of_300(monkeypatch):
+def _disattiva_geografia(monkeypatch):
     monkeypatch.setattr(runner, "_paese_all_ingresso", lambda job: job.country)
     from nivult.ats import geonames, normalizzazione
     monkeypatch.setattr(geonames, "resolver_globale", lambda: None)
@@ -104,16 +113,36 @@ def test_upserts_are_sorted_and_committed_in_batches_of_300(monkeypatch):
         "country": "IT", "city": "Milano", "geo_status": "unresolved",
         "geoname_id": None, "remote_scope": None,
     })
+
+
+def test_upserts_are_sorted_and_committed_in_batches_of_300_without_savepoints(monkeypatch):
+    _disattiva_geografia(monkeypatch)
     jobs = [_job(str(i)) for i in range(600, -1, -1)]
     stats = {"offerte": 0, "nuove": 0, "aggiornate": 0}
     conn = _Conn()
 
     assert runner._scrivi_offerte(conn, jobs, stats) == 0
     assert conn.dimensioni_lotti == [300, 300, 1]
-    assert conn.savepoint == 601
+    assert conn.savepoint == 0
+    assert conn.esiti == [("commit", 300), ("commit", 300), ("commit", 1)]
     assert conn.chiavi == sorted(conn.chiavi)
     assert len(conn.chiavi) == 601
     assert stats["offerte"] == stats["nuove"] == 601
+
+
+def test_bad_row_rolls_back_chunk_and_falls_back_without_savepoints(monkeypatch):
+    _disattiva_geografia(monkeypatch)
+    jobs = [_job(str(i)) for i in range(4)]
+    stats = {"offerte": 0, "nuove": 0, "aggiornate": 0}
+    conn = _Conn(error_ids={"2"})
+
+    assert runner._scrivi_offerte(conn, jobs, stats) == 1
+    assert conn.savepoint == 0
+    assert conn.esiti == [
+        ("rollback", 2), ("commit", 1), ("commit", 1),
+        ("rollback", 0), ("commit", 1),
+    ]
+    assert stats == {"offerte": 3, "nuove": 3, "aggiornate": 0, "saltate": 1}
 
 
 class _EmptyConn:

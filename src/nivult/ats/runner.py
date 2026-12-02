@@ -448,68 +448,82 @@ def _quarantena_crollo(conn, az: dict, trovate: int) -> bool:
 UPSERT_BATCH_SIZE = 300
 
 
+def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
+    j.country = _paese_all_ingresso(j)
+    from .geonames import resolver_globale
+    from .normalizzazione import geografia_pubblica
+
+    geo = geografia_pubblica(j.location, j.country, None, j.city)
+    resolver = resolver_globale()
+    geo_version = resolver.version if resolver is not None else "pending"
+    geo_status = geo["geo_status"] if resolver is not None else "unresolved"
+    dq_version = "3A.1" if resolver is not None else None
+    country_update = ("EXCLUDED.country" if resolver is not None
+                      else "COALESCE(EXCLUDED.country, ats_jobs.country)")
+    geo_update = "EXCLUDED" if resolver is not None else "ats_jobs"
+    with conn.cursor() as cur:
+        cur.execute(f"""
+            INSERT INTO ats_jobs (platform_id, slug, external_id, title,
+              url, location, country, city, posted_at, department, raw,
+              posted_at_estimated, dq_version, geo_status,
+              geo_snapshot_version, geoname_id, remote_scope,
+              dq_normalized_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now()),%s,%s,(%s::timestamptz IS NULL),
+              %s,%s,%s,%s,%s,
+              CASE WHEN %s::text IS NOT NULL THEN now() ELSE NULL END)
+            ON CONFLICT (platform_id, slug, external_id) DO UPDATE SET
+              title = EXCLUDED.title, url = EXCLUDED.url,
+              location = EXCLUDED.location,
+              country = {country_update},
+              city = EXCLUDED.city,
+              posted_at = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN EXCLUDED.posted_at ELSE ats_jobs.posted_at END,
+              posted_at_estimated = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN false ELSE ats_jobs.posted_at_estimated END,
+              department = EXCLUDED.department, raw = CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END,
+              expired_at = NULL,
+              fetched_at = now(),
+              dq_version = COALESCE({geo_update}.dq_version, EXCLUDED.dq_version),
+              geo_status = COALESCE({geo_update}.geo_status, EXCLUDED.geo_status),
+              geo_snapshot_version = COALESCE({geo_update}.geo_snapshot_version, EXCLUDED.geo_snapshot_version),
+              geoname_id = COALESCE({geo_update}.geoname_id, EXCLUDED.geoname_id),
+              remote_scope = COALESCE({geo_update}.remote_scope, EXCLUDED.remote_scope),
+              dq_normalized_at = CASE
+                WHEN EXCLUDED.dq_version IS NOT NULL
+                 AND ats_jobs.dq_version IS DISTINCT FROM EXCLUDED.dq_version
+                THEN now() ELSE ats_jobs.dq_normalized_at END
+            RETURNING (xmax = 0) AS is_new
+        """, (j.platform_id, j.slug, j.external_id, j.title, j.url,
+              j.location, geo["country"], geo["city"], j.posted_at,
+              j.department, psycopg.types.json.Json(j.raw), j.posted_at,
+              dq_version, geo_status, geo_version, geo["geoname_id"],
+              geo["remote_scope"], dq_version))
+        r = cur.fetchone()
+        if r and r[0]:
+            stats["nuove"] += 1
+        else:
+            stats["aggiornate"] += 1
+    stats["offerte"] += 1
+
+
 def _scrivi_offerte(conn, jobs: list, stats: dict[str, int]) -> int:
     scritture_fallite = 0
     ordinate = sorted(
         jobs, key=lambda j: (j.platform_id, j.slug, str(j.external_id)))
     for inizio in range(0, len(ordinate), UPSERT_BATCH_SIZE):
-        with conn.transaction():
-            for j in ordinate[inizio:inizio + UPSERT_BATCH_SIZE]:
-                j.country = _paese_all_ingresso(j)
-                from .geonames import resolver_globale
-                from .normalizzazione import geografia_pubblica
-
-                geo = geografia_pubblica(j.location, j.country, None, j.city)
-                resolver = resolver_globale()
-                geo_version = resolver.version if resolver is not None else "pending"
-                geo_status = geo["geo_status"] if resolver is not None else "unresolved"
-                dq_version = "3A.1" if resolver is not None else None
-                country_update = ("EXCLUDED.country" if resolver is not None
-                                  else "COALESCE(EXCLUDED.country, ats_jobs.country)")
-                geo_update = "EXCLUDED" if resolver is not None else "ats_jobs"
+        blocco = ordinate[inizio:inizio + UPSERT_BATCH_SIZE]
+        prima = stats.copy()
+        try:
+            with conn.transaction():
+                for j in blocco:
+                    _scrivi_offerta(conn, j, stats)
+        except psycopg.Error as exc:
+            stats.clear()
+            stats.update(prima)
+            log.warning("batch di %d offerte annullato (%s); fallback riga per riga",
+                        len(blocco), str(exc).splitlines()[0][:160])
+            for j in blocco:
                 try:
                     with conn.transaction():
-                        with conn.cursor() as cur:
-                            cur.execute(f"""
-                                INSERT INTO ats_jobs (platform_id, slug, external_id, title,
-                                  url, location, country, city, posted_at, department, raw,
-                                  posted_at_estimated, dq_version, geo_status,
-                                  geo_snapshot_version, geoname_id, remote_scope,
-                                  dq_normalized_at)
-                                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now()),%s,%s,(%s::timestamptz IS NULL),
-                                  %s,%s,%s,%s,%s,
-                                  CASE WHEN %s::text IS NOT NULL THEN now() ELSE NULL END)
-                                ON CONFLICT (platform_id, slug, external_id) DO UPDATE SET
-                                  title = EXCLUDED.title, url = EXCLUDED.url,
-                                  location = EXCLUDED.location,
-                                  country = {country_update},
-                                  city = EXCLUDED.city,
-                                  posted_at = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN EXCLUDED.posted_at ELSE ats_jobs.posted_at END,
-                                  posted_at_estimated = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN false ELSE ats_jobs.posted_at_estimated END,
-                                  department = EXCLUDED.department, raw = CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END,
-                                  expired_at = NULL,
-                                  fetched_at = now(),
-                                  dq_version = COALESCE({geo_update}.dq_version, EXCLUDED.dq_version),
-                                  geo_status = COALESCE({geo_update}.geo_status, EXCLUDED.geo_status),
-                                  geo_snapshot_version = COALESCE({geo_update}.geo_snapshot_version, EXCLUDED.geo_snapshot_version),
-                                  geoname_id = COALESCE({geo_update}.geoname_id, EXCLUDED.geoname_id),
-                                  remote_scope = COALESCE({geo_update}.remote_scope, EXCLUDED.remote_scope),
-                                  dq_normalized_at = CASE
-                                    WHEN EXCLUDED.dq_version IS NOT NULL
-                                     AND ats_jobs.dq_version IS DISTINCT FROM EXCLUDED.dq_version
-                                    THEN now() ELSE ats_jobs.dq_normalized_at END
-                                RETURNING (xmax = 0) AS is_new
-                            """, (j.platform_id, j.slug, j.external_id, j.title, j.url,
-                                  j.location, geo["country"], geo["city"], j.posted_at,
-                                  j.department, psycopg.types.json.Json(j.raw), j.posted_at,
-                                  dq_version, geo_status, geo_version, geo["geoname_id"],
-                                  geo["remote_scope"], dq_version))
-                            r = cur.fetchone()
-                            if r and r[0]:
-                                stats["nuove"] += 1
-                            else:
-                                stats["aggiornate"] += 1
-                        stats["offerte"] += 1
+                        _scrivi_offerta(conn, j, stats)
                 except psycopg.Error as exc:
                     scritture_fallite += 1
                     stats["saltate"] = stats.get("saltate", 0) + 1
