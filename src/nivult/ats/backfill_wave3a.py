@@ -95,21 +95,44 @@ class GuardiaRisorse:
         self.pause = 0
 
     def check(self) -> None:
-        libero = shutil.disk_usage(self.disk_path).free
-        if libero < self.min_free_bytes:
-            raise RuntimeError(
-                f"spazio libero insufficiente: {libero} byte in {self.disk_path}; "
-                f"richiesti {self.min_free_bytes}")
-        bloccanti = self.conn.execute("""
-            SELECT count(*) FROM pg_stat_activity
-            WHERE pid <> pg_backend_pid() AND state <> 'idle'
-              AND xact_start < now() - make_interval(secs => %s)
-        """, (self.long_xact_seconds,)).fetchone()["count"]
-        if bloccanti:
-            self.pause += 1
-            if self.pause > 3:
-                raise RuntimeError(f"{bloccanti} transazioni lunghe bloccanti")
-            time.sleep(1)
+        attese = 0
+        while True:
+            libero = shutil.disk_usage(self.disk_path).free
+            if libero < self.min_free_bytes:
+                raise RuntimeError(
+                    f"spazio libero insufficiente: {libero} byte in {self.disk_path}; "
+                    f"richiesti {self.min_free_bytes}")
+            bloccanti = self.conn.execute("""
+                SELECT pid, backend_type, state, now() - xact_start AS xact_age
+                FROM pg_stat_activity
+                WHERE pid <> pg_backend_pid()
+                  AND datname = current_database()
+                  AND backend_type IN ('client backend', 'walsender')
+                  AND state <> 'idle'
+                  AND (backend_xmin IS NOT NULL OR backend_xid IS NOT NULL)
+                  AND xact_start < now() - make_interval(secs => %s)
+                ORDER BY xact_start, pid
+            """, (self.long_xact_seconds,)).fetchall()
+            preparate = self.conn.execute("""
+                SELECT gid, owner, now() - prepared AS prepared_age
+                FROM pg_prepared_xacts
+                WHERE database = current_database()
+                  AND prepared < now() - make_interval(secs => %s)
+                ORDER BY prepared, gid
+            """, (self.long_xact_seconds,)).fetchall()
+            if not bloccanti and not preparate:
+                break
+            attese += 1
+            if attese == 1 or attese % 10 == 0:
+                pids = ", ".join(str(r["pid"]) for r in bloccanti) or "nessuno"
+                gids = ", ".join(r["gid"] for r in preparate) or "nessuna"
+                print(
+                    f"backfill 3A in pausa: {len(bloccanti)} transazioni lunghe "
+                    f"(PID: {pids}), {len(preparate)} prepared (GID: {gids}); "
+                    "riprovo fra 30 s", flush=True)
+            time.sleep(30)
+        if attese:
+            print("backfill 3A riprende: nessuna transazione lunga bloccante", flush=True)
         dead = self.conn.execute("""
             SELECT COALESCE(n_dead_tup, 0) FROM pg_stat_user_tables
             WHERE schemaname='public' AND relname='ats_jobs'
