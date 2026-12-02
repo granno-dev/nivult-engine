@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# La corsia della CPX52 per TUTTE le piattaforme senza rate gate che non
-# sono gia' assegnate a scrape-continuo.sh. Nata il 15/10/2026 dopo la prova
-# BambooHR: il N5 smette lo scrape generale e resta a classificazione,
-# scoperta e arricchimento. Le liste tengono separate le tre corsie.
+# Corsia CPX52 per tutte le piattaforme non assegnate alle altre due unit.
+# SALTA e' l'unione esatta dei loro perimetri: nessuna piattaforma viene
+# visitata da due servizi.
 set -uo pipefail
 BASE=/opt/nivult/engine
 PY="$BASE/.venv/bin/python"
