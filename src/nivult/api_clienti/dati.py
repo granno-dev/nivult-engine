@@ -1260,7 +1260,8 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
         company_rows = conn.execute(f"""
             SELECT company, ats, company_slug, country, technologies,
                    raw->>'domain', raw->>'logo', coalesce(raw->>'source_type', 'direct'),
-                   raw->>'size_range', TRY_CAST(raw->>'active_jobs' AS INTEGER),
+                   raw->>'size_range', raw->>'size_range_source', employees,
+                   TRY_CAST(raw->>'active_jobs' AS INTEGER),
                    TRY_CAST(raw->>'jobs_posted_30d' AS INTEGER)
               FROM aziende
              WHERE {' AND '.join(company_where)}
@@ -1269,7 +1270,8 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
     companies = [_senza_pii({
         "company": r[0], "ats": r[1], "company_slug": r[2], "country": r[3],
         "technologies": r[4] or [], "domain": r[5], "logo": r[6], "source_type": r[7],
-        "size_range": r[8], "active_jobs": r[9], "jobs_posted_30d": r[10],
+        "size_range": r[8], "size_range_source": r[9], "employees": r[10],
+        "active_jobs": r[11], "jobs_posted_30d": r[12],
     }) for r in company_rows]
     return companies, [], _demo_snapshot_date(), loaded_key
 

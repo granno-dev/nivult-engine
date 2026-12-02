@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; authentication and rate limits still apply. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
@@ -947,7 +947,7 @@
           "company": { "type": "string" }, "domain": { "type": "string" },
           "logo_url": { "type": "string", "description": "Company logo served by the cached Nivult /logo or /favicon endpoint, or a trusted /loghi/ asset; unsafe URLs are omitted" },
           "country": { "type": "string", "minLength": 2, "maxLength": 2 },
-          "employee_range": { "type": "string" }, "ats": { "type": "string" },
+          "employee_range": { "type": "string", "description": "Employee band emitted only when its source is recognized and the numeric employee count is coherent; unverified 10001+ values from site enrichment are omitted" }, "ats": { "type": "string" },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] },
           "active_postings_count": { "type": "integer", "minimum": 0 },
           "posted_30d_count": { "type": "integer", "minimum": 0 },

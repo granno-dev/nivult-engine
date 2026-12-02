@@ -37,7 +37,10 @@ def live_demo(tmp_path, monkeypatch):
         )
     """)
     now = datetime.now(UTC).replace(microsecond=0)
-    for i in range(1, 8):
+    bands = [("201-500", 250), ("11-50", 25), ("1001-5000", 2500),
+             ("501-1000", 750)]
+    for i in range(1, 10):
+        employee_band, employees = bands[(i - 1) % len(bands)]
         technologies = ["SAP", "Python"] if i % 3 == 1 else (
             ["Snowflake"] if i % 3 == 2 else ["Salesforce", "Python"])
         country = "DE" if i % 2 == 0 else "US"
@@ -46,8 +49,9 @@ def live_demo(tmp_path, monkeypatch):
             "id": f"internal-company-{i}", "company": f"Acme {i:02d}",
             "company_slug": f"acme-{i}", "domain": f"acme{i}.example",
             "country": country, "ats": ats, "source_type": "direct",
-            "logo": f"/loghi/{ats}.png",
-            "size_range": "201-500", "active_jobs": i * 10,
+            "logo": f"/loghi/{ats}.png", "employees": employees,
+            "size_range": employee_band, "size_range_source": "wikidata",
+            "active_jobs": i * 10,
             "jobs_posted_30d": i,
             "technologies": [{"technology": technology, "active_jobs": i}
                              for technology in technologies],
@@ -57,7 +61,7 @@ def live_demo(tmp_path, monkeypatch):
         conn.execute(
             "INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [json.dumps(company_raw), f"Acme {i:02d}", ats, f"acme-{i}",
-             country, "Software", 250, technologies])
+             country, "Software", employees, technologies])
         posted = now - timedelta(days=i)
         job_raw = {
             "id": f"internal-job-{i}", "title": f"Data Engineer {i}",
@@ -95,6 +99,29 @@ def live_demo(tmp_path, monkeypatch):
                "technologies": [{"technology": "SAP"}]}
         conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                      [json.dumps(raw), company, ats, slug, "DE", "Software", 10000, ["SAP"]])
+    showcase_rows = [
+        {"company": "Walmart", "company_slug": "walmart30", "ats": "smartrecruiters",
+         "domain": "walmart.com", "country": "US", "employees": 2300000,
+         "size_range": "10001+", "size_range_source": "wikidata", "active_jobs": 588,
+         "technologies": ["Python", "AWS", "SAP", "Azure", "Kubernetes"]},
+        {"company": "Dyflexis", "company_slug": "dyflexis", "ats": "recruitee",
+         "domain": "dyflexis.com", "country": "NL", "employees": 2021100,
+         "size_range": "10001+", "size_range_source": "sito", "active_jobs": 14,
+         "technologies": ["Dyflexis"]},
+        {"company": "Avante", "company_slug": "avante", "ats": "greenhouse",
+         "domain": "avante.ai", "country": "US", "employees": 385000,
+         "size_range": "10001+", "size_range_source": "sito", "active_jobs": 13,
+         "technologies": []},
+        {"company": "Sodexo", "company_slug": "sodexo", "ats": "smartrecruiters",
+         "domain": "au.sodexo.com", "country": "AU", "employees": 420000,
+         "size_range": "10001+", "size_range_source": "wikidata", "active_jobs": 157,
+         "technologies": ["ERP", "Power BI", "CMMS"]},
+    ]
+    for raw in showcase_rows:
+        raw.update({"source_type": "direct", "logo": f"/loghi/{raw['ats']}.png"})
+        conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     [json.dumps(raw), raw["company"], raw["ats"], raw["company_slug"],
+                      raw["country"], "Software", raw["employees"], raw["technologies"]])
     bad_job = {"id": "bad-job", "title": "Bad Portal Job", "company": "Portal",
                "company_slug": "portal", "company_domain": "jobtarget.com", "ats": "jsonld",
                "source_type": "direct", "technologies": ["SAP"], "posted_at": now.isoformat()}
@@ -133,11 +160,13 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert payload["count_page"] == len(payload["data"]) == 5
     assert payload["has_more"] is True
     assert [row["company"] for row in payload["data"]] == [
-        "Acme 01", "Acme 02", "Acme 03", "Acme 04", "Acme 05"]
-    assert payload["data"][0]["domain"] == "acme1.example"
-    assert payload["data"][0]["active_postings_count"] == 10
-    assert payload["data"][0]["technologies"] == ["SAP", "Python"]
-    assert payload["data"][0]["logo_url"] == "/loghi/lever.png"
+        "Walmart", "Acme 09", "Acme 07", "Acme 06", "Acme 04"]
+    assert payload["data"][0]["domain"] == "walmart.com"
+    assert payload["data"][0]["employee_range"] == "10001+"
+    assert payload["data"][0]["active_postings_count"] == 588
+    assert payload["data"][0]["technologies"] == [
+        "Python", "AWS", "SAP", "Azure", "Kubernetes"]
+    assert payload["data"][0]["logo_url"] == "/loghi/smartrecruiters.png"
     assert payload["data"][0]["snapshot_date"] == "2026-11-30"
     assert payload["meta"]["wave3_filters_enabled"] is False
     assert payload["meta"]["source"] == "daily_snapshot"
@@ -172,7 +201,7 @@ def test_zero_click_jobs_are_live_sanitized_and_deterministic(live_demo):
 
 @pytest.mark.parametrize(("dataset", "query", "expected"), [
     ("companies", "acme1.example", "Acme 01"),
-    ("companies", "SAP", "Acme 01"),
+    ("companies", "SAP", "Walmart"),
     ("jobs", "Data Engineer 1", "Acme 01"),
     ("jobs", "Acme 02", "Acme 02"),
     ("jobs", "acme2.example", "Acme 02"),
@@ -206,7 +235,48 @@ def test_default_demo_excludes_portals_staffing_missing_domains_and_outliers(liv
         assert forbidden not in serialized
     assert all(row["ats"] in dati.DEMO_DIRECT_ATS for row in companies["data"])
     assert all(row.get("domain") for row in companies["data"])
-    assert all(row["active_postings_count"] <= 500 for row in companies["data"])
+    assert all(row["active_postings_count"] > 0 for row in companies["data"])
+
+
+def test_default_companies_have_b2b_tech_root_domains_logos_and_size_mix(live_demo):
+    rows = live_demo.get("/v1/demo/companies").json()["data"]
+    assert len(rows) == 5
+    assert all(row["source_type"] == "direct" for row in rows)
+    assert all(row["logo_url"] for row in rows)
+    assert all(demo._is_root_domain(row["domain"]) for row in rows)
+    assert all(len(demo._company_b2b_technologies({
+        "company": row["company"], "technologies": row["technologies"],
+    })) >= 2 for row in rows)
+    ranges = [row.get("employee_range") for row in rows]
+    assert len(set(ranges)) >= 3
+    assert ranges.count("10001+") <= 2
+    assert not {"Dyflexis", "Avante", "Sodexo"} & {row["company"] for row in rows}
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    ({"company": "Dyflexis", "employees": 2021100, "size_range": "10001+",
+      "size_range_source": "sito"}, None),
+    ({"company": "Avante", "employees": 385000, "size_range": "10001+",
+      "size_range_source": "sito"}, None),
+    ({"company": "Walmart", "employees": 2300000, "size_range": "10001+",
+      "size_range_source": "wikidata"}, "10001+"),
+    ({"company": "Small", "employees": 250, "size_range": "201-500",
+      "size_range_source": "sito"}, "201-500"),
+    ({"company": "Mismatch", "employees": 25, "size_range": "201-500",
+      "size_range_source": "wikidata"}, None),
+    ({"company": "Missing", "size_range": "10001+",
+      "size_range_source": "wikidata"}, None),
+])
+def test_employee_range_requires_coherent_count_and_trusted_large_enrichment(row, expected):
+    assert demo.company_dto(row, None).get("employee_range") == expected
+
+
+def test_snapshot_omits_dirty_employee_ranges_and_company_name_technology(live_demo):
+    dyflexis = live_demo.get("/v1/demo/companies", params={"q": "dyflexis"}).json()["data"][0]
+    avante = live_demo.get("/v1/demo/companies", params={"q": "avante"}).json()["data"][0]
+    assert "employee_range" not in dyflexis
+    assert "employee_range" not in avante
+    assert dyflexis["technologies"] == []
 
 
 def test_technology_tags_are_canonical_deduplicated_and_b2b_first():
@@ -215,6 +285,10 @@ def test_technology_tags_are_canonical_deduplicated_and_b2b_first():
     ]}, None)
     assert row["technologies"] == ["SAP", "Snowflake", "Python", "Microsoft Office", "Excel"]
     assert demo._technologies(["Excel", "SAP S/4HANA"]) == ["SAP S/4HANA", "Excel"]
+    self_tag = demo.company_dto({
+        "company": "Dyflexis", "technologies": ["Dyflexis", "dyflexis", "SAP"],
+    }, None)
+    assert self_tag["technologies"] == ["SAP"]
 
 
 def test_job_search_never_scans_descriptions(live_demo):

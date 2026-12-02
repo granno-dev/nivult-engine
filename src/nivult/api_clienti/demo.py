@@ -211,10 +211,11 @@ def _tech_key(value: str) -> str:
     return re.sub(r"[^a-z0-9+#.]+", "", value.casefold())
 
 
-def _technologies(value) -> list[str]:
+def _technologies(value, company: str | None = None) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
     unique = {}
+    company_key = _tech_key(company) if company else ""
     for index, item in enumerate(value):
         if isinstance(item, dict):
             item = item.get("technology") or item.get("name")
@@ -224,12 +225,51 @@ def _technologies(value) -> list[str]:
         if not key:
             continue
         canonical = _TECH_NAMES.get(key, text)
-        unique.setdefault(_tech_key(canonical), (canonical, index))
+        canonical_key = _tech_key(canonical)
+        if company_key and canonical_key == company_key:
+            continue
+        unique.setdefault(canonical_key, (canonical, index))
     ranked = sorted(unique.values(), key=lambda item: (
         0 if _tech_key(item[0]) in _TECH_HIGH_SIGNAL else
         2 if _tech_key(item[0]) in _TECH_GENERIC else 1,
         item[1]))
     return [text for text, _ in ranked[:5]]
+
+
+_EMPLOYEE_BANDS = {
+    "1-10": (1, 10), "11-50": (11, 50), "51-200": (51, 200),
+    "201-500": (201, 500), "501-1000": (501, 1000),
+    "1001-5000": (1001, 5000), "5001-10000": (5001, 10000),
+    "10001+": (10001, None),
+}
+_EMPLOYEE_SOURCES = frozenset({
+    "wikidata", "sito", "registro", "dichiarato", "pdl (free dataset)",
+})
+
+
+def _employee_range(row: dict) -> str | None:
+    band = _text(row.get("size_range") or row.get("employee_range"), 40)
+    employees = _integer(row.get("employees"))
+    source = str(row.get("size_range_source") or row.get("employees_source")
+                 or "").strip().casefold()
+    if band not in _EMPLOYEE_BANDS or employees is None or source not in _EMPLOYEE_SOURCES:
+        return None
+    minimum, maximum = _EMPLOYEE_BANDS[band]
+    if employees < minimum or maximum is not None and employees > maximum:
+        return None
+    if band == "10001+" and source != "wikidata":
+        return None
+    return band
+
+
+def _is_root_domain(value) -> bool:
+    domain = str(value or "").strip().casefold()
+    labels = domain.split(".")
+    if len(labels) == 2:
+        return all(labels)
+    second_level = {"co.uk", "org.uk", "com.au", "net.au", "org.au", "com.br",
+                    "com.mx", "co.in", "co.jp", "com.sg", "co.za"}
+    return len(labels) == 3 and ".".join(labels[-2:]) in second_level and all(labels)
 
 
 def _logo_url(value) -> str | None:
@@ -262,6 +302,7 @@ def _demo_logo(row: dict) -> str | None:
 
 def company_dto(row: dict, snapshot_date: str | None) -> dict:
     source = dati._senza_pii(row)
+    company = clean_company_name(source.get("company") or source.get("name"))
     active = source.get("active_jobs")
     if active is None:
         active = source.get("active_postings_count")
@@ -269,16 +310,16 @@ def company_dto(row: dict, snapshot_date: str | None) -> dict:
     if posted is None:
         posted = source.get("posted_30d_count")
     out = {
-        "company": clean_company_name(source.get("company") or source.get("name")),
+        "company": company,
         "domain": _text(source.get("domain") or source.get("website"), 255),
         "logo_url": _demo_logo(source),
         "country": _text(source.get("country"), 2),
-        "employee_range": _text(source.get("size_range") or source.get("employee_range"), 40),
+        "employee_range": _employee_range(source),
         "ats": _text(source.get("ats"), 64),
         "source_type": _text(source.get("source_type"), 32),
         "active_postings_count": _integer(active),
         "posted_30d_count": _integer(posted),
-        "technologies": _technologies(source.get("technologies")),
+        "technologies": _technologies(source.get("technologies"), company),
         "snapshot_date": _text(snapshot_date, 10),
     }
     return {key: value for key, value in out.items() if value is not None}
@@ -368,6 +409,42 @@ def companies(params) -> dict:
     return _cached("companies", filters, lambda: _load_companies(filters))
 
 
+def _row_technologies(row: dict) -> list[str]:
+    values = row.get("technologies") or []
+    out = []
+    for value in values:
+        if isinstance(value, dict):
+            value = value.get("technology") or value.get("name")
+        if isinstance(value, str):
+            out.append(value)
+    return out
+
+
+def _company_b2b_technologies(row: dict) -> list[str]:
+    company = clean_company_name(row.get("company") or row.get("name"))
+    return [value for value in _technologies(_row_technologies(row), company)
+            if _tech_key(value) in _TECH_HIGH_SIGNAL]
+
+
+def _default_company_order(rows: list[dict]) -> list[dict]:
+    ranked = []
+    for row in rows:
+        technologies = _company_b2b_technologies(row)
+        if len(technologies) < 2:
+            continue
+        employee_range = _employee_range(row)
+        active = _integer(row.get("active_jobs") or row.get("active_postings_count")) or 0
+        ranked.append((row, len(technologies), employee_range, active))
+    ranked.sort(key=lambda item: (
+        0 if _is_root_domain(item[0].get("domain") or item[0].get("website")) else 1,
+        0 if item[2] else 1,
+        -item[1], -item[3],
+        str(item[0].get("company") or "").casefold(),
+        str(item[0].get("ats") or ""), str(item[0].get("company_slug") or ""),
+    ))
+    return [row for row, _, _, _ in ranked]
+
+
 def _snapshot_rows() -> dict:
     global _snapshot
     try:
@@ -383,20 +460,10 @@ def _snapshot_rows() -> dict:
         if cached is not None and cached["key"] == key:
             return cached
         companies, jobs, snapshot_date, loaded_key = dati.demo_snapshot()
-        _snapshot = {"key": loaded_key, "companies": companies, "jobs": jobs,
+        _snapshot = {"key": loaded_key, "companies": companies,
+                     "companies_default": _default_company_order(companies), "jobs": jobs,
                      "snapshot_date": snapshot_date}
         return _snapshot
-
-
-def _row_technologies(row: dict) -> list[str]:
-    values = row.get("technologies") or []
-    out = []
-    for value in values:
-        if isinstance(value, dict):
-            value = value.get("technology") or value.get("name")
-        if isinstance(value, str):
-            out.append(value)
-    return out
 
 
 def _snapshot_match(row: dict, filters: dict, kind: str) -> bool:
@@ -433,27 +500,52 @@ def _snapshot_match(row: dict, filters: dict, kind: str) -> bool:
     return True
 
 
-def _snapshot_select(rows: list[dict], filters: dict, kind: str) -> tuple[list[dict], bool]:
+def _snapshot_select(rows: list[dict], filters: dict, kind: str,
+                     diversify: bool = False) -> tuple[list[dict], bool]:
     selected = []
+    deferred = []
     seen_domains = set()
+    band_counts = {}
+    has_more = False
     for row in rows:
         if not _snapshot_match(row, filters, kind):
             continue
         domain = str(row.get("domain") or "").casefold() if kind == "companies" else ""
         if domain and domain in seen_domains:
             continue
-        if len(selected) < filters["limit"]:
+        band = _employee_range(row) if diversify and kind == "companies" else None
+        if diversify and band_counts.get(band, 0) >= 2:
+            deferred.append(row)
+            continue
+        if len(selected) >= filters["limit"]:
+            has_more = True
+            break
+        selected.append(row)
+        if domain:
+            seen_domains.add(domain)
+        if diversify:
+            band_counts[band] = band_counts.get(band, 0) + 1
+    if diversify and len(selected) < filters["limit"]:
+        for row in deferred:
+            domain = str(row.get("domain") or "").casefold() if kind == "companies" else ""
+            if domain and domain in seen_domains:
+                continue
+            if len(selected) >= filters["limit"]:
+                has_more = True
+                break
             selected.append(row)
             if domain:
                 seen_domains.add(domain)
-        else:
-            return selected, True
-    return selected, False
+    if len(selected) >= filters["limit"] and deferred:
+        has_more = True
+    return selected, has_more
 
 
 def _load_companies(filters: dict) -> dict:
     snapshot = _snapshot_rows()
-    rows, has_more = _snapshot_select(snapshot["companies"], filters, "companies")
+    default = not any(key != "limit" for key in filters)
+    source = snapshot["companies_default"] if default else snapshot["companies"]
+    rows, has_more = _snapshot_select(source, filters, "companies", diversify=default)
     return _payload("companies", filters, rows, has_more,
                     snapshot["snapshot_date"], "daily_snapshot")
 
