@@ -16,7 +16,6 @@ import logging
 import math
 import os
 import re
-import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -25,8 +24,8 @@ import psycopg_pool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from nivult.api_clienti import chiavi, dati, opensearch, vivo
-from nivult.rate_limit import RateLimiter
+from nivult.api_clienti import chiavi, dati, demo, opensearch, vivo
+from nivult.rate_limit import RateLimiter, SlidingWindowRateLimiter
 
 router = APIRouter(prefix="/v1", tags=["clienti"])
 
@@ -230,6 +229,17 @@ def _filtri(**coppie) -> dict:
     return {k: v for k, v in coppie.items() if v is not None}
 
 
+def _motore_jobs(filtri: dict):
+    testuale = any(filtri.get(campo) for campo in ("q", "q_any", "title", "company"))
+    if testuale:
+        if not opensearch.attivo():
+            raise HTTPException(503, "text search temporarily unavailable")
+        return opensearch.offerte
+    if filtri.get("remote_scope") or not opensearch.attivo():
+        return vivo.offerte
+    return opensearch.offerte
+
+
 def _numero_salario(valore: str | None, campo: str) -> float | None:
     if valore is None:
         return None
@@ -280,6 +290,7 @@ def _valida_jobs_v2(source_type: str | None, has_salary: str | None,
 def jobs(request: Request, country: str | None = None, category: str | None = None,
          ats: str | None = None, exclude_ats: str | None = None,
          seniority: str | None = None, remote: str | None = None,
+         remote_scope: str | None = None,
          language: str | None = None, q: str | None = None, q_any: str | None = None,
          title: str | None = None, technology: str | None = None,
          source_type: str | None = None, company: str | None = None,
@@ -298,19 +309,27 @@ def jobs(request: Request, country: str | None = None, category: str | None = No
     cerca solo nel titolo. I filtri v2 coprono datore, dominio, luogo, salario
     e ``source_type``, con validazione senza addebito."""
     minimo, massimo = _valida_jobs_v2(source_type, has_salary, salary_min, salary_max)
-    risposta = _pagina(
-        opensearch.offerte if opensearch.attivo() else vivo.offerte,
-        _filtri(country=country, category=category, ats=ats, exclude_ats=exclude_ats,
-                seniority=seniority, remote=remote, language=language, q=q,
-                q_any=q_any, title=title, technology=technology, source_type=source_type,
-                company=company, company_slug=company_slug, company_domain=company_domain,
-                city=city, state=state, employment_type=employment_type,
-                department=department, skills=skills, salary_currency=salary_currency,
-                has_salary=(has_salary.strip().lower() == "true"
-                            if has_salary is not None else None),
-                salary_min=minimo, salary_max=massimo,
-                dal=posted_after or dal, posted_before=posted_before),
-        cursor, _limite_con_saldo(cliente, limit, 1))
+    if remote_scope:
+        if not demo.wave3_filters_enabled():
+            raise HTTPException(400, "remote_scope is not enabled")
+        scopes = [value.strip().lower() for value in remote_scope.split(",") if value.strip()]
+        if not scopes or any(value not in {"unknown", "worldwide", "country", "state", "city"}
+                             for value in scopes):
+            raise HTTPException(400, "remote_scope must use unknown, worldwide, country, state or city")
+        remote_scope = ",".join(scopes)
+    filtri = _filtri(country=country, category=category, ats=ats, exclude_ats=exclude_ats,
+                     seniority=seniority, remote=remote, remote_scope=remote_scope,
+                     language=language, q=q, q_any=q_any, title=title, technology=technology,
+                     source_type=source_type, company=company, company_slug=company_slug,
+                     company_domain=company_domain, city=city, state=state,
+                     employment_type=employment_type, department=department, skills=skills,
+                     salary_currency=salary_currency,
+                     has_salary=(has_salary.strip().lower() == "true"
+                                 if has_salary is not None else None),
+                     salary_min=minimo, salary_max=massimo,
+                     dal=posted_after or dal, posted_before=posted_before)
+    risposta = _pagina(_motore_jobs(filtri), filtri, cursor,
+                       _limite_con_saldo(cliente, limit, 1))
     _addebita(request, cliente, len(risposta["data"]), 1)
     return risposta
 
@@ -318,14 +337,14 @@ def jobs(request: Request, country: str | None = None, category: str | None = No
 @router.get("/companies")
 def companies(request: Request, country: str | None = None,
               industry: str | None = None, q: str | None = None,
-              technology: str | None = None, employees_min: str | None = None,
-              employees_max: str | None = None,
+              technology: str | None = None, ats: str | None = None,
+              employees_min: str | None = None, employees_max: str | None = None,
               limit: int = Query(LIMITE_DEFAULT, ge=1, le=LIMITE_MASSIMO),
               cursor: str | None = None, cliente=CLIENTE):
     minimo, massimo = _valida_employees(employees_min, employees_max)
     risposta = _pagina(
         dati.aziende,
-        _filtri(country=country, industry=industry, q=q, technology=technology,
+        _filtri(country=country, industry=industry, q=q, technology=technology, ats=ats,
                 employees_min=minimo, employees_max=massimo),
         cursor, _limite_con_saldo(cliente, limit, chiavi.COSTO_COMPANY))
     _addebita(request, cliente, len(risposta["data"]), chiavi.COSTO_COMPANY)
@@ -417,50 +436,83 @@ def usage(request: Request, cliente=CLIENTE):
 
 
 _DEMO_RX = re.compile(r"^[A-Za-z0-9 .+#&()/'À-ÿ\-]{2,40}$")
-_demo_finestra: dict[str, list[float]] = {}
+_DEMO_WINDOWS = ((20, 60), (200, 3600))
+_demo_rate_limiter = SlidingWindowRateLimiter()
 
 
 def _ip(request: Request) -> str | None:
-    host = (request.headers.get("cf-connecting-ip")
-            or (request.client.host if request.client else None))
+    peer = request.client.host if request.client else None
+    trusted = {value.strip() for value in os.environ.get(
+        "NIVULT_TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",") if value.strip()}
+    forwarded = request.headers.get("cf-connecting-ip")
+    if forwarded and peer in trusted:
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
     try:
-        return str(ipaddress.ip_address(host)) if host else None
+        return str(ipaddress.ip_address(peer)) if peer else None
     except ValueError:
         return None
 
 
 def _demo_gate(request: Request) -> None:
-    ora = time.time()
-    ip = _ip(request) or "?"
-    finestra = [t for t in _demo_finestra.get(ip, []) if ora - t < 60]
-    if len(finestra) >= 30:
-        raise HTTPException(429, "too fast: try again in a minute")
-    finestra.append(ora)
-    _demo_finestra[ip] = finestra
-    if len(_demo_finestra) > 5000:
-        for k in [k for k, v in _demo_finestra.items()
-                  if not v or ora - v[-1] >= 60]:
-            del _demo_finestra[k]
+    allowed, headers = _demo_rate_limiter.allow(_ip(request) or "?", _DEMO_WINDOWS)
+    if not allowed:
+        raise HTTPException(429, "demo rate limit exceeded", headers=headers)
+    request.state.demo_rate_headers = headers
+
+
+def _demo_response(request: Request, payload: dict) -> JSONResponse:
+    headers = dict(getattr(request.state, "demo_rate_headers", {}))
+    headers["Cache-Control"] = "no-store"
+    return JSONResponse(payload, headers=headers)
+
+
+def _demo_data(request: Request, kind: str) -> JSONResponse:
+    _demo_gate(request)
+    try:
+        payload = demo.companies(request.query_params) if kind == "companies" \
+            else demo.jobs(request.query_params)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except psycopg.errors.QueryCanceled as exc:
+        raise HTTPException(503, "demo query timed out; narrow the filters or retry") from exc
+    except (psycopg.errors.LockNotAvailable, psycopg_pool.PoolTimeout,
+            psycopg.OperationalError, psycopg.InterfaceError, dati.duckdb.Error) as exc:
+        logging.getLogger(__name__).warning("demo query non disponibile: %s",
+                                            type(exc).__name__)
+        raise HTTPException(503, "demo temporarily unavailable") from exc
+    return _demo_response(request, payload)
+
+
+@router.get("/demo/companies")
+def demo_companies(request: Request):
+    return _demo_data(request, "companies")
+
+
+@router.get("/demo/jobs")
+@router.get("/demo/postings")
+def demo_jobs(request: Request):
+    return _demo_data(request, "jobs")
 
 
 @router.get("/demo/tecnologie")
 def demo_tecnologie(request: Request, q: str = Query(default="")):
+    _demo_gate(request)
     q = q.strip()
     if not _DEMO_RX.fullmatch(q):
         raise HTTPException(400, "caratteri non ammessi nella ricerca")
-    _demo_gate(request)
     d = dati.demo_tecnologie(q)
-    return {"query": q, "data": d["esempi"], "altre": d["altre"],
+    return _demo_response(request, {"query": q, "data": d["esempi"], "altre": d["altre"],
             "campione": "demo pubblica anonima. I nomi aziendali sono "
-                        "disponibili nella API con chiave."}
+                        "disponibili nella API con chiave."})
 
 
 @router.get("/demo/stats")
 def demo_stats(request: Request):
     _demo_gate(request)
-    risp = JSONResponse(dati.demo_stats())
-    risp.headers["Cache-Control"] = "no-store"
-    return risp
+    return _demo_response(request, dati.demo_stats())
 
 
 CAMPIONI_EXPORT = {
@@ -534,4 +586,6 @@ def demo_export_campione(
     percorso = _campione_export(tipo)
     if not percorso:
         raise HTTPException(404, "campione non disponibile oggi")
-    return _risposta_export(percorso, f"nivult-campione-{tipo}.jsonl.gz")
+    response = _risposta_export(percorso, f"nivult-campione-{tipo}.jsonl.gz")
+    response.headers.update(getattr(request.state, "demo_rate_headers", {}))
+    return response

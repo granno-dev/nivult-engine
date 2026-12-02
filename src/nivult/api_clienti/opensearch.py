@@ -75,7 +75,8 @@ SOURCE_TYPES = frozenset({"direct", "aggregator", "staffing", "public_board"})
 
 def _testo(keyword: str) -> dict:
     return {"multi_match": {
-        "query": keyword, "fields": ["title^2", "description"],
+        "query": keyword,
+        "fields": ["title^2", "description", "company", "company_domain", "technologies"],
         "operator": "and", "type": "best_fields"}}
 
 
@@ -86,7 +87,8 @@ def _dominio(valore: str) -> str:
 
 def _query(filtri: dict) -> dict:
     bool_query = {"filter": []}
-    for campo in ("country", "category", "ats", "seniority", "language", "remote"):
+    for campo in ("country", "category", "ats", "seniority", "language", "remote",
+                  "remote_scope"):
         if filtri.get(campo) is not None:
             valore = filtri[campo]
             if campo == "remote" and isinstance(valore, bool):
@@ -167,6 +169,63 @@ def offerte(filtri: dict, cursore: str | None,
         prossimo = _cursore([doc.get("posted_at"), str(doc["id"])])
         hits = hits[:limite]
     return [sanitize_record(h["_source"]) for h in hits], prossimo
+
+
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
+    from . import dati
+
+    limite = max(1, min(int(limite or 5), 5))
+    filters = [
+        {"terms": {"ats": sorted(dati.DEMO_DIRECT_ATS)}},
+        {"term": {"source_type": "direct"}},
+        {"exists": {"field": "company_domain"}},
+        {"exists": {"field": "company"}},
+    ]
+    if filtri.get("country"):
+        filters.append(_keyword("country", filtri["country"]))
+    if filtri.get("ats"):
+        filters.append(_keyword("ats", filtri["ats"]))
+    if filtri.get("remote"):
+        filters.append(_keyword("remote", filtri["remote"]))
+    if filtri.get("remote_scope"):
+        filters.append(_keyword("remote_scope", filtri["remote_scope"]))
+    if filtri.get("technologies"):
+        filters.append(_keyword("technologies", ",".join(filtri["technologies"])))
+    if filtri.get("posted_after"):
+        filters.append({"range": {"posted_at": {"gte": _norm_ts(filtri["posted_after"])}}})
+    query = {"bool": {
+        "filter": filters,
+        "must_not": [
+            {"terms": {"company_domain": sorted(dati.DEMO_DOMAIN_BLOCKLIST)}},
+            *[{"match_phrase": {"company": marker}} for marker in dati.DEMO_STAFFING_MARKERS],
+        ],
+    }}
+    if filtri.get("q"):
+        query["bool"]["must"] = [{"multi_match": {
+            "query": filtri["q"],
+            "fields": ["title^2", "company", "company_domain", "technologies"],
+            "operator": "and", "type": "best_fields"}}]
+    body = {
+        "query": query, "track_total_hits": False, "size": limite + 1,
+        "_source": ["id", "title", "company", "company_slug", "company_domain", "country",
+                    "city", "ats", "source_type", "technologies", "posted_at", "last_seen",
+                    "remote"],
+        "sort": [{"posted_at": {"order": "desc", "missing": "_last"}},
+                 {"id": {"order": "desc", "missing": "_last"}}],
+    }
+    with _http_client() as client:
+        result = _chiamata(client, f"/{INDEX}/_search", body)
+    hits = result["hits"]["hits"]
+    rows = []
+    for hit in hits:
+        record = sanitize_record(hit["_source"])
+        company = str(record.get("company") or "").casefold()
+        if not dati.demo_company_name_ok(company):
+            continue
+        if any(marker in company for marker in dati.DEMO_STAFFING_MARKERS):
+            continue
+        rows.append(record)
+    return rows[:limite], len(rows) > limite or len(hits) > limite
 
 
 def conteggio(filtri: dict) -> int:

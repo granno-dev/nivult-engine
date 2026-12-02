@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -47,7 +48,17 @@ from nivult.ats.tech_projection import carica_proiezione, filtra_tecnologie
 from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
 
-from .dati import _cursore, _iso, _leggi_cursore, _like, _norm_ts
+from .dati import (
+    DEMO_COMPANY_ID_RE,
+    DEMO_COMPANY_LABEL_RE,
+    DEMO_DIRECT_ATS,
+    DEMO_DOMAIN_BLOCKLIST,
+    DEMO_STAFFING_MARKERS,
+    _cursore,
+    _iso,
+    _leggi_cursore,
+    _norm_ts,
+)
 
 log = logging.getLogger("nivult.api_clienti.vivo")
 
@@ -73,14 +84,14 @@ def configura_pool(pool: psycopg_pool.ConnectionPool | None) -> None:
     _pool = pool
 
 
-def _proiezione():
+def _proiezione(statement_timeout_ms: int | None = None):
     global _proiezione_cache, _proiezione_controllo
     with _lock:
         adesso = time.monotonic()
         if _proiezione_cache is not None and adesso - _proiezione_controllo < 300:
             return _proiezione_cache
         try:
-            with _conn() as conn:
+            with _conn(statement_timeout_ms) as conn:
                 _proiezione_cache = carica_proiezione(conn)
         except Exception as exc:  # noqa: BLE001
             log.warning("proiezione tecnologie DB non disponibile: %s", exc)
@@ -90,18 +101,31 @@ def _proiezione():
 
 
 @contextmanager
-def _conn():
+def _conn(statement_timeout_ms: int | None = None):
     global _con
     if _pool is not None:
         with _pool.connection() as conn, conn.transaction():
             conn.row_factory = dict_row
+            if statement_timeout_ms is not None:
+                conn.execute("SELECT set_config('statement_timeout', %(timeout)s, true)",
+                             {"timeout": f"{int(statement_timeout_ms)}ms"})
             yield conn
         return
     with _lock:
         if _con is None or _con.closed:
             _con = psycopg.connect(_DSN, autocommit=True,
                                    row_factory=dict_row)
-        yield _con
+        if statement_timeout_ms is None:
+            yield _con
+            return
+        previous = _con.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
+        _con.execute("SELECT set_config('statement_timeout', %(timeout)s, false)",
+                     {"timeout": f"{int(statement_timeout_ms)}ms"})
+        try:
+            yield _con
+        finally:
+            _con.execute("SELECT set_config('statement_timeout', %(timeout)s, false)",
+                         {"timeout": previous})
 
 
 def _invalida_bench_stipendi() -> None:
@@ -112,12 +136,12 @@ def _invalida_bench_stipendi() -> None:
         _bench_controllo = 0.0
 
 
-def _ricarica_bench(adesso: float) -> None:
+def _ricarica_bench(adesso: float, statement_timeout_ms: int | None = None) -> None:
     global _bench, _bench_firma, _bench_controllo
     b = {}
     aggiornato = None
     righe = 0
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe_bench = conn.execute(
             "SELECT country, currency, family, seniority,"
             " p25, p50, p75, n, aggiornato FROM stipendi_benchmark").fetchall()
@@ -133,23 +157,23 @@ def _ricarica_bench(adesso: float) -> None:
     _bench_controllo = adesso
 
 
-def _bench_stipendi() -> dict:
+def _bench_stipendi(statement_timeout_ms: int | None = None) -> dict:
     """Il benchmark in cache, rivalidato al TTL e ricaricato se cambia."""
     global _bench_controllo
     with _lock:
         adesso = time.monotonic()
         if _bench is None:
-            _ricarica_bench(adesso)
+            _ricarica_bench(adesso, statement_timeout_ms)
             return _bench
         if adesso - _bench_controllo >= _BENCH_TTL_SECONDI:
             try:
-                with _conn() as conn:
+                with _conn(statement_timeout_ms) as conn:
                     r = conn.execute(
                         "SELECT max(aggiornato) AS aggiornato,"
                         " count(*) AS righe FROM stipendi_benchmark").fetchone()
                 firma = (r["aggiornato"], r["righe"])
                 if firma != _bench_firma:
-                    _ricarica_bench(adesso)
+                    _ricarica_bench(adesso, statement_timeout_ms)
                 else:
                     _bench_controllo = adesso
             except Exception as e:                   # noqa: BLE001
@@ -168,18 +192,6 @@ _DESCR = ("coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', "
           "raw->>'descriptionBody', raw->>'text', "
           "raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v "
           "WHERE length(v) >= 80 LIMIT 1), '')")
-_SEARCH_DOC = ("to_tsvector('simple', j.title || ' ' || "
-               "COALESCE(NULLIF(j.raw->>'description', ''), "
-               "NULLIF(j.raw->>'content', ''), NULLIF(j.raw->>'descriptionHtml', ''), "
-               "NULLIF(j.raw->>'descriptionPlain', ''), NULLIF(j.raw->>'externalDescription', ''), "
-               "NULLIF(j.raw->>'jobDescription', ''), NULLIF(j.raw->>'job_description', ''), "
-               "NULLIF(j.raw->>'Job_Description', ''), NULLIF(j.raw->>'body', ''), "
-               "NULLIF(j.raw->>'content_html', ''), NULLIF(j.raw->>'description_html', ''), "
-               "NULLIF(j.raw->>'descriptionBody', ''), NULLIF(j.raw->>'text', ''), "
-               "NULLIF(j.raw->'_jobposting'->>'description', ''), "
-               "NULLIF(j.raw->>'ShortDescriptionStr', ''), ''))")
-
-
 def _token(valore, trasforma=None) -> list[str]:
     token = [v.strip() for v in str(valore).split(",") if v.strip()]
     return [trasforma(v) if trasforma else v for v in token]
@@ -217,7 +229,28 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
              "    AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)"
              "        < (COALESCE(j.created_at, j.posted_at, j.fetched_at),"
              "           j.id))")]
+    if filtri.get("_demo_wave3"):
+        dove.append("NULLIF(btrim((" + COMPANY_SQL + "), ''), '') IS NOT NULL")
+        dove.extend([
+            f"{SOURCE_TYPE_SQL} = 'direct'",
+            "j.platform_id = ANY(%(demo_direct_ats)s)",
+            ("lower(btrim(coalesce(co.site_domain, ''))) "
+             "~ '^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$'"),
+            ("lower(btrim(coalesce(co.site_domain, ''))) "
+             "NOT IN (SELECT unnest(%(demo_blocked_domains)s::text[]))"),
+            "coalesce((" + COMPANY_SQL + "), '') NOT ILIKE ANY(%(demo_staffing)s)",
+            "lower(btrim((" + COMPANY_SQL + "))) !~ %(demo_company_label_re)s",
+            "lower(btrim((" + COMPANY_SQL + "))) !~ %(demo_company_id_re)s",
+        ])
     par: dict = {}
+    if filtri.get("_demo_wave3"):
+        par.update({
+            "demo_direct_ats": sorted(DEMO_DIRECT_ATS),
+            "demo_blocked_domains": sorted(DEMO_DOMAIN_BLOCKLIST),
+            "demo_staffing": [f"%{marker}%" for marker in DEMO_STAFFING_MARKERS],
+            "demo_company_label_re": DEMO_COMPANY_LABEL_RE,
+            "demo_company_id_re": DEMO_COMPANY_ID_RE,
+        })
     for campo, colonna, trasforma in (
             ("country", "j.country", str.upper), ("category", "x.family", None),
             ("ats", "j.platform_id", _alias_ats),
@@ -230,6 +263,9 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
         if isinstance(valore, bool):
             valore = "remote" if valore else "onsite"
         _keyword_sql(dove, par, "remote", "j.remote", valore, str.lower)
+    if filtri.get("remote_scope") is not None:
+        _keyword_sql(dove, par, "remote_scope", "j.remote_scope",
+                     filtri["remote_scope"], str.lower)
     for campo, colonna, trasforma in (
             ("company_slug", "j.slug", str.lower),
             ("city", "j.city", None),
@@ -264,10 +300,6 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
         if valori:
             dove.append("(j.platform_id IS NULL OR NOT j.platform_id = ANY(%(exclude_ats)s))")
             par["exclude_ats"] = valori
-    if filtri.get("company"):
-        dove.append("to_tsvector('simple', coalesce((" + COMPANY_SQL + "), '')) "
-                    "@@ plainto_tsquery('simple', %(company)s)")
-        par["company"] = str(filtri["company"])
     if filtri.get("has_salary") is not None:
         condizione = "(j.salary_min IS NOT NULL OR j.salary_max IS NOT NULL)"
         dove.append(condizione if filtri["has_salary"] else f"NOT {condizione}")
@@ -277,45 +309,10 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
     if filtri.get("salary_max") is not None:
         dove.append("j.salary_max <= %(salary_max)s")
         par["salary_max"] = float(filtri["salary_max"])
-    if filtri.get("q"):
-        if portale:
-            titolo_sicuro = ("CASE WHEN NULLIF(btrim((" + COMPANY_SQL + ")), '') IS NULL "
-                             "THEN '' ELSE "
-                             "replace(lower(coalesce(j.title, '')), lower((" + COMPANY_SQL
-                             + ")), 'hidden company') END")
-            dove.append("to_tsvector('simple', " + titolo_sicuro
-                        + ") @@ plainto_tsquery('simple', %(q)s)")
-            dove.append("((" + COMPANY_SQL + ") IS NULL OR (" + COMPANY_SQL
-                        + ") NOT ILIKE %(q_company)s ESCAPE '\\')")
-            par["q_company"] = _like(str(filtri["q"]))
-            q_normalizzato = "".join(c for c in str(filtri["q"]).lower()
-                                     if c.isascii() and c.isalnum())
-            if len(q_normalizzato) >= 3:
-                dove.append("((" + COMPANY_SQL + ") IS NULL OR regexp_replace(lower(("
-                            + COMPANY_SQL + ")), '[^a-z0-9]+', '', 'g') "
-                            "NOT ILIKE %(q_brand)s ESCAPE '\\')")
-                dove.append("(co.site_domain IS NULL OR regexp_replace("
-                            "lower(co.site_domain), '[^a-z0-9]+', '', 'g') "
-                            "NOT ILIKE %(q_brand)s ESCAPE '\\')")
-                par["q_brand"] = _like(q_normalizzato)
-        else:
-            dove.append(f"{_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)")
-        par["q"] = str(filtri["q"])
-    if filtri.get("title"):
-        dove.append("to_tsvector('simple', coalesce(j.title, '')) "
-                    "@@ plainto_tsquery('simple', %(title)s)")
-        par["title"] = str(filtri["title"])
-    if filtri.get("q_any"):
-        keywords = _token(filtri["q_any"])
-        if len(keywords) > 15:
-            raise ValueError("q_any accepts at most 15 comma-separated keywords")
-        alternative = []
-        for i, keyword in enumerate(keywords):
-            nome = f"q_any_{i}"
-            alternative.append(f"{_SEARCH_DOC} @@ plainto_tsquery('simple', %({nome})s)")
-            par[nome] = keyword
-        if alternative:
-            dove.append("(" + " OR ".join(alternative) + ")")
+    if filtri.get("q_any") and len(_token(filtri["q_any"])) > 15:
+        raise ValueError("q_any accepts at most 15 comma-separated keywords")
+    if any(filtri.get(campo) for campo in ("q", "q_any", "title", "company")):
+        raise psycopg.OperationalError("OpenSearch is required for text search")
     if filtri.get("technology"):
         valori = _token(filtri["technology"], str.lower)
         _keyword_sql(dove, par, "technology", "tr.tecnologia", valori and ",".join(valori))
@@ -358,29 +355,56 @@ def completa_titoli_portale(righe: list[dict]) -> list[dict]:
 
 def cerca_portale(filtri: dict, cursore: str | None,
                   limite: int = 20) -> tuple[list[dict], str | None, int | None]:
-    """Ricerca nel titolo redatto, senza un COUNT integrale costoso."""
-    filtri = filtri or {}
+    """Ricerca OpenSearch nel titolo, con redazione del nome aziendale."""
+    from . import opensearch
+
+    if not opensearch.attivo():
+        raise psycopg.OperationalError("OpenSearch is required for portal text search")
+    filtri = dict(filtri or {})
+    q = str(filtri.pop("q"))
+    filtri["title"] = q
     limite = max(1, min(int(limite or 20), 20))
-    righe, prossimo = offerte(filtri, cursore, limite, portale=True)
-    return ([{"id": r["id"], "title": r["title"], "country": r.get("country"),
-              "city": r.get("city"), "seniority": r.get("seniority"),
-              "remote": r.get("remote"), "category": r.get("category"),
-              "posted_at": r.get("posted_at"),
-              "employment_type": r.get("employment_type"),
-              "language": r.get("language"),
-              "languages_required": list(r.get("languages_required") or []),
-              "technologies": list(r.get("technologies") or []),
-              "ats": r.get("ats"), "company": r.get("company"),
-              "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
-              "company_domain": r.get("company_domain")}
-             for r in righe], prossimo, None)
+    righe, prossimo = opensearch.offerte(filtri, cursore, limite)
+    q_fold = q.casefold()
+    q_normalizzato = "".join(c for c in q_fold if c.isascii() and c.isalnum())
+    termini = [parte for parte in re.split(r"\W+", q_fold) if parte]
+    out = []
+    for r in righe:
+        company = str(r.get("company") or "").strip()
+        domain = str(r.get("company_domain") or "").strip()
+        if company and q_fold in company.casefold():
+            continue
+        if len(q_normalizzato) >= 3:
+            company_normalizzato = "".join(c for c in company.casefold() if c.isalnum())
+            domain_normalizzato = "".join(c for c in domain.casefold() if c.isalnum())
+            if (q_normalizzato in company_normalizzato
+                    or q_normalizzato in domain_normalizzato):
+                continue
+        title = str(r.get("title") or "")
+        if company:
+            title = re.sub(re.escape(company), "hidden company", title, flags=re.IGNORECASE)
+        if termini and not all(termine in title.casefold() for termine in termini):
+            continue
+        out.append({"id": r["id"], "title": title, "country": r.get("country"),
+                    "city": r.get("city"), "seniority": r.get("seniority"),
+                    "remote": r.get("remote"), "category": r.get("category"),
+                    "posted_at": r.get("posted_at"),
+                    "employment_type": r.get("employment_type"),
+                    "language": r.get("language"),
+                    "languages_required": list(r.get("languages_required") or []),
+                    "technologies": list(r.get("technologies") or []),
+                    "ats": r.get("ats"), "company": r.get("company"),
+                    "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
+                    "company_domain": r.get("company_domain")})
+    return out, prossimo, None
 
 
-def _riga_export(j: dict) -> dict:
+def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
     """La riga JSON dell'export, ricostruita identica dalle colonne."""
     stima: dict = {}
     if j["salary_min"] is None and j["salary_max"] is None and j.get("country") and j.get("category"):
-        bench = _bench_stipendi()
+        bench = (_bench_stipendi(statement_timeout_ms) if statement_timeout_ms is not None
+                 else _bench_stipendi())
         valuta = valuta_benchmark(j["country"], j["salary_currency"])
         cella = bench.get((j["country"], valuta, j["category"], j["seniority"] or ""))
         livello = f"{j['country']} x {valuta} x {j['category']} x {j['seniority']}"
@@ -401,7 +425,8 @@ def _riga_export(j: dict) -> dict:
     lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
     geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
     geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
-    proiezione = _proiezione()
+    proiezione = (_proiezione(statement_timeout_ms) if statement_timeout_ms is not None
+                  else _proiezione())
     riga = {
         "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
@@ -411,6 +436,7 @@ def _riga_export(j: dict) -> dict:
         "country": luogo["country"], "city": luogo["city"], "location": j["location"],
         "language": j["lang"], "seniority": normalizza_seniority(j["seniority"]),
         "remote": remote_da_localita(j["location"], j["remote"]),
+        "remote_scope": j.get("remote_scope"),
         "skills": _skills_pulite(j["skills"], proiezione),
         "has_salary": j["salary_min"] is not None or j["salary_max"] is not None,
         "salary_min": (float(j["salary_min"])
@@ -451,7 +477,7 @@ _COLONNE = f"""
     {COMPANY_SQL} AS company,
     {SOURCE_TYPE_SQL} AS source_type,
     NULLIF(ltrim(co.site_domain, ''''), '') AS company_domain,
-    j.url, j.country, j.city, j.location, j.lang, j.seniority, j.remote,
+    j.url, j.country, j.city, j.location, j.lang, j.seniority, j.remote, j.remote_scope,
     j.skills, j.salary_min, j.salary_max, j.salary_currency, j.posted_at,
     COALESCE(j.created_at, j.posted_at, j.fetched_at) AS first_seen,
     j.fetched_at AS last_seen, {_DESCR} AS description, x.family AS category,
@@ -472,10 +498,10 @@ _COLONNE = f"""
   LEFT JOIN offerte_dettagli d ON d.job_id = j.id"""
 
 
-def _fonti_per_righe(ids: list[str]) -> dict[str, list]:
+def _fonti_per_righe(ids: list[str], statement_timeout_ms: int | None = None) -> dict[str, list]:
     if not ids:
         return {}
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe = conn.execute("""
             WITH selezionate AS (
               SELECT id, duplicate_key FROM ats_jobs
@@ -501,12 +527,13 @@ def offerte(filtri: dict, cursore: str | None,
     """La pagina di offerte VIVE, per chiave: prima gli id via indice,
     poi le righe piene per quegli id — mai una scansione."""
     limite = max(1, min(int(limite or 50), 500))
+    statement_timeout_ms = (3000 if filtri.get("remote_scope")
+                            or filtri.get("_demo_wave3") else None)
     con_tecnologia = bool(filtri.get("technology"))
-    testo_separato = bool(filtri.get("q")) and not con_tecnologia and not portale
     data_pubblicazione = "tr.posted_at" if con_tecnologia else "j.posted_at"
     sorgente = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
                 if con_tecnologia else "ats_jobs j")
-    dove, par = _dove({**filtri, "q": None} if testo_separato else filtri, portale)
+    dove, par = _dove(filtri, portale)
     if cursore:
         ts, pid = _leggi_cursore(cursore)
         par["pid"] = pid
@@ -520,8 +547,9 @@ def offerte(filtri: dict, cursore: str | None,
             par["pts"] = _norm_ts(ts)
     # Con una tecnologia si parte dall'indice normalizzato gia' ordinato:
     # niente espansione JSONB e niente ordinamento di tutti i candidati.
-    serve_azienda = portale or any(filtri.get(campo) is not None for campo in (
-        "source_type", "company", "company_domain"))
+    serve_azienda = portale or filtri.get("_demo_wave3") or any(
+        filtri.get(campo) is not None for campo in (
+            "source_type", "company", "company_domain"))
     join_azienda = ("LEFT JOIN ats_companies co ON co.platform_id = j.platform_id "
                     "AND co.slug = j.slug" if serve_azienda else "")
     distinta = "DISTINCT " if con_tecnologia else ""
@@ -530,29 +558,7 @@ def offerte(filtri: dict, cursore: str | None,
                       LEFT JOIN job_classifications x ON x.job_id = j.id
                       {join_azienda}
                      WHERE {dove}"""
-    if testo_separato:
-        paesi = _token(filtri["country"], str.upper) \
-            if filtri.get("country") is not None else []
-        filtro_paese = "AND j.country = ANY(%(country)s)" if paesi else ""
-        selezione = f"""WITH matched AS MATERIALIZED (
-            SELECT j.id, j.title, j.posted_at, j.country, j.duplicate_key,
-                   j.created_at, j.fetched_at, j.expired_at, j.platform_id,
-                   j.slug, j.seniority, j.lang, j.remote, j.city,
-                   j.employment_type, j.department, j.skills, j.salary_min,
-                   j.salary_max, j.salary_currency, j.raw
-              FROM ats_jobs j
-             WHERE j.expired_at IS NULL {filtro_paese}
-               AND {_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)
-        )
-        SELECT j.id, j.posted_at FROM matched j
-          LEFT JOIN job_classifications x ON x.job_id = j.id
-          {join_azienda}
-         WHERE {dove}"""
-        par["q"] = str(filtri["q"])
-    elif filtri.get("q"):
-        selezione = f"""WITH matched AS MATERIALIZED ({selezione})
-                        SELECT id, posted_at FROM matched"""
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         chiavi = conn.execute(
             f"""{selezione}
                  ORDER BY posted_at DESC NULLS LAST, id
@@ -566,16 +572,84 @@ def offerte(filtri: dict, cursore: str | None,
         return [], prossimo
     # passo 2: le righe piene, per chiave primaria
     ids = [str(c["id"]) for c in chiavi]
-    with _conn() as conn:
+    with _conn(statement_timeout_ms) as conn:
         righe = conn.execute(
             f"SELECT {_COLONNE} WHERE j.id = ANY(%(ids)s::uuid[])",
             {"ids": ids}).fetchall()
-    fonti = _fonti_per_righe(ids)
+    fonti = _fonti_per_righe(ids, statement_timeout_ms)
     for r in righe:
         r["job_sources"] = fonti.get(str(r["id"]))
     per_id = {str(r["id"]): r for r in righe}
-    return ([_riga_export(per_id[str(c["id"])]) for c in chiavi
+    return ([_riga_export(per_id[str(c["id"])], statement_timeout_ms) for c in chiavi
              if str(c["id"]) in per_id], prossimo)
+
+
+def _demo_filters(filtri: dict) -> tuple[dict, bool]:
+    mapped = {
+        "q": filtri.get("q"),
+        "country": filtri.get("country"),
+        "ats": filtri.get("ats"),
+        "technology": ",".join(filtri.get("technologies") or []) or None,
+        "remote": filtri.get("remote"),
+        "dal": filtri.get("posted_after"),
+        "remote_scope": filtri.get("remote_scope"),
+        "_demo_wave3": True,
+    }
+    geoname_id = filtri.get("geoname_id")
+    if not geoname_id:
+        return mapped, True
+    with _conn(3000) as conn:
+        geo = conn.execute("""
+            SELECT country, state, city FROM ats_geo_registry
+             WHERE geonameid = %(geoname_id)s""",
+             {"geoname_id": geoname_id}).fetchone()
+    if geo is None:
+        return mapped, False
+    for field in ("country", "state", "city"):
+        if geo[field] and mapped.get(field) and mapped[field] != geo[field]:
+            return mapped, False
+        if geo[field]:
+            mapped[field] = geo[field]
+    return mapped, True
+
+
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, None]:
+    mapped, found = _demo_filters(filtri)
+    if not found:
+        return [], False, None
+    limite = max(1, min(int(limite or 5), 5))
+    rows, next_cursor = offerte(mapped, None, limite)
+    return rows[:limite], next_cursor is not None, None
+
+
+def demo_technology_adoption(technologies: list[str]) -> list[dict]:
+    names = [str(value).strip().lower() for value in technologies if str(value).strip()]
+    if not names:
+        return []
+    with _conn(3000) as conn:
+        rows = conn.execute("""
+            SELECT c.canonical_name AS technology, a.job_count,
+                   a.first_verified_at, a.last_verified_at,
+                   COALESCE(m.mention_count, 0) AS mention_count
+              FROM technology_catalog c
+              LEFT JOIN technology_adoption a ON a.technology_id = c.technology_id
+              LEFT JOIN (
+                SELECT al.technology_id, count(*) AS mention_count
+                  FROM technology_aliases al
+                  JOIN technology_mentions tm ON lower(tm.mention) = al.alias_fold
+                 GROUP BY al.technology_id
+              ) m ON m.technology_id = c.technology_id
+             WHERE c.status = 'published'
+               AND (lower(c.public_slug) = ANY(%(names)s)
+                    OR lower(c.canonical_name) = ANY(%(names)s))
+             ORDER BY lower(c.canonical_name)""", {"names": names}).fetchall()
+    return [{
+        "technology": row["technology"],
+        "job_count": int(row["job_count"] or 0),
+        "mention_count": int(row["mention_count"] or 0),
+        "first_verified_at": _iso(row["first_verified_at"]),
+        "last_verified_at": _iso(row["last_verified_at"]),
+    } for row in rows]
 
 
 def rivela_offerta(offerta_id: str) -> dict | None:

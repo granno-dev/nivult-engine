@@ -47,7 +47,9 @@ def _documenti(righe: list[dict]) -> dict[str, dict]:
     out = {}
     for r in righe:
         r["job_sources"] = fonti.get(str(r["id"]))
-        out[str(r["id"])] = vivo._riga_export(r)
+        documento = vivo._riga_export(r)
+        documento["remote_scope"] = r.get("remote_scope")
+        out[str(r["id"])] = documento
     return out
 
 

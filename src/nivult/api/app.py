@@ -9,7 +9,8 @@ indirizzo, il link arriva per email, il sito lo riscambia qui contro un token
 di sessione da tenere e presentare come Bearer. Nessuna password, da nessuna
 parte, per costruzione dello schema.
 
-    uvicorn nivult.api.app:app --host 127.0.0.1 --port 8000
+    uvicorn nivult.api.app:app --host 127.0.0.1 --port 8000 --workers 1
+    Il limiter demo e' in-process: non aumentare i worker senza storage condiviso.
 """
 
 from __future__ import annotations
@@ -495,7 +496,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
         expose_headers=["Content-Disposition", "X-Credits-Charged",
-                        "X-Export-Rows", "X-Download-Id"])
+                        "X-Export-Rows", "X-Download-Id", "Retry-After",
+                        "X-RateLimit-Limit", "X-RateLimit-Remaining",
+                        "X-RateLimit-Reset", "X-RateLimit-Window"])
 
     @app.middleware("http")
     async def intestazioni_sicurezza(request: Request, call_next):
@@ -1977,6 +1980,9 @@ def create_app() -> FastAPI:
                     _dati.cerca_portale, filtri, cursore, limite)
         except ValueError as exc:
             raise HTTPException(400, "invalid filters or cursor") from exc
+        except (psycopg.OperationalError, psycopg.InterfaceError,
+                psycopg.errors.QueryCanceled) as exc:
+            raise HTTPException(503, "portal text search temporarily unavailable") from exc
         righe = await run_in_threadpool(_vivo.completa_titoli_portale, righe)
         riferimenti = [_riferimento(r) for r in righe]
         sue = await run_in_threadpool(_chiavi.rivelate_per_utente, uid, "azienda", riferimenti)
