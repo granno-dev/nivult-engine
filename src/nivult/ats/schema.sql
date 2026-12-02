@@ -951,6 +951,9 @@ CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx
     ON ats_jobs (country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
 CREATE INDEX IF NOT EXISTS ats_jobs_attive_posted_idx
     ON ats_jobs (posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_remote_scope_idx
+    ON ats_jobs (remote_scope, posted_at DESC NULLS LAST, id)
+    WHERE expired_at IS NULL AND remote_scope IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ats_jobs_duplicate_key_idx
     ON ats_jobs (duplicate_key) WHERE duplicate_key IS NOT NULL;
 
