@@ -83,6 +83,7 @@ def live_demo(tmp_path, monkeypatch):
         ("Collapsed", "lever", "collapsed", "collapsed.example", 10000),
         ("No Domain", "lever", "no-domain", None, 10),
         ("MANPOWER", "lever", "manpower", "manpower.com", 50),
+        ("Allied Universal", "icims", "securitycareers-aus", "aus.com", 100),
         ("Aggregated", "lever", "aggregated", "aggregated.example", 10),
         ("Job Listings at Prime Group Holdings", "icims", "prime", "goprimegroup.com", 13),
         ("Q689791", "successfactors", "iss", "issworld.com", 79),
@@ -200,8 +201,8 @@ def test_default_demo_excludes_portals_staffing_missing_domains_and_outliers(liv
     jobs = live_demo.get("/v1/demo/jobs").json()
     serialized = json.dumps({"companies": companies, "jobs": jobs})
     for forbidden in ("Portal", "Government", "Collapsed", "No Domain", "MANPOWER",
-                      "Aggregated", "Job Listings at", "Q689791", "jobtarget.com",
-                      "gov.sg", "jsonld", "mycareersfuture"):
+                      "Allied Universal", "Aggregated", "Job Listings at", "Q689791",
+                      "jobtarget.com", "gov.sg", "jsonld", "mycareersfuture"):
         assert forbidden not in serialized
     assert all(row["ats"] in dati.DEMO_DIRECT_ATS for row in companies["data"])
     assert all(row.get("domain") for row in companies["data"])

@@ -1188,6 +1188,7 @@ DEMO_DOMAIN_BLOCKLIST = frozenset({
 DEMO_STAFFING_MARKERS = (
     "manpower", "adecco", "randstad", "allegis", "aerotek", "hays", "kelly services",
     "robert half", "michael page", "experis", "insight global", "kforce", "teksystems",
+    "allied universal",
 )
 DEMO_COMPANY_LABEL_RE = (
     r"^(job listings|jobs|careers|vacancies|open roles|open positions)\s+(at|with)\s+")
