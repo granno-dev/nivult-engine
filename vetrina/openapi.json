@@ -919,7 +919,7 @@
         "required": ["source", "snapshot_date", "wave3_filters_enabled", "filters", "limit"],
         "additionalProperties": false,
         "properties": {
-          "source": { "type": "string", "enum": ["daily_snapshot", "postgres_wave3"] },
+          "source": { "type": "string", "enum": ["daily_snapshot", "opensearch_direct", "postgres_wave3"] },
           "snapshot_date": { "type": ["string", "null"], "format": "date" },
           "wave3_filters_enabled": { "type": "boolean", "default": false },
           "filters": { "type": "object", "description": "Normalized active filters; recency also includes the derived posted_after timestamp" },

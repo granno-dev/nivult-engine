@@ -1239,10 +1239,6 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
     company_par: dict = {}
     company_where = ["company IS NOT NULL", "trim(company) <> ''",
                      *_demo_quality("aziende", company_par)]
-    job_par: dict = {}
-    job_where = ["company IS NOT NULL", "trim(company) <> ''",
-                 "(posted_at IS NULL OR posted_at <= current_timestamp)",
-                 *_demo_quality("offerte", job_par)]
     with _lock:
         conn = _conn()
         loaded_key = (_percorso, _con_mtime)
@@ -1255,25 +1251,12 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
              WHERE {' AND '.join(company_where)}
              ORDER BY employees DESC NULLS LAST, lower(company), ats, company_slug""",
              company_par).fetchall()
-        job_rows = conn.execute(f"""
-            SELECT id, title, company, ats, company_slug, country, city, technologies,
-                   raw->>'company_domain', coalesce(raw->>'source_type', 'direct'), posted_at,
-                   raw->>'last_seen', remote
-              FROM offerte
-             WHERE {' AND '.join(job_where)}
-             ORDER BY posted_at DESC NULLS LAST, id DESC""", job_par).fetchall()
     companies = [_senza_pii({
         "company": r[0], "ats": r[1], "company_slug": r[2], "country": r[3],
         "technologies": r[4] or [], "domain": r[5], "logo": r[6], "source_type": r[7],
         "size_range": r[8], "active_jobs": r[9], "jobs_posted_30d": r[10],
     }) for r in company_rows]
-    jobs = [_senza_pii({
-        "id": r[0], "title": r[1], "company": r[2], "ats": r[3], "company_slug": r[4],
-        "country": r[5], "city": r[6], "technologies": r[7] or [],
-        "company_domain": r[8], "source_type": r[9], "posted_at": _iso(r[10]),
-        "last_seen": r[11], "remote": r[12],
-    }) for r in job_rows]
-    return companies, jobs, _demo_snapshot_date(), loaded_key
+    return companies, [], _demo_snapshot_date(), loaded_key
 
 
 def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:

@@ -170,6 +170,59 @@ def offerte(filtri: dict, cursore: str | None,
     return [sanitize_record(h["_source"]) for h in hits], prossimo
 
 
+def _staffing_clause(marker: str) -> dict:
+    if " " in marker:
+        return {"match_phrase": {"company": marker}}
+    return {"wildcard": {"company": {"value": f"*{marker}*", "case_insensitive": True}}}
+
+
+def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
+    from . import dati
+
+    limite = max(1, min(int(limite or 5), 5))
+    filters = [
+        {"terms": {"ats": sorted(dati.DEMO_DIRECT_ATS)}},
+        {"term": {"source_type": "direct"}},
+        {"exists": {"field": "company_domain"}},
+        {"exists": {"field": "company"}},
+    ]
+    if filtri.get("country"):
+        filters.append(_keyword("country", filtri["country"]))
+    if filtri.get("ats"):
+        filters.append(_keyword("ats", filtri["ats"]))
+    if filtri.get("remote"):
+        filters.append(_keyword("remote", filtri["remote"]))
+    if filtri.get("technologies"):
+        filters.append(_keyword("technologies", ",".join(filtri["technologies"])))
+    if filtri.get("posted_after"):
+        filters.append({"range": {"posted_at": {"gte": _norm_ts(filtri["posted_after"])}}})
+    query = {"bool": {
+        "filter": filters,
+        "must_not": [
+            {"terms": {"company_domain": sorted(dati.DEMO_DOMAIN_BLOCKLIST)}},
+            *[_staffing_clause(marker) for marker in dati.DEMO_STAFFING_MARKERS],
+        ],
+    }}
+    if filtri.get("q"):
+        query["bool"]["must"] = [{"multi_match": {
+            "query": filtri["q"],
+            "fields": ["title^2", "company", "company_domain", "technologies"],
+            "operator": "and", "type": "best_fields"}}]
+    body = {
+        "query": query, "track_total_hits": False, "size": limite + 1,
+        "_source": ["id", "title", "company", "company_slug", "company_domain", "country",
+                    "city", "ats", "source_type", "technologies", "posted_at", "last_seen",
+                    "remote"],
+        "sort": [{"posted_at": {"order": "desc", "missing": "_last"}},
+                 {"id": {"order": "desc", "missing": "_last"}}],
+    }
+    with _http_client() as client:
+        result = _chiamata(client, f"/{INDEX}/_search", body)
+    hits = result["hits"]["hits"]
+    return ([sanitize_record(hit["_source"]) for hit in hits[:limite]],
+            len(hits) > limite)
+
+
 def conteggio(filtri: dict) -> int:
     with _http_client() as c:
         esito = _chiamata(c, f"/{INDEX}/_count", {"query": _query(filtri)})

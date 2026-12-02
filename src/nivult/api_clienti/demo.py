@@ -9,7 +9,7 @@ from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
-from . import dati, vivo
+from . import dati, opensearch, vivo
 from .explorer import clean_company_name
 
 DEMO_LIMIT = 5
@@ -462,7 +462,6 @@ def _load_jobs(filters: dict) -> dict:
     if wave3_path:
         rows, has_more, snapshot_date = vivo.demo_jobs(filters, filters["limit"])
         return _payload("jobs", filters, rows, has_more, snapshot_date, "postgres_wave3")
-    snapshot = _snapshot_rows()
-    rows, has_more = _snapshot_select(snapshot["jobs"], filters, "jobs")
+    rows, has_more = opensearch.demo_jobs(filters, filters["limit"])
     return _payload("jobs", filters, rows, has_more,
-                    snapshot["snapshot_date"], "daily_snapshot")
+                    dati._demo_snapshot_date(), "opensearch_direct")

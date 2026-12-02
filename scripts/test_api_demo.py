@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from nivult.api_clienti import dati, demo, v1, vivo
+from nivult.api_clienti import dati, demo, opensearch, v1, vivo
 from nivult.rate_limit import SlidingWindowRateLimiter
 
 
@@ -105,6 +105,12 @@ def live_demo(tmp_path, monkeypatch):
     monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
     monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
     dati.apri(str(path))
+
+    def fake_opensearch_jobs(filters, limit):
+        rows, has_more, _ = dati.demo_jobs(filters, limit)
+        return rows, has_more
+
+    monkeypatch.setattr(opensearch, "demo_jobs", fake_opensearch_jobs)
     demo.clear_cache()
     v1._demo_rate_limiter.clear()
     app = FastAPI()
@@ -211,6 +217,35 @@ def test_job_search_never_scans_descriptions(live_demo):
     response = live_demo.get("/v1/demo/jobs", params={"q": "private full description"})
     assert response.status_code == 200
     assert response.json()["data"] == []
+
+
+def test_opensearch_demo_query_is_bounded_direct_and_source_limited(monkeypatch):
+    captured = {}
+
+    @contextmanager
+    def client():
+        yield object()
+
+    def call(_client, _path, body):
+        captured.update(body)
+        return {"hits": {"hits": []}}
+
+    monkeypatch.setattr(opensearch, "_http_client", client)
+    monkeypatch.setattr(opensearch, "_chiamata", call)
+    rows, has_more = opensearch.demo_jobs({"q": "python", "technologies": ["sap"]}, 5)
+    assert rows == [] and has_more is False
+    assert captured["size"] == 6 and captured["track_total_hits"] is False
+    assert "description" not in captured["_source"]
+    query = captured["query"]["bool"]
+    assert {"terms": {"ats": sorted(dati.DEMO_DIRECT_ATS)}} in query["filter"]
+    assert {"term": {"source_type": "direct"}} in query["filter"]
+    assert {"exists": {"field": "company"}} in query["filter"]
+    assert {"exists": {"field": "company_domain"}} in query["filter"]
+    assert {"wildcard": {"company": {"value": "*manpower*", "case_insensitive": True}}} in query["must_not"]
+    assert {"match_phrase": {"company": "kelly services"}} in query["must_not"]
+    assert query["must"][0]["multi_match"]["fields"] == [
+        "title^2", "company", "company_domain", "technologies"]
+    assert len(query["must_not"]) == 1 + len(dati.DEMO_STAFFING_MARKERS)
 
 
 def test_wave3_demo_uses_direct_quality_and_search_fields():
