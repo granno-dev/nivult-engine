@@ -1189,6 +1189,16 @@ DEMO_STAFFING_MARKERS = (
     "manpower", "adecco", "randstad", "allegis", "aerotek", "hays", "kelly services",
     "robert half", "michael page", "experis", "insight global", "kforce", "teksystems",
 )
+DEMO_COMPANY_LABEL_RE = (
+    r"^(job listings|jobs|careers|vacancies|open roles|open positions)\s+(at|with)\s+")
+DEMO_COMPANY_ID_RE = r"^([a-z]{1,3}[0-9]{5,}|[0-9]{6,})$"
+
+
+def demo_company_name_ok(value) -> bool:
+    company = str(value or "").strip()
+    return bool(company) and not (
+        re.search(DEMO_COMPANY_LABEL_RE, company, re.IGNORECASE)
+        or re.fullmatch(DEMO_COMPANY_ID_RE, company, re.IGNORECASE))
 
 
 def _demo_quality(table: str, par: dict) -> list[str]:
@@ -1205,11 +1215,15 @@ def _demo_quality(table: str, par: dict) -> list[str]:
     blocked_placeholders = ", ".join(
         f"$blocked_domain_{i}" for i in range(len(DEMO_DOMAIN_BLOCKLIST)))
     dove = [
-        f"coalesce(raw->>'source_type', 'direct') = 'direct'",
+        "coalesce(raw->>'source_type', 'direct') = 'direct'",
         f"ats IN ({direct_placeholders})",
         f"{domain} <> ''",
         f"regexp_matches({domain}, '^[a-z0-9][a-z0-9.-]*\\.[a-z]{{2,}}$')",
+        "NOT regexp_matches(lower(trim(company)), $company_label_re)",
+        "NOT regexp_matches(lower(trim(company)), $company_id_re)",
     ]
+    par["company_label_re"] = DEMO_COMPANY_LABEL_RE
+    par["company_id_re"] = DEMO_COMPANY_ID_RE
     if table == "aziende":
         dove.extend((f"{active} > 0", f"{active} <= greatest(100, {upper_employees})"))
     for i, value in enumerate(sorted(DEMO_DIRECT_ATS)):

@@ -84,6 +84,8 @@ def live_demo(tmp_path, monkeypatch):
         ("No Domain", "lever", "no-domain", None, 10),
         ("MANPOWER", "lever", "manpower", "manpower.com", 50),
         ("Aggregated", "lever", "aggregated", "aggregated.example", 10),
+        ("Job Listings at Prime Group Holdings", "icims", "prime", "goprimegroup.com", 13),
+        ("Q689791", "successfactors", "iss", "issworld.com", 79),
     ]
     for company, ats, slug, domain, active in bad_companies:
         raw = {"company": company, "company_slug": slug, "domain": domain, "ats": ats,
@@ -198,7 +200,8 @@ def test_default_demo_excludes_portals_staffing_missing_domains_and_outliers(liv
     jobs = live_demo.get("/v1/demo/jobs").json()
     serialized = json.dumps({"companies": companies, "jobs": jobs})
     for forbidden in ("Portal", "Government", "Collapsed", "No Domain", "MANPOWER",
-                      "Aggregated", "jobtarget.com", "gov.sg", "jsonld", "mycareersfuture"):
+                      "Aggregated", "Job Listings at", "Q689791", "jobtarget.com",
+                      "gov.sg", "jsonld", "mycareersfuture"):
         assert forbidden not in serialized
     assert all(row["ats"] in dati.DEMO_DIRECT_ATS for row in companies["data"])
     assert all(row.get("domain") for row in companies["data"])
@@ -248,7 +251,7 @@ def test_opensearch_demo_query_is_bounded_direct_and_source_limited(monkeypatch)
     assert len(query["must_not"]) == 1 + len(dati.DEMO_STAFFING_MARKERS)
 
 
-def test_opensearch_post_filter_removes_concatenated_staffing(monkeypatch):
+def test_opensearch_post_filter_removes_staffing_and_generic_company_labels(monkeypatch):
     @contextmanager
     def client():
         yield object()
@@ -256,13 +259,25 @@ def test_opensearch_post_filter_removes_concatenated_staffing(monkeypatch):
     def call(_client, _path, _body):
         return {"hits": {"hits": [
             {"_source": {"id": "1", "company": "ManpowerGroup", "company_domain": "manpower.com"}},
-            {"_source": {"id": "2", "company": "CleanCo", "company_domain": "cleanco.example"}},
+            {"_source": {"id": "2", "company": "Job Listings at Prime Group Holdings",
+                         "company_domain": "goprimegroup.com"}},
+            {"_source": {"id": "3", "company": "Q689791", "company_domain": "issworld.com"}},
+            {"_source": {"id": "4", "company": "CleanCo", "company_domain": "cleanco.example"}},
         ]}}
 
     monkeypatch.setattr(opensearch, "_http_client", client)
     monkeypatch.setattr(opensearch, "_chiamata", call)
     rows, _ = opensearch.demo_jobs({}, 5)
     assert [row["company"] for row in rows] == ["CleanCo"]
+
+
+@pytest.mark.parametrize(("company", "valid"), [
+    ("3M", True), ("7-Eleven", True), ("Q Branch", True), ("Q689791", False),
+    ("123456", False), ("Job Listings at Prime Group Holdings", False),
+    ("Careers with Acme", False),
+])
+def test_demo_company_name_quality(company, valid):
+    assert dati.demo_company_name_ok(company) is valid
 
 
 def test_company_snapshot_deduplicates_domains():

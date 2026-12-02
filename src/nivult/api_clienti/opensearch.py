@@ -217,6 +217,8 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
     for hit in hits:
         record = sanitize_record(hit["_source"])
         company = str(record.get("company") or "").casefold()
+        if not dati.demo_company_name_ok(company):
+            continue
         if any(marker in company for marker in dati.DEMO_STAFFING_MARKERS):
             continue
         rows.append(record)

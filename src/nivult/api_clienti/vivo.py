@@ -48,6 +48,8 @@ from nivult.ats.testo import pulito
 from nivult.ats.titoli import pulisci as pulisci_titolo
 
 from .dati import (
+    DEMO_COMPANY_ID_RE,
+    DEMO_COMPANY_LABEL_RE,
     DEMO_DIRECT_ATS,
     DEMO_DOMAIN_BLOCKLIST,
     DEMO_STAFFING_MARKERS,
@@ -244,11 +246,13 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
         dove.extend([
             f"{SOURCE_TYPE_SQL} = 'direct'",
             "j.platform_id = ANY(%(demo_direct_ats)s)",
-            "lower(btrim(coalesce(co.site_domain, ''))) "
-            "~ '^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$'",
-            "lower(btrim(coalesce(co.site_domain, ''))) "
-            "NOT IN (SELECT unnest(%(demo_blocked_domains)s::text[]))",
+            ("lower(btrim(coalesce(co.site_domain, ''))) "
+             "~ '^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$'"),
+            ("lower(btrim(coalesce(co.site_domain, ''))) "
+             "NOT IN (SELECT unnest(%(demo_blocked_domains)s::text[]))"),
             "coalesce((" + COMPANY_SQL + "), '') NOT ILIKE ANY(%(demo_staffing)s)",
+            "lower(btrim((" + COMPANY_SQL + "))) !~ %(demo_company_label_re)s",
+            "lower(btrim((" + COMPANY_SQL + "))) !~ %(demo_company_id_re)s",
         ])
     par: dict = {}
     if filtri.get("_demo_wave3"):
@@ -256,6 +260,8 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
             "demo_direct_ats": sorted(DEMO_DIRECT_ATS),
             "demo_blocked_domains": sorted(DEMO_DOMAIN_BLOCKLIST),
             "demo_staffing": [f"%{marker}%" for marker in DEMO_STAFFING_MARKERS],
+            "demo_company_label_re": DEMO_COMPANY_LABEL_RE,
+            "demo_company_id_re": DEMO_COMPANY_ID_RE,
         })
     for campo, colonna, trasforma in (
             ("country", "j.country", str.upper), ("category", "x.family", None),
