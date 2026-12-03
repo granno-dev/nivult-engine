@@ -71,8 +71,9 @@ WAL_KEEP=$(docker exec "$CONTAINER" psql -U "$DB_SUPERUSER" -d nivult_ats -tAc \
   "SELECT pg_size_bytes(setting || 'MB') FROM pg_settings WHERE name='wal_keep_size'") \
   || die "wal_keep_size non leggibile"
 [ "$WAL_KEEP" -ge 4294967296 ] || die "wal_keep_size < 4GB: pg_basebackup -X fetch non sicuro"
-LIBERO=$(ssh "${SSH_OPTS[@]}" "$SB" "df --output=avail -B1 /home" | tail -1 | tr -d ' ') \
+LIBERO=$(ssh "${SSH_OPTS[@]}" "$SB" "df -B1 /home" | tail -1 | awk '{print $4}') \
   || die "spazio Storage Box non leggibile"
+[[ "$LIBERO" =~ ^[0-9]+$ ]] || die "spazio Storage Box non numerico"
 [ "$LIBERO" -ge "$MIN_FREE_BYTES" ] || die "meno di 30 GiB liberi sulla Storage Box"
 
 # CMS e' gia' cifratura ibrida AES-256. Il recipient temporaneo consente un
