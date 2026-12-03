@@ -18,8 +18,9 @@ import argparse
 import logging
 import os
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
+import httpx
 import psycopg
 
 from .runner import ATS_DSN
@@ -64,6 +65,42 @@ def _uno(dsn: str, sql: str):
         return r[0] if r else None
 
 
+def _controlla_opensearch() -> list[str]:
+    problemi = []
+    index = "nivult_jobs_v2"
+    url = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9200")
+    try:
+        with httpx.Client(base_url=url, timeout=5.0) as client:
+            response = client.get(f"/_cluster/health/{index}")
+            response.raise_for_status()
+            stato = response.json().get("status")
+            if stato not in ("green", "yellow"):
+                problemi.append(f"OpenSearch {index}: stato {stato or 'mancante'}")
+            response = client.get(f"/{index}/_count")
+            response.raise_for_status()
+            if int(response.json().get("count", 0)) <= 0:
+                problemi.append(f"OpenSearch {index}: indice vuoto")
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        problemi.append(f"OpenSearch {index} non raggiungibile: {exc}")
+    try:
+        elenco = subprocess.run(
+            ["systemctl", "list-units", "--all", "--no-legend", "--plain",
+             "nivult-opensearch-sync*"],
+            capture_output=True, text=True, timeout=10, check=True)
+        unita = [line.split()[0] for line in elenco.stdout.splitlines() if line.strip()]
+        if not unita:
+            problemi.append("Nessuna istanza nivult-opensearch-sync trovata")
+        for unita_sync in unita:
+            stato = subprocess.run(
+                ["systemctl", "is-active", unita_sync],
+                capture_output=True, text=True, timeout=10, check=False).stdout.strip()
+            if stato != "active":
+                problemi.append(f"Il servizio {unita_sync} non e' attivo (stato: {stato})")
+    except (subprocess.SubprocessError, OSError) as exc:
+        problemi.append(f"Non riesco a controllare nivult-opensearch-sync: {exc}")
+    return problemi
+
+
 def controlla() -> list[str]:
     """Ogni voce restituita e' un problema in chiaro. Lista vuota = sano."""
     problemi: list[str] = []
@@ -86,7 +123,7 @@ def controlla() -> list[str]:
         try:
             out = subprocess.run(
                 ["systemctl", "is-active", servizio],
-                capture_output=True, text=True, timeout=10).stdout.strip()
+                capture_output=True, text=True, timeout=10, check=False).stdout.strip()
             if out != "active":
                 problemi.append(f"Il servizio {servizio} non e' attivo "
                                 f"(stato: {out or 'sconosciuto'}).")
@@ -101,7 +138,7 @@ def controlla() -> list[str]:
             problemi.append("Nessuna offerta ATS in banca: la raccolta non "
                             "ha mai girato.")
         else:
-            eta = datetime.now(timezone.utc) - ultimo
+            eta = datetime.now(UTC) - ultimo
             if eta.total_seconds() > ORE_TOLLERANZA * 3600:
                 problemi.append(
                     f"L'ultima offerta ATS raccolta risale a {eta.days}g "
@@ -142,7 +179,7 @@ def controlla() -> list[str]:
         ponte_ultimo = _uno(MOTORE_DSN,
             "SELECT max(first_seen_at) FROM jobs WHERE source = 'ats'")
         if ponte_ultimo is not None:
-            eta = datetime.now(timezone.utc) - ponte_ultimo
+            eta = datetime.now(UTC) - ponte_ultimo
             if eta.total_seconds() > ORE_TOLLERANZA * 3600:
                 problemi.append(
                     f"Il ponte non porta offerte nel motore da {eta.days}g "
@@ -187,6 +224,7 @@ def controlla() -> list[str]:
     except psycopg.Error as e:
         problemi.append(f"Non riesco a cercare piattaforme nuove: {e}")
 
+    problemi.extend(_controlla_opensearch())
     return problemi
 
 
@@ -228,8 +266,8 @@ def main() -> int:
                     help="manda un'email di allarme di prova e esce")
     args = ap.parse_args()
     if args.prova:
-        _avvisa(["Questo e' un test del guardiano: se leggi questa email, "
-                 "il sistema di allarme funziona. Nessun problema reale."])
+        _avvisa([("Questo e' un test del guardiano: se leggi questa email, "
+                   "il sistema di allarme funziona. Nessun problema reale.")])
         return 0
     problemi = controlla()
     if problemi:

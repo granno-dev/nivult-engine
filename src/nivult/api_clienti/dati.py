@@ -1373,12 +1373,13 @@ def demo_stats() -> dict:
         with open("/opt/nivult/exports/manifest-ultimo.json") as f:
             m = _json.load(f)
         v = m.get("vetrina") or {}
-        if v.get("offerte") and v.get("aziende") and v.get("paesi"):
+        aziende_manifest = v.get("aziende") or m.get("companies_rows")
+        if v.get("offerte") and aziende_manifest and v.get("paesi"):
             nuove = v.get("nuove_24h")
             chiuse_oggi = v.get("chiuse_24h")
             cambiamenti = (None if nuove is None or chiuse_oggi is None
                            else nuove + chiuse_oggi)
-            return {"offerte": v["offerte"], "aziende": v["aziende"],
+            return {"offerte": v["offerte"], "aziende": aziende_manifest,
                     "paesi": v["paesi"],
                     "piattaforme": v.get("piattaforme"),
                     "nuove_24h": nuove,
