@@ -8,7 +8,7 @@
 # compromesso, l'attaccante non ottiene lo storico dei backup.
 #
 # Ripristino (su una macchina che ha la chiave privata):
-#   openssl cms -decrypt -inform DER -in nivult-AAAA-MM-GG.sql.gz.enc \
+#   openssl cms -decrypt -stream -inform DER -in nivult-AAAA-MM-GG.sql.gz.enc \
 #     -inkey nivult-backup-PRIVATE.pem | gunzip | psql -U postgres
 #
 # Configurazione in /opt/nivult/backup.env (0600, fuori dal repo).

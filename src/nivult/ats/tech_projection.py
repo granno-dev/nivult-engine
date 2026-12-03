@@ -61,6 +61,8 @@ def carica_proiezione(conn) -> Projection:
         LEFT JOIN skill_aliases a ON a.skill_id=c.skill_id
     """):
         skills[normalized] = name
+    if not technologies:
+        technologies = statica().technologies
     return Projection(technologies, skills)
 
 

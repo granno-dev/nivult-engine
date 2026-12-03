@@ -80,6 +80,18 @@ def test_carica_proiezione_usa_solo_pubblicati_e_alias():
     assert filtra_skills(["Python", "Reggio Emilia"], proiezione) == ["Python"]
 
 
+def test_catalogo_vuoto_preserva_tecnologie_statiche_in_export():
+    class Conn:
+        def execute(self, sql, params=None):
+            return []
+
+    r = _row()
+    r[30] = ["SAP", "Reggio Emilia"]
+    record = _riga_attiva(r, {}, carica_proiezione(Conn()))
+
+    assert record["technologies"] == ["SAP"]
+
+
 def test_riga_legacy_sporca_non_esce_da_bulk_ne_api_live(monkeypatch):
     r = _row(site_domain=None)
     r[12] = ["Reggio Emilia", "Python", "develop software prototypes"]

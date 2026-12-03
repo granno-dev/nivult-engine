@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from nivult.ats import runner
+from nivult.ats.adapters import AtsJob
 from nivult.ats.esporta import flusso
 from nivult.ats.mantenimento import expira
 
@@ -102,6 +104,48 @@ def test_riapertura_reimposta_active_since_e_assenze(db):
     assert reason is None
 
 
+def test_riosservazione_azzera_assenze_consecutive(db, monkeypatch):
+    _company(db, "life")
+    db.execute("""
+        INSERT INTO ats_jobs (platform_id, slug, external_id, title, url, posted_at,
+                              fetched_at, active_since, absent_since, absence_count)
+        VALUES ('oracle', 'life', 'seen', 'Role', 'https://example.com/seen', now(),
+                now() - interval '8 days', now() - interval '30 days',
+                now() - interval '8 days', 2)
+    """)
+    monkeypatch.setattr("nivult.ats.geonames.resolver_globale", lambda: None)
+
+    runner._scrivi_offerta(db, AtsJob(
+        "oracle", "life", "seen", "Role", "https://example.com/seen",
+        posted_at=datetime.now(UTC)), {"nuove": 0, "aggiornate": 0, "offerte": 0})
+
+    assert db.execute("SELECT absent_since, absence_count FROM ats_jobs "
+                      "WHERE external_id='seen'").fetchone() == (None, 0)
+
+
+def test_72h_per_diretti_e_7gg_per_jsonld(db):
+    _company(db, "direct")
+    _jobs(db, "direct", 1, assenti=True)
+    db.execute("UPDATE ats_jobs SET fetched_at=now()-interval '4 days', "
+               "absent_since=now()-interval '4 days' WHERE slug='direct'")
+    db.execute("INSERT INTO ats_platforms (id,name,api_type) VALUES "
+               "('jsonld','JSON-LD','html') ON CONFLICT (id) DO NOTHING")
+    db.execute("INSERT INTO ats_companies (platform_id,slug,last_ok_at,lettura_parziale) "
+               "VALUES ('jsonld','html',now(),false)")
+    db.execute("""
+        INSERT INTO ats_jobs (platform_id,slug,external_id,title,url,posted_at,
+                              fetched_at,active_since,absent_since,absence_count)
+        VALUES ('jsonld','html','1','Role','https://example.com/html',now(),
+                now()-interval '4 days',now()-interval '30 days',
+                now()-interval '4 days',2)
+    """)
+
+    assert expira(DSN) == 1
+    assert db.execute("SELECT closure_reason FROM ats_jobs WHERE slug='direct'").fetchone()[0] \
+        == "last_seen_3d"
+    assert db.execute("SELECT expired_at FROM ats_jobs WHERE slug='html'").fetchone()[0] is None
+
+
 def test_circuit_breaker_tenant_e_chiusure_piccole_reali(db):
     _company(db, "big")
     _company(db, "small")
@@ -114,7 +158,7 @@ def test_circuit_breaker_tenant_e_chiusure_piccole_reali(db):
     ).fetchone()[0] == 100
     assert db.execute(
         "SELECT closure_reason FROM ats_jobs WHERE slug = 'small' LIMIT 1"
-    ).fetchone()[0] == "last_seen_7d"
+    ).fetchone()[0] == "last_seen_3d"
 
 
 def test_backlog_zombie_non_attiva_breaker_e_rispetta_i_limiti(db):

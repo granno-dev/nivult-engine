@@ -219,11 +219,18 @@ def _controlli() -> list[Condizione]:
             # ~14.000+ offerte: qualitycontracts, mozibox e simili) — sono
             # undici, non guariranno mai, e tenerli nel numero copriva il
             # segnale dei parziali veri (errori a meta' giro, curabili).
-            parz = db.execute("""SELECT count(*) FROM ats_companies
-                WHERE lettura_parziale AND job_count > 0 AND job_count < 14000""").fetchone()[0]
+            cause = dict(db.execute("""SELECT COALESCE(lettura_parziale_causa, 'errore'), count(*)
+                FROM ats_companies
+                WHERE lettura_parziale AND job_count > 0 AND job_count < 14000
+                GROUP BY 1""").fetchall())
+            parz = sum(cause.values())
             if parz > 300:
-                c.append(Condizione("letture parziali", "info", "tenant letti a meta'",
-                                    f"{parz} tenant toccano il tetto di pagine: le loro offerte non scadono, alzare il tetto"))
+                dettaglio = ", ".join(f"{cause.get(k, 0)} {etichetta}" for k, etichetta in (
+                    ("tetto", "per tetto"), ("errore", "per errori"),
+                    ("scritture", "per scritture fallite"), ("quarantena", "in quarantena")))
+                c.append(Condizione(
+                    "letture parziali", "info", "tenant letti a meta'",
+                    f"{parz} tenant: {dettaglio}; expiry per assenza sospesa, prova HTTP attiva"))
             # completezza delle nuove (info: si giudica al riepilogo, non di notte)
             tot, con_d, con_p = db.execute("""SELECT count(*),
                 count(*) FILTER (WHERE raw ?| array['description','descriptionHtml','descriptionPlain','jobDescription','job_description','content','externalDescription']),

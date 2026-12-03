@@ -7,7 +7,7 @@ import pytest
 
 from nivult.api_clienti import aggiorna
 from nivult.ats import esporta, mantenimento, runner
-from nivult.ats.adapters import OracleRecruiting
+from nivult.ats.adapters import AtsJob, OracleRecruiting
 from nivult.ats.qualita_dati import content_hash, valuta_updated
 
 
@@ -171,6 +171,56 @@ def test_expira_dry_run_non_scrive_ne_interroga_le_pagine(monkeypatch):
     assert conn.commits == 0
     assert len(conn.cursors) == 1
     assert len(conn.cursors[0].calls) == 1
+
+
+def test_prova_vita_scade_solo_con_evidenza_forte():
+    chiuso = '<script type="application/ld+json">{"@type":"JobPosting",'
+    chiuso += '"validThrough":"2000-01-01"}</script>'
+    valido = chiuso.replace("2000-01-01", "2999-01-01")
+
+    assert mantenimento._esito_pagina(404, "https://a/jobs", "https://a/jobs/1", "") is False
+    assert mantenimento._esito_pagina(200, "https://a/jobs", "https://a/jobs/1", "") is False
+    assert mantenimento._esito_pagina(200, "https://a/jobs/1", "https://a/jobs/1", chiuso) is False
+    assert mantenimento._esito_pagina(200, "https://a/jobs/1", "https://a/jobs/1", valido) is True
+    assert mantenimento._esito_pagina(
+        200, "https://a/jobs/1", "https://a/jobs/1", "<html><body>" + "contenuto " * 100) is False
+    assert mantenimento._esito_pagina(
+        200, "https://a/jobs/1", "https://a/jobs/1", '<div id="root"></div>') is None
+    assert mantenimento._esito_pagina(
+        403, "https://a/jobs/1", "https://a/jobs/1", "Position closed") is None
+
+
+def test_prova_vita_parziali_prioritizza_direct_e_limita_domini(monkeypatch):
+    conn = Connection()
+    cur = Cursor()
+    conn.cursor = lambda *args, **kwargs: cur
+    conn.execute = lambda sql, params: cur.execute(sql, params)
+    monkeypatch.setattr(mantenimento.psycopg, "connect", lambda *args, **kwargs: conn)
+
+    stats = mantenimento._prova_vita_jsonld_stats(
+        "postgresql://local-test", limite=1200, solo_parziali_direct=True)
+
+    assert stats == {"candidati": 0, "vivi": 0, "scaduti": 0, "inconclusivi": 0}
+    sql, params = cur.calls[0]
+    assert "c.lettura_parziale" in sql
+    assert "WHEN 'direct' THEN 0 WHEN 'aggregator' THEN 1" in sql
+    assert "PARTITION BY slug" in sql and "rn <= 20" in sql
+    assert params == (7, 7, True, 1200)
+
+
+def test_upsert_riosservazione_azzera_le_assenze(monkeypatch):
+    conn = Connection()
+    cur = Cursor(one=(False,))
+    conn.cursor = lambda *args, **kwargs: cur
+    monkeypatch.setattr("nivult.ats.geonames.resolver_globale", lambda: None)
+
+    runner._scrivi_offerta(conn, AtsJob(
+        "greenhouse", "example", "1", "Role", "https://example.com/jobs/1",
+        posted_at=datetime.now(UTC)), {"nuove": 0, "aggiornate": 0, "offerte": 0})
+
+    sql = cur.calls[0][0]
+    assert "absent_since = NULL" in sql
+    assert "absence_count = 0" in sql
 
 
 def test_quarantena_crollo_non_avanza_last_ok():

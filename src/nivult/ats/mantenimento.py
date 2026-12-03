@@ -29,10 +29,13 @@ import logging
 import os
 import re
 import unicodedata
+from datetime import UTC, datetime
 
 import psycopg
+from psycopg.rows import dict_row
 
-from .contratto import normalizza as normalizza_contratto, da_raw as contratto_da_raw
+from .contratto import da_raw as contratto_da_raw
+from .contratto import normalizza as normalizza_contratto
 
 log = logging.getLogger("nivult.ats.mantenimento")
 
@@ -40,76 +43,157 @@ ATS_DSN = os.environ.get(
     "ATS_DATABASE_URL",
     "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
 
-# Un'offerta assente resta in grace per sette giorni e servono due
-# snapshot completi consecutivi prima che possa diventare un evento closed.
-GIORNI_SCADENZA = 7
+# Sugli ATS diretti bastano tre giorni e due snapshot completi consecutivi.
+# Le pagine JSON-LD restano a sette giorni e richiedono sempre una prova HTTP.
+GIORNI_SCADENZA = 3
+GIORNI_SCADENZA_JSONLD = 7
 
 
 # ── 1. EXPIRA ─────────────────────────────────────────────────────
 
-def _prova_vita_jsonld(dsn: str, giorni: int, limite: int = 2000) -> tuple[int, int]:
-    """jsonld scade per presenza SOLO dopo la prova di vita (28/09/2026).
+_CHIUSO = re.compile(
+    r"position (?:is )?(?:closed|filled)|no longer available|"
+    r"job (?:not found|has expired)|offerta non (?:piu' )?disponibile|"
+    r"annuncio non disponibile|nicht mehr verf[uü]gbar|oferta ya no",
+    re.IGNORECASE,
+)
+_SPA_VUOTA = re.compile(
+    r"<(?:div|main)[^>]+id=[\"'](?:root|app|__next)[\"'][^>]*>\s*</",
+    re.IGNORECASE,
+)
 
-    Per i portali la sitemap e' una finestra rotante, non l'inventario:
-    «non piu' nella sitemap» non vuol dire «morta» (mindpal.co: 446
-    offerte vive, col JobPosting in pagina, scadute in ondata perche'
-    uscite dalla finestra). Ogni candidato si sonda sulla sua pagina:
-    JobPosting presente → visto vivo ora (fetched_at fresco, il giro
-    riparte); 404/410 o pagina leggibile senza JobPosting → scaduto
-    davvero; illeggibile ora → nessuna prova, resta per il giro dopo.
-    Ritorna (scadute, riviste vive)."""
-    import httpx
-    from concurrent.futures import ThreadPoolExecutor
+
+def _redirect_a_elenco(url: str, originale: str) -> bool:
+    from urllib.parse import urlparse
+    finale = urlparse(url).path.rstrip("/") or "/"
+    partenza = urlparse(originale).path.rstrip("/") or "/"
+    if finale == partenza:
+        return False
+    return bool(re.fullmatch(
+        r"/|/(?:jobs?|careers?|vacancies|offerte|stellen)|"
+        r"/(?:jobs?|careers?|vacancies)/(?:category|tag|categoria)/[^/]+",
+        finale,
+        re.IGNORECASE,
+    ))
+
+
+def _valid_through_scaduto(jobposting: dict) -> bool:
+    valore = jobposting.get("validThrough") or jobposting.get("valid_through")
+    if not valore:
+        return False
+    try:
+        testo = str(valore)
+        if len(testo) == 10:
+            return datetime.strptime(testo, "%Y-%m-%d").date() < datetime.now(UTC).date()
+        parsed = datetime.fromisoformat(testo)
+        return (parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed) < datetime.now(UTC)
+    except ValueError:
+        return False
+
+
+def _esito_pagina(status: int, url: str, originale: str, testo: str) -> bool | None:
     from .jobposting import _estrai_ld
+    if status in (404, 410):
+        return False
+    if status != 200:
+        return None
+    if _redirect_a_elenco(url, originale) or _CHIUSO.search(testo):
+        return False
+    try:
+        jobposting = _estrai_ld(testo)
+    except Exception:  # noqa: BLE001
+        return None
+    if jobposting:
+        return not _valid_through_scaduto(jobposting)
+    if _SPA_VUOTA.search(testo):
+        return None
+    visibile = re.sub(r"<[^>]+>", " ", re.sub(r"<(?:script|style)\b.*?</(?:script|style)>",
+                                               " ", testo, flags=re.IGNORECASE | re.DOTALL))
+    return False if len(re.sub(r"\s+", " ", visibile).strip()) >= 500 else None
 
-    with psycopg.connect(dsn, autocommit=True) as conn, \
-            httpx.Client(timeout=15, follow_redirects=True,
+
+def _prova_vita_jsonld_stats(dsn: str, giorni: int = GIORNI_SCADENZA_JSONLD,
+                             limite: int = 2000,
+                             solo_parziali_direct: bool = False) -> dict[str, int]:
+    """Prova ogni candidato; nessuna scadenza per sola assenza o errore di rete."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+
+    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn, \
+            httpx.Client(timeout=8, follow_redirects=True,
                          headers={"User-Agent": "nivult-ats/0.1"},
-                         limits=httpx.Limits(max_connections=16)) as cl:
+                         limits=httpx.Limits(max_connections=4)) as cl:
         cand = conn.execute("""
-            SELECT j.id, j.url FROM ats_jobs j
-             WHERE j.platform_id = 'jsonld' AND j.expired_at IS NULL
-               AND j.fetched_at < now() - make_interval(days => %s)
-               AND j.absent_since < now() - make_interval(days => %s)
-               AND j.absence_count >= 2
-               AND EXISTS (SELECT 1 FROM ats_companies c
-                            WHERE c.platform_id = j.platform_id AND c.slug = j.slug
-                              AND c.last_ok_at > j.fetched_at
-                              AND c.lettura_parziale = false)
-             ORDER BY j.fetched_at ASC LIMIT %s""", (giorni, giorni, limite)).fetchall()
+            WITH candidati AS (
+                SELECT j.id, j.slug, j.url, j.fetched_at,
+                       COALESCE(c.source_type, 'direct') AS source_type,
+                       c.lettura_parziale
+                  FROM ats_jobs j
+                  JOIN ats_companies c ON c.platform_id=j.platform_id AND c.slug=j.slug
+                 WHERE j.platform_id='jsonld' AND j.expired_at IS NULL
+                   AND j.fetched_at < now() - make_interval(days => %s)
+                   AND ((NOT c.lettura_parziale AND j.absent_since < now() - make_interval(days => %s)
+                         AND j.absence_count >= 2 AND c.last_ok_at > j.fetched_at)
+                        OR (c.lettura_parziale
+                            AND (NOT %s::boolean OR COALESCE(c.source_type, 'direct')='direct')))
+            ), per_dominio AS (
+                SELECT *, row_number() OVER (PARTITION BY slug ORDER BY fetched_at, id) AS rn
+                  FROM candidati
+            )
+            SELECT id, slug, url FROM per_dominio WHERE rn <= 20
+             ORDER BY CASE source_type WHEN 'direct' THEN 0 WHEN 'aggregator' THEN 1 ELSE 2 END,
+                      fetched_at ASC LIMIT %s""", (giorni, giorni, solo_parziali_direct, limite)).fetchall()
+        stats = {"candidati": len(cand), "vivi": 0, "scaduti": 0, "inconclusivi": 0}
         if not cand:
-            return 0, 0
+            return stats
 
         def sonda(r):
-            jid, url = r
             try:
-                p = cl.get(url)
-            except httpx.HTTPError:
-                return jid, None
-            if p.status_code in (404, 410):
-                return jid, False
-            if p.status_code == 200:
-                try:
-                    return jid, bool(_estrai_ld(p.text))
-                except Exception:                 # noqa: BLE001
-                    return jid, None
-            return jid, None
+                p = cl.get(r["url"])
+                return r["id"], _esito_pagina(p.status_code, str(p.url), r["url"], p.text)
+            except (httpx.HTTPError, ValueError):
+                return r["id"], None
 
-        vivi, morti = [], []
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for jid, vivo in pool.map(sonda, cand):
-                if vivo is True:
-                    vivi.append(jid)
-                elif vivo is False:
-                    morti.append(jid)
-        for i in range(0, len(vivi), 5000):
-            conn.execute("UPDATE ats_jobs SET fetched_at = now() WHERE id = ANY(%s::uuid[])",
-                         (vivi[i:i + 5000],))
-        n = 0
-        for i in range(0, len(morti), 5000):
-            n += conn.execute("UPDATE ats_jobs SET expired_at = now(), closure_reason = 'jsonld_prova_vita' WHERE id = ANY(%s::uuid[])",
-                              (morti[i:i + 5000],)).rowcount
-        return n, len(vivi)
+        gruppi = {}
+        for riga in cand:
+            gruppi.setdefault(riga["slug"], []).append(riga)
+
+        def dominio(righe):
+            esiti = []
+            for i, riga in enumerate(righe):
+                if i:
+                    time.sleep(0.5)
+                esiti.append(sonda(riga))
+            return esiti
+
+        esiti_per_id = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for esiti in pool.map(dominio, gruppi.values()):
+                esiti_per_id.update(esiti)
+        for esito in esiti_per_id.values():
+            stats["vivi" if esito is True else
+                  "scaduti" if esito is False else "inconclusivi"] += 1
+        vivi = [jid for jid, esito in esiti_per_id.items() if esito is True]
+        morti = [jid for jid, esito in esiti_per_id.items() if esito is False]
+        for i in range(0, len(vivi), 1000):
+            conn.execute("""UPDATE ats_jobs SET fetched_at=now(), absent_since=NULL,
+                            absence_count=0 WHERE id=ANY(%s::uuid[])""",
+                         (vivi[i:i + 1000],))
+        scaduti = 0
+        for i in range(0, len(morti), 1000):
+            scaduti += conn.execute("""UPDATE ats_jobs SET expired_at=now(), closure_reason='jsonld_prova_vita'
+                            WHERE id=ANY(%s::uuid[]) AND expired_at IS NULL""",
+                         (morti[i:i + 1000],)).rowcount
+        stats["scaduti"] = scaduti
+        return stats
+
+
+def _prova_vita_jsonld(dsn: str, giorni: int = GIORNI_SCADENZA_JSONLD,
+                       limite: int = 2000) -> tuple[int, int]:
+    stats = _prova_vita_jsonld_stats(dsn, giorni, limite)
+    return stats["scaduti"], stats["vivi"]
 
 
 def expira(
@@ -128,7 +212,7 @@ def expira(
         WITH cand AS MATERIALIZED (
             SELECT j.id, j.platform_id, j.slug, j.active_since, j.fetched_at,
                    CASE WHEN j.active_since < now() - make_interval(days => %s)
-                        THEN 'zombie_365d' ELSE 'last_seen_7d' END AS motivo
+                        THEN 'zombie_365d' ELSE 'last_seen_3d' END AS motivo
               FROM ats_jobs j
              WHERE j.expired_at IS NULL
                AND j.active_since IS NOT NULL
@@ -141,14 +225,20 @@ def expira(
                                      WHERE c.platform_id = j.platform_id
                                        AND c.slug = j.slug
                                        AND c.last_ok_at > j.fetched_at
-                                       AND c.lettura_parziale = false)))),
+                                       AND c.lettura_parziale = false
+                                       AND COALESCE(c.source_type, CASE
+                                           WHEN j.platform_id IN ('francetravail','bundesanstellung',
+                                               'arbetsformedlingen','eures','nav','mycareersfuture',
+                                               'epraca','nva') THEN 'public_board'
+                                           WHEN j.platform_id='agenzie' THEN 'staffing'
+                                           ELSE 'direct' END) = 'direct')))),
         att_tenant AS (
             SELECT platform_id, slug, count(*) AS tot FROM ats_jobs
              WHERE expired_at IS NULL GROUP BY 1, 2),
         rifiuto_tenant AS (
             SELECT c.platform_id, c.slug, count(*) AS n, a.tot
               FROM cand c JOIN att_tenant a USING (platform_id, slug)
-             WHERE c.motivo = 'last_seen_7d'
+             WHERE c.motivo = 'last_seen_3d'
              GROUP BY c.platform_id, c.slug, a.tot
             HAVING count(*) >= %s AND count(*) > a.tot * %s),
         att_platform AS (
@@ -157,7 +247,7 @@ def expira(
         rifiuto_platform AS (
             SELECT c.platform_id, count(*) AS n, a.tot
               FROM cand c JOIN att_platform a USING (platform_id)
-             WHERE c.motivo = 'last_seen_7d'
+             WHERE c.motivo = 'last_seen_3d'
              GROUP BY c.platform_id, a.tot
             HAVING count(*) >= %s AND count(*) > a.tot * %s),
         idonei AS (
@@ -170,7 +260,7 @@ def expira(
                                      WHERE r.platform_id = c.platform_id))),
         scelte AS (
             SELECT id, platform_id, slug, active_since, fetched_at, motivo
-              FROM idonei WHERE motivo = 'last_seen_7d'
+              FROM idonei WHERE motivo = 'last_seen_3d'
             UNION ALL
             SELECT id, platform_id, slug, active_since, fetched_at, motivo FROM (
                 SELECT i.*, row_number() OVER (
@@ -224,7 +314,7 @@ def expira(
             conn.commit()
     n_j = vivi_j = 0
     if not dry_run:
-        n_j, vivi_j = _prova_vita_jsonld(dsn, giorni)
+        n_j, vivi_j = _prova_vita_jsonld(dsn, GIORNI_SCADENZA_JSONLD)
         n += n_j
         _segna_rifiuto(rifiutate)
     if n_j or vivi_j:
@@ -429,13 +519,12 @@ def _data_dal_raw(raw: dict, piattaforma: str):
     """La data di pubblicazione sepolta nel raw."""
     if not isinstance(raw, dict):
         return None
-    from datetime import datetime, timezone
     if piattaforma == "cornerstone":
         d = raw.get("postingEffectiveDate")
         if d and d != "-":
             for fmt in ("%m/%d/%Y", "%d.%m.%Y"):
                 try:
-                    return datetime.strptime(d, fmt).replace(tzinfo=timezone.utc)
+                    return datetime.strptime(d, fmt).replace(tzinfo=UTC)
                 except ValueError:
                     continue
     if piattaforma == "jibe":
@@ -443,7 +532,7 @@ def _data_dal_raw(raw: dict, piattaforma: str):
         d = ((icims.get("primary_posted_site_object") or {}).get("datePosted"))
         if d:
             try:
-                return datetime.fromisoformat(d.replace("Z", "+00:00"))
+                return datetime.fromisoformat(d)
             except ValueError:
                 pass
     return None
@@ -498,8 +587,8 @@ def _chiave(titolo: str, slug: str, citta: str | None) -> str | None:
     a = pulisci(slug)
     if not t or not a:
         return None
-    l = pulisci(citta)[:24] if citta else ""
-    return f"{t[:60]}|{a}|{l}"
+    localita = pulisci(citta)[:24] if citta else ""
+    return f"{t[:60]}|{a}|{localita}"
 
 
 def dedup(dsn: str, limite: int = 50000) -> int:
@@ -539,15 +628,14 @@ def dedup(dsn: str, limite: int = 50000) -> int:
         if lotto:
             _scrivi(lotto)
     # statistiche: quante chiavi condivise
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT count(*) FROM (
-                    SELECT duplicate_key FROM ats_jobs
-                     WHERE expired_at IS NULL AND duplicate_key IS NOT NULL
-                     GROUP BY duplicate_key HAVING count(*) > 1) s
-            """)
-            n = cur.fetchone()[0]
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT count(*) FROM (
+                SELECT duplicate_key FROM ats_jobs
+                 WHERE expired_at IS NULL AND duplicate_key IS NOT NULL
+                 GROUP BY duplicate_key HAVING count(*) > 1) s
+        """)
+        n = cur.fetchone()[0]
     log.info("dedup: %d chiavi con più offerte vive", n)
     return n
 
@@ -555,25 +643,24 @@ def dedup(dsn: str, limite: int = 50000) -> int:
 # ── statistiche ────────────────────────────────────────────────────
 
 def stats(dsn: str) -> None:
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM ats_jobs")
-            tot = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM ats_jobs WHERE expired_at IS NOT NULL")
-            scad = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM ats_jobs WHERE salary_min IS NOT NULL")
-            stip = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM ats_jobs WHERE employment_type IS NOT NULL")
-            contr = cur.fetchone()[0]
-            cur.execute("""
-                SELECT count(*) FROM (
-                    SELECT duplicate_key FROM ats_jobs
-                     WHERE expired_at IS NULL AND duplicate_key IS NOT NULL
-                     GROUP BY duplicate_key HAVING count(*) > 1) s
-            """)
-            dup = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM ats_jobs WHERE expired_at IS NULL")
-            vive = cur.fetchone()[0]
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM ats_jobs")
+        tot = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM ats_jobs WHERE expired_at IS NOT NULL")
+        scad = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM ats_jobs WHERE salary_min IS NOT NULL")
+        stip = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM ats_jobs WHERE employment_type IS NOT NULL")
+        contr = cur.fetchone()[0]
+        cur.execute("""
+            SELECT count(*) FROM (
+                SELECT duplicate_key FROM ats_jobs
+                 WHERE expired_at IS NULL AND duplicate_key IS NOT NULL
+                 GROUP BY duplicate_key HAVING count(*) > 1) s
+        """)
+        dup = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM ats_jobs WHERE expired_at IS NULL")
+        vive = cur.fetchone()[0]
     print(f"\nofferte totali:       {tot}")
     print(f"vive (non scadute):   {vive}")
     print(f"scadute:              {scad}")
@@ -594,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dedup", action="store_true")
     ap.add_argument("--arricchisci", action="store_true",
                     help="backfill paese/data dal raw (lever, softgarden, oracle…)")
+    ap.add_argument("--prova-vita-jsonld-parziali", action="store_true")
     ap.add_argument("--limite", type=int, default=5000)
     ap.add_argument("--stats", action="store_true")
     args = ap.parse_args(argv)
@@ -606,10 +694,13 @@ def main(argv: list[str] | None = None) -> int:
         dedup(ATS_DSN, args.limite * 10)
     if args.arricchisci:
         arricchisci(ATS_DSN, args.limite)
+    if args.prova_vita_jsonld_parziali:
+        log.info("prova vita parziali direct: %s", _prova_vita_jsonld_stats(
+            ATS_DSN, limite=args.limite, solo_parziali_direct=True))
     if args.stats:
         stats(ATS_DSN)
     if not (args.expira or args.normalizza or args.dedup
-            or args.arricchisci or args.stats):
+            or args.arricchisci or args.prova_vita_jsonld_parziali or args.stats):
         ap.print_help()
     return 0
 

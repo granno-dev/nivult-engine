@@ -22,8 +22,8 @@
 #   01:00  ingestione — prima dei digest, cosi' il primo giro del mattino
 #          trova le offerte della notte
 #   02:30  ATS/Wikidata — dopo l'ingestione, prima del backup
-#   03:00  backup — a valle di tutto, con il riavvio automatico alle 04:00
-#          che resta fuori dalla finestra del dump
+#   03:17  base backup fisico dal primario — a valle di tutto, con il riavvio
+#          automatico alle 04:00 che resta fuori dalla finestra tipica
 #   05:00  ponte ATS — dopo che l'ATS delle 02:30 ha scaricato e
 #          classificato, e dopo il riavvio delle 04:00 che troncherebbe un
 #          travaso a meta'. Prima del primo digest utile delle 07:10:
@@ -79,6 +79,7 @@ RIGHE=$(cat <<'EOF'
 # In crontab '%' inizia una nuova riga: la quota CPU va sempre escaped.
 0 1 * * * /opt/nivult/nightly.sh >> /var/log/nivult-nightly.log 2>&1
 30 2 * * * /opt/nivult/engine/deploy/sotto-limite.sh 10G 600\% /opt/nivult/ats-nightly.sh >> /opt/nivult/engine/logs/ats-cron.log 2>&1
+17 3 * * * /opt/nivult/engine/deploy/backup-primario.sh >> /var/log/nivult-backup.log 2>&1
 */30 * * * * /opt/nivult/engine/deploy/ponte-ats.sh >> /var/log/nivult-ponte-ats.log 2>&1
 30 4 * * * /opt/nivult/engine/deploy/retention-utenti.sh >> /var/log/nivult-retention.log 2>&1
 10 * * * * /opt/nivult/engine/deploy/digests.sh >> /var/log/nivult-digests.log 2>&1

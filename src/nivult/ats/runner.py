@@ -142,7 +142,9 @@ def _spezza_sql(testo: str) -> list[str]:
             fine = testo.find("\n", i)
             if fine < 0:
                 fine = n
-            buf.append(testo[i:fine]); i = fine; continue
+            buf.append(testo[i:fine])
+            i = fine
+            continue
         if ch == "'":                       # stringa: fino all'apice di chiusura
             j = i + 1
             while j < n:
@@ -153,20 +155,29 @@ def _spezza_sql(testo: str) -> list[str]:
                     j += 1
                     break
                 j += 1
-            buf.append(testo[i:j]); i = j; continue
+            buf.append(testo[i:j])
+            i = j
+            continue
         m = re.match(r"\$[A-Za-z_]*\$", testo[i:])   # apertura dollar-quote
         if m:
             tag = m.group(0)
             fine = testo.find(tag, i + len(tag))
             if fine < 0:                    # mai chiuso: il resto e' un blocco solo
-                buf.append(testo[i:]); i = n; continue
-            buf.append(testo[i:fine + len(tag)]); i = fine + len(tag); continue
+                buf.append(testo[i:])
+                i = n
+                continue
+            buf.append(testo[i:fine + len(tag)])
+            i = fine + len(tag)
+            continue
         if ch == ";":
             pezzo = "".join(buf).strip()
             if pezzo:
                 out.append(pezzo)
-            buf = []; i += 1; continue
-        buf.append(ch); i += 1
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
     coda = "".join(buf).strip()
     if coda:
         out.append(coda)
@@ -430,8 +441,8 @@ def _quarantena_crollo(conn, az: dict, trovate: int) -> bool:
             (pid, slug, attive, trovate),
         )
         cur.execute(
-            "UPDATE ats_companies SET last_fetch_at = now(), lettura_parziale = true "
-            "WHERE platform_id = %s AND slug = %s",
+            "UPDATE ats_companies SET last_fetch_at = now(), lettura_parziale = true, "
+            "lettura_parziale_causa = 'quarantena' WHERE platform_id = %s AND slug = %s",
             (pid, slug),
         )
     conn.commit()
@@ -481,6 +492,8 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
               department = EXCLUDED.department, raw = CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END,
               expired_at = NULL,
               fetched_at = now(),
+              absent_since = NULL,
+              absence_count = 0,
               dq_version = COALESCE({geo_update}.dq_version, EXCLUDED.dq_version),
               geo_status = COALESCE({geo_update}.geo_status, EXCLUDED.geo_status),
               geo_snapshot_version = COALESCE({geo_update}.geo_snapshot_version, EXCLUDED.geo_snapshot_version),
@@ -621,7 +634,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
             """
             adapter_cls = ADAPTERS.get(az["platform_id"])
             if not adapter_cls:
-                return az, None, None, False
+                return az, None, None, False, None
             _rate_gate(az["platform_id"])   # gate solo per gli endpoint condivisi
             try:
                 with adapter_cls() as adapter:
@@ -668,24 +681,25 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             if nome or fonte == "unresolved":
                                 az["_company_meta"] = {"company_name": nome,
                                                        "company_name_source": fonte}
-                    return az, jobs, (adapter.ultima_pagina if not jobs else None), adapter.lettura_parziale
+                    return (az, jobs, adapter.ultima_pagina if not jobs else None,
+                            adapter.lettura_parziale, adapter.lettura_parziale_causa)
             except LetturaFallita as exc:
                 if exc.status == 429:
                     _rate_penalizza(az["platform_id"])
                 log.warning("%s/%s: fetch fallita: %s",
                             az["platform_id"], az["slug"], exc)
-                return az, None, None, False
+                return az, None, None, False, None
             except Exception as exc:  # noqa: BLE001
                 log.warning("%s/%s: fetch fallita: %s",
                             az["platform_id"], az["slug"], exc)
-                return az, None, None, False
+                return az, None, None, False, None
 
         campioni_ora: dict[str, float] = {}   # un campione per piattaforma l'ora, non uno per tenant
 
         with ThreadPoolExecutor(max_workers=thread) as pool:
             futuri = [pool.submit(_fetch, az) for az in aziende]
             for fut in as_completed(futuri):
-                az, jobs, pagina, parziale = fut.result()
+                az, jobs, pagina, parziale, causa_parziale = fut.result()
                 if jobs is None:
                     # Fetch fallita (rete, slug morto, piattaforma senza
                     # adapter). Va segnata comunque come tentata: senza
@@ -752,9 +766,10 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     if parziale or scritture_fallite:
                         cur.execute(
                             "UPDATE ats_companies SET last_fetch_at = now(), "
-                            "lettura_parziale = true "
+                            "lettura_parziale = true, lettura_parziale_causa = %s "
                             "WHERE platform_id = %s AND slug = %s",
-                            (az["platform_id"], az["slug"]),
+                            ("scritture" if scritture_fallite else causa_parziale or "errore",
+                             az["platform_id"], az["slug"]),
                         )
                     else:
                         cur.execute(
@@ -770,7 +785,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         )
                         cur.execute(
                             "UPDATE ats_companies SET last_fetch_at = now(), last_ok_at = now(), "
-                            "job_count = %s, lettura_parziale = false "
+                            "job_count = %s, lettura_parziale = false, "
+                            "lettura_parziale_causa = NULL "
                             "WHERE platform_id = %s AND slug = %s",
                             (len(jobs), az["platform_id"], az["slug"]),
                         )

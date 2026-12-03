@@ -150,10 +150,15 @@ class BaseAdapter:
     def __init__(self):
         self.ultima_pagina: str | None = None
         self.ultimo_status: int | None = None
-        self.lettura_parziale: bool = False   # True se l'elenco letto e' incompleto: tetto di pagine O errore a meta' loop (22/09/2026)
+        self.lettura_parziale: bool = False
+        self.lettura_parziale_causa = "errore"
         self.client = httpx.Client(timeout=30, follow_redirects=True,
                                    headers={"User-Agent": "nivult-ats/0.1"},
                                    event_hooks={"response": [self._dopo_risposta]})
+
+    def _tetto(self):
+        self.lettura_parziale = True
+        self.lettura_parziale_causa = "tetto"
 
     def _dopo_risposta(self, r: httpx.Response) -> None:
         self.ultimo_status = r.status_code
@@ -246,7 +251,7 @@ class SmartRecruiters(BaseAdapter):
             if len(pagina) < self.PAGINA or offset >= totale:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return self._converti(slug, contenuto)
 
     def _converti(self, slug: str, contenuto: list[dict]) -> list[AtsJob]:
@@ -295,7 +300,6 @@ class Lever(BaseAdapter):
             pagina = r.json()
             for j in pagina:
                 cat = j.get("categories") or {}
-                country = None
                 city = cat.get("location") or cat.get("workplaceType")
                 # Lever non dà il paese in modo affidabile: si deduce dalla città
                 # o si lascia al classificatore.
@@ -609,7 +613,7 @@ class Workday(BaseAdapter):
             budget = [self.BUDGET_CHIAMATE - (len(board) + self.LIMITE_PAGINA - 1) // self.LIMITE_PAGINA]
             if not self._enumera(url, {}, (), grezzi, budget,
                                  dichiarato_noto=self.total_dichiarato):
-                self.lettura_parziale = True
+                self._tetto()
         visti: dict[str, AtsJob] = {}
         out = []
         for j in grezzi:
@@ -1160,7 +1164,7 @@ class Icims(BaseAdapter):
             if nuovi == 0:
                 break
         else:
-            self.lettura_parziale = True   # tetto delle 500 pagine toccato (26/09)
+            self._tetto()
         # riconciliazione col pager: fermarsi prima dell'ultima pagina
         # dichiarata non e' mai «la bacheca e' finita» (26/09)
         if pagine_dichiarate is not None and page < pagine_dichiarate:
@@ -1706,7 +1710,7 @@ class Niceboard(BaseAdapter):
             if len(jobs) < 200:
                 break
         else:
-            self.lettura_parziale = True   # tetto delle 20 pagine toccato (26/09)
+            self._tetto()
         return out
 
 
@@ -1772,7 +1776,7 @@ class Traffit(BaseAdapter):
         # il tetto dei 4.000 non e' «la bacheca e' finita»: se il conteggio
         # dichiarato va oltre, la lettura si dichiara incompleta (26/09)
         if count is not None and count > 4000:
-            self.lettura_parziale = True
+            self._tetto()
         return out
 
 
@@ -1802,7 +1806,7 @@ class Vincere(BaseAdapter):
     def jobs(self, slug: str) -> list[AtsJob]:
         out: list[AtsJob] = []
         visti: set[str] = set()
-        for pagina in range(1, 31):  # tetto 300 offerte
+        for pagina in range(1, 101):  # tetto 1000 offerte
             nuovi = 0
             url = f"https://{slug}.vincere.io/careers/?page={pagina}"
             try:
@@ -1843,7 +1847,7 @@ class Vincere(BaseAdapter):
             if nuovi == 0:
                 break
         else:
-            self.lettura_parziale = True   # tetto delle 30 pagine toccato (26/09)
+            self._tetto()
         return out
 
 
@@ -2021,7 +2025,7 @@ class Eploy(BaseAdapter):
     """
     platform_id = "eploy"
     _UA = "Mozilla/5.0 (compatible; nivult-ats/1.0)"
-    MAX_OFFERTE = 600
+    MAX_OFFERTE = 2000
 
     def _urls_offerte(self, slug: str) -> list[str]:
         try:
@@ -2048,9 +2052,9 @@ class Eploy(BaseAdapter):
         for u in urls:
             if u not in visti:
                 visti.add(u); out.append(u)
-        # 26/09/2026: il taglio a 600 non e' «la bacheca e' finita»
+        # Il tetto di sicurezza non equivale mai a una bacheca finita.
         if len(out) > self.MAX_OFFERTE:
-            self.lettura_parziale = True
+            self._tetto()
         return out[:self.MAX_OFFERTE]
 
     def _una(self, slug: str, url: str):
@@ -2198,7 +2202,7 @@ class Join(BaseAdapter):
             if pagina >= (pag.get("pageCount") or 1):
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -2319,7 +2323,7 @@ class JsonLd(BaseAdapter):
         # che non risponde non e' «non esiste»: entrambi si dichiarano,
         # o la scadenza per presenza uccide offerte vive.
         if len(urls) > self.MASSIMO_PAGINE:
-            self.lettura_parziale = True
+            self._tetto()
 
         def _pagina(u: str) -> bool:
             """Una pagina -> riga in `out`. False se il sito non risponde."""
@@ -2540,7 +2544,7 @@ class Radancy(BaseAdapter):
             if trovate == 0:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -2662,7 +2666,7 @@ class SuccessFactors(BaseAdapter):
     # totale dichiarato o la pagina vuota (Scania: 743 offerte = 75
     # pagine da 10, oltre il vecchio tetto di 60)
     MAX_PAGINE = 500
-    MAX_BACHECHE = 6
+    MAX_BACHECHE = 20
     MAX_SITEMAP = 50       # figlie di un sitemapindex (SAP ne ha 6)
     # Due formati di URL annuncio. Quello classico: /job/{slug}/{id}/
     # (Bayer, ZF). Il nuovo CSB (Unified Data Model, misurato su
@@ -2874,7 +2878,7 @@ class SuccessFactors(BaseAdapter):
                         self.lettura_parziale = True
                     break
             else:
-                self.lettura_parziale = True   # tetto toccato: elenco incompleto
+                self._tetto()
         elif r is not None and "tile-search-results" in r.text:
             m = self._RX_INIT.search(r.text)
             cfg = m.group(1) if m else ""
@@ -2897,7 +2901,7 @@ class SuccessFactors(BaseAdapter):
                         self.lettura_parziale = True
                     break
             else:
-                self.lettura_parziale = True   # tetto toccato: elenco incompleto
+                self._tetto()
         else:
             # 3. il template vecchio: le bacheche /go/ dalla homepage
             rh = self._get(f"{base}/")
@@ -2906,10 +2910,9 @@ class SuccessFactors(BaseAdapter):
                             for b in re.findall(r'href="(/go/[^"]+)"', rh.text)]
                 bacheche = [b for b in bacheche if len(b.rstrip("/").split("/")) == 4]
                 bacheche = list(dict.fromkeys(bacheche))
-                # tagliare alla sesta bacheca non e' «letta tutta»
-                # (Scania ne ha sedici): si dichiara (26/09)
+                # Oltre il tetto la bacheca non e' letta tutta.
                 if len(bacheche) > self.MAX_BACHECHE:
-                    self.lettura_parziale = True
+                    self._tetto()
                 for bacheca in bacheche[:self.MAX_BACHECHE]:
                     for pagina in range(self.MAX_PAGINE):
                         rp = self._get(f"{base}{bacheca}" + (f"{pagina * 25}/" if pagina else ""))
@@ -2918,7 +2921,7 @@ class SuccessFactors(BaseAdapter):
                                 self.lettura_parziale = True
                             break
                     else:
-                        self.lettura_parziale = True   # tetto toccato: elenco incompleto
+                        self._tetto()
 
         # 2. la sitemap: cio' che gli elenchi non hanno raggiunto (tenant
         # grandi oltre MAX_PAGINE, bacheche non linkate). Titolo dallo
@@ -2936,7 +2939,7 @@ class SuccessFactors(BaseAdapter):
                 # livello: oltre, si dichiara.
                 figli = re.findall(r'<loc>([^<]+)</loc>', rs.text)
                 if len(figli) > self.MAX_SITEMAP:
-                    self.lettura_parziale = True
+                    self._tetto()
                 sorgenti = []
                 for sm in figli[:self.MAX_SITEMAP]:
                     rf = self._get(sm)
@@ -3098,7 +3101,7 @@ class OracleRecruiting(BaseAdapter):
             if len(rl) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -3262,7 +3265,7 @@ class Eightfold(BaseAdapter):
             if len(posizioni) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -3384,7 +3387,7 @@ class Cornerstone(BaseAdapter):
             if len(requisitions) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -4277,7 +4280,7 @@ class TalentSoft(BaseAdapter):
             if nuove == 0:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -4366,7 +4369,7 @@ class ADP(BaseAdapter):
             if len(jr) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -4452,7 +4455,7 @@ class Carerix(BaseAdapter):
             if len(dati) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
@@ -4563,7 +4566,7 @@ class Jibe(BaseAdapter):
             if len(jobs) < self.PER_PAGINA:
                 break
         else:
-            self.lettura_parziale = True   # tetto toccato: elenco incompleto
+            self._tetto()
         return out
 
 
