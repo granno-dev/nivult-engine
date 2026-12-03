@@ -70,7 +70,7 @@ trap cleanup EXIT
 WAL_KEEP=$(docker exec "$CONTAINER" psql -U "$DB_SUPERUSER" -d nivult_ats -tAc \
   "SELECT pg_size_bytes(setting || 'MB') FROM pg_settings WHERE name='wal_keep_size'") \
   || die "wal_keep_size non leggibile"
-[ "$WAL_KEEP" -ge 4294967296 ] || die "wal_keep_size < 4GB: pg_basebackup -X fetch non sicuro"
+[ "$WAL_KEEP" -ge 34359738368 ] || die "wal_keep_size < 32GB: insufficiente per un backup lungo"
 LIBERO=$(ssh "${SSH_OPTS[@]}" "$SB" "df -B1 /home" | tail -1 | awk '{print $4}') \
   || die "spazio Storage Box non leggibile"
 [[ "$LIBERO" =~ ^[0-9]+$ ]] || die "spazio Storage Box non numerico"
@@ -83,8 +83,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -subj /CN=nivult-backup-verify >/dev/null 2>&1 \
   || die "recipient temporaneo non creato"
 PART="$OUT.part"
-log "base backup -> $OUT (fetch, checkpoint spread, max 50 MB/s)"
-docker exec "$CONTAINER" pg_basebackup -U "$DB_SUPERUSER" -D - -Ft -X fetch -z \
+log "base backup -> $OUT (fetch, gzip livello 1, checkpoint spread, max 50 MB/s)"
+docker exec "$CONTAINER" pg_basebackup -U "$DB_SUPERUSER" -D - -Ft -X fetch \
+  -Z client-gzip:1 \
   --checkpoint=spread --max-rate=50M --manifest-checksums=SHA256 \
   | openssl cms -encrypt -aes-256-cbc -binary -stream -outform DER \
       -recip "$RECIPIENT" -recip "$TMP/verify-cert.pem" \
