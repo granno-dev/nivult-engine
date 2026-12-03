@@ -38,6 +38,7 @@
       "seniority": { "type": "keyword", "normalizer": "nivult_lowercase" },
       "language": { "type": "keyword", "normalizer": "nivult_lowercase" },
       "remote": { "type": "keyword", "normalizer": "nivult_lowercase" },
+      "remote_scope": { "type": "keyword", "normalizer": "nivult_lowercase" },
       "technologies": { "type": "keyword", "normalizer": "nivult_lowercase" },
       "source_type": { "type": "keyword", "normalizer": "nivult_lowercase" },
       "company_slug": { "type": "keyword", "normalizer": "nivult_lowercase" },

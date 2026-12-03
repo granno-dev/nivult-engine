@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Lo scrape che non dorme: a lotti di 500, in continuo, dando priorita'
-# alle aziende mai viste (le 47mila del tesoro) e poi alle attive piu'
-# stantie — cosi' le vive restano fresche come col polling di Fantastic.
-# Gira come servizio: quando la coda delle mai-viste e' vuota, continua
-# a rinfrescare le attive, sempre a partire da chi ne ha piu' bisogno.
+# Scrape continuo delle quattro piattaforme assegnate a questa corsia.
+# Tutti i loro tenant, nuovi, vuoti e attivi, sono visitati a lotti di 500;
+# le altre piattaforme appartengono esclusivamente alle altre due corsie.
 set -uo pipefail
 BASE=/opt/nivult/engine
 PY="$BASE/.venv/bin/python"
@@ -33,13 +31,9 @@ while true; do
   # 26/09/2026: il grep mostrava SOLO le righe «scrape:» — un traceback
   # del runner spariva nella pipe e il loop riprovava cieco per sempre.
   # Ora passano anche errori e traceback.
-  # 15/10/2026: sulla CPX52 anche queste quattro piattaforme senza gate,
-  # provate una alla volta. Tutte le altre stanno in scrape-cpx52.sh; il N5
-  # non fa piu' scrape generale, quindi nessuna doppia lettura.
   timeout -k 30 45m "$PY" -m nivult.ats.runner --limite 500 --thread 5 \
-    --piattaforma "greenhouse,lever,smartrecruiters,ashby,recruitee,workable,ukg,bamboohr,breezy,personio,teamtailor" 2>&1 \
+    --piattaforma "bamboohr,breezy,personio,teamtailor" 2>&1 \
     | grep -E "scrape:|Traceback|Error|error|offerta saltata" || true
-  # una pausa breve tra i lotti: gentilezza verso le piattaforme
-  # condivise (greenhouse, lever...) per non farsi limitare
+  # Pausa breve fra i lotti.
   sleep 12
 done

@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# La CORSIA VELOCE: rivisita in continuo SOLO i tenant che hanno offerte
-# (~30k), a lotti dei piu' stantii, cosi' le posizioni appena pubblicate
-# compaiono in minuti, non in ore — il flusso «live» come Fantastic.
-# Gira accanto allo scrape principale (che tiene fresco anche il codone
-# vuoto): qui la priorita' e' la freschezza degli ATS gia' vivi.
-# Il rate-limiter per-piattaforma nel runner protegge gli endpoint
-# condivisi (greenhouse/lever/smartrecruiters/ashby/recruitee) anche con
-# 6 thread: gli altri ATS hanno host per-tenant e parallelizzano liberi.
+# Corsia degli endpoint condivisi, assegnati qui in esclusiva.
+# Visita tutti i loro tenant, inclusi nuovi e vuoti: il filtro solo-attivi
+# non puo' essere usato perche' nessun'altra corsia li scoprirebbe.
+# Il rate-limiter per-piattaforma nel runner protegge gli endpoint condivisi
+# anche con 6 thread.
 set -uo pipefail
 BASE=/opt/nivult/engine
 PY="$BASE/.venv/bin/python"
@@ -29,7 +26,7 @@ while true; do
     continue
   fi
   fallimenti_db=0
-  timeout -k 30 60m "$PY" -m nivult.ats.runner --solo-attivi --limite 2000 --thread 6 \
+  timeout -k 30 60m "$PY" -m nivult.ats.runner --limite 2000 --thread 6 \
     --piattaforma "greenhouse,lever,smartrecruiters,ashby,recruitee,workable,ukg" 2>&1 \
     | grep -E "scrape:|Traceback|Error|error|offerta saltata" || true
   sleep 5

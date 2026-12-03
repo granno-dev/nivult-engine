@@ -14,8 +14,8 @@ dell'annuncio, scadenze oneste, e l'ATS usato da ogni azienda (il
   scadute  — lo storico delle chiusure: quando è apparsa, quando è
              sparita. Il tempo-di-riempimento è un dato che pochi hanno.
 
-Scrittura in streaming (cursore lato server): 800k righe senza mangiare
-la RAM. File .jsonl.gz datati + un link simbolico "-ultimo" stabile.
+Lettura keyset a blocchi in autocommit: memoria limitata senza trattenere
+lo xmin di autovacuum. File .jsonl.gz datati + link "-ultimo" stabile.
 """
 from __future__ import annotations
 
@@ -33,12 +33,13 @@ import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
 from nivult.ats.export_quality import (
+    InvariantError,
     aggiorna_indice,
     carica_indice,
     indice_nuovo,
     pubblica_generazione,
     scrivi_indice,
-    stratifica,
+    valida_job_sample,
 )
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
@@ -62,7 +63,7 @@ from nivult.ats.testo import pulito
 
 log = logging.getLogger("nivult.ats.esporta")
 
-CARTELLA = "/opt/nivult/exports"
+CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 RUN_ID = uuid.uuid4().hex[:12]
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
@@ -159,6 +160,25 @@ def _skills_pulite(valori, proiezione=None) -> list[str]:
 
 def _riga(**kv) -> str:
     return json.dumps(campi_esportati(kv), ensure_ascii=False, default=str) + "\n"
+
+
+def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
+                    indice_id: int = 0, dimensione: int = 2000, massimo: int | None = None):
+    dopo = None
+    while True:
+        limite = min(dimensione, massimo) if massimo is not None else dimensione
+        seguito = f" AND {chiave} > %s" if dopo is not None else ""
+        valori = (*params, *((dopo,) if dopo is not None else ()), limite)
+        with conn.cursor() as cur:
+            cur.execute(
+                f"{select} {where}{seguito} ORDER BY {chiave} LIMIT %s", valori)
+            righe = cur.fetchall()
+        if not righe:
+            break
+        yield righe
+        if len(righe) < limite or massimo is not None:
+            break
+        dopo = righe[-1][indice_id]
 
 
 def _benchmark(conn) -> dict:
@@ -338,24 +358,39 @@ def attive(dsn: str, campione: int | None = None) -> int:
                               ("job_sources", "job_sources")):
             copertura[chiave] += bool(riga.get(campo))
 
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn, autocommit=True) as conn:
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        with conn.cursor(name="esp_attive") as cur:
-            cur.itersize = 2000
-            cur.execute(f"""{_ATTIVE_SELECT}
-                 WHERE j.expired_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM ats_jobs d
-                                    WHERE d.duplicate_key = j.duplicate_key
-                                      AND d.expired_at IS NULL
-                                      AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
-                                          < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))""")
-            if campione:
-                for riga in stratifica((_riga_attiva(r, bench, proiezione) for r in cur), campione):
-                    scrivi(riga)
-            else:
-                for r in cur:
-                    scrivi(_riga_attiva(r, bench, proiezione))
+        where = """j.expired_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM ats_jobs d
+                                WHERE d.duplicate_key = j.duplicate_key
+                                  AND d.expired_at IS NULL
+                                  AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
+                                      < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))"""
+        filtri_campione = f"""
+               AND j.country ~ '^[A-Za-z]{{2}}$'
+               AND j.posted_at IS NOT NULL
+               AND btrim(j.title) <> '' AND btrim(j.url) <> ''
+               AND ({COMPANY_SQL}) IS NOT NULL
+               AND length({_DESCR}) >= 80""" if campione else ""
+        blocchi = _blocchi_keyset(
+            conn, _ATTIVE_SELECT, "WHERE " + where + filtri_campione,
+            chiave="j.id", massimo=campione * 4 if campione else None)
+        for blocco in blocchi:
+            for r in blocco:
+                riga = _riga_attiva(r, bench, proiezione)
+                if campione:
+                    try:
+                        valida_job_sample(riga, n)
+                    except InvariantError:
+                        continue
+                scrivi(riga)
+                if campione and n >= campione:
+                    break
+            if campione and n >= campione:
+                break
+        if campione and n < campione:
+            raise InvariantError(f"sample: solo {n} righe valide su {campione}")
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
@@ -383,9 +418,17 @@ def aziende(dsn: str, campione: int | None = None) -> int:
     archivio = carica_indice(indice_path)
     n = 0
     copertura: dict[str, int] = {}
-    with psycopg.connect(dsn) as conn, conn.cursor(name="esp_az") as cur:
-        cur.itersize = 2000
-        cur.execute("""
+    join_campione = ""
+    parametri = ()
+    if campione:
+        coppie = sorted(key.split("\0", 1) for key in archivio)
+        join_campione = """
+              JOIN unnest(%s::text[], %s::text[]) AS richieste(platform_id, slug)
+                ON richieste.platform_id = ac.platform_id
+               AND richieste.slug = ac.slug"""
+        parametri = ([c[0] for c in coppie], [c[1] for c in coppie])
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        blocchi = _blocchi_keyset(conn, f"""
             SELECT ac.platform_id, ac.slug, ac.company_name, ac.country,
                    ac.logo_domain, ac.logo_url, ac.job_count,
                    COALESCE(ac.employees_reg, ac.employees_wd,
@@ -409,18 +452,20 @@ def aziende(dsn: str, campione: int | None = None) -> int:
                    ad.founded, ad.hq_latitude, ad.hq_longitude,
                    ac.employees_reg, ac.employees_wd, ac.employees_site,
                    ac.employees_self, ac.industry_mix_share, ad.founded_da,
-                   ac.pdl_size
-              FROM ats_companies ac
+                   ac.pdl_size, ac.id
+              FROM ats_companies ac{join_campione}
               LEFT JOIN company_domains cd ON cd.domain = ac.logo_domain
-              LEFT JOIN aziende_dettagli ad ON ad.company_id = ac.id""")
+              LEFT JOIN aziende_dettagli ad ON ad.company_id = ac.id""",
+            "WHERE true", parametri, chiave="ac.id", indice_id=-1)
         arricchite = {}
-        for r in cur:
-            key = f"{r[0]}\0{r[1]}"
-            if key in archivio:
-                arricchite[key] = r
+        for blocco in blocchi:
+            for r in blocco:
+                key = f"{r[0]}\0{r[1]}"
+                if key in archivio:
+                    arricchite[key] = r
 
     for key, canon in archivio.items():
-        r = list(arricchite.get(key) or [None] * 49)
+        r = list(arricchite.get(key) or [None] * 50)
         r[0], r[1] = canon["ats"], canon["company_slug"]
         cime = canon["top_skills"]
         tec = canon["technologies"]
@@ -530,7 +575,7 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
     n = 0
     chiuse_24h = 0
     soglia_24h = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn, autocommit=True) as conn:
         # 09/10/2026: i contatori della vetrina NON possono venire dal
         # conteggio del file — il giro notturno scrive solo le chiuse
         # degli ultimi 7 giorni (--giorni), e lo storico si misura sul
@@ -542,16 +587,15 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
                                      now() - make_interval(days => 1))
                              FROM ats_jobs WHERE expired_at IS NOT NULL""")
             storico_tot, chiuse_oggi_db = cur.fetchone()
-        with conn.cursor(name="esp_scadute") as cur:
-            cur.itersize = 2000
-            cur.execute(f"""
+        blocchi = _blocchi_keyset(conn, """
                 SELECT id, title, platform_id, slug, url, country, city,
                        lang, seniority, posted_at, expired_at,
                        COALESCE(created_at, posted_at, fetched_at)
-                  FROM ats_jobs
-                 WHERE expired_at IS NOT NULL {filtro}""",
-                (giorni,) if giorni else None)
-            for r in cur:
+                  FROM ats_jobs""",
+            f"WHERE expired_at IS NOT NULL {filtro}",
+            (giorni,) if giorni else (), chiave="id")
+        for blocco in blocchi:
+            for r in blocco:
                 f.write(_riga(
                     id=str(r[0]), title=pulito(r[1]), ats=r[2], company_slug=r[3],
                     url=r[4], country=r[5], city=r[6], language=r[7],
@@ -646,14 +690,27 @@ def _salva_cursore(conn, adesso: dt.datetime) -> None:
         )
 
 
-def flusso(dsn: str, *, dry_run: bool = False) -> dict:
-    """Il delta feed: offerte nuove, aggiornate e chiuse dall'ultimo giro.
+def _blocchi_delta_keyset(conn, select: str, where: str, params=(), *,
+                          chiave: str, dimensione: int = 2000):
+    dopo = None
+    while True:
+        seguito = f" AND ({chiave}, j.id) > (%s, %s)" if dopo is not None else ""
+        valori = (*params, *(dopo or ()), dimensione)
+        with conn.cursor() as cur:
+            cur.execute(
+                f"{select} {where}{seguito} "
+                f"ORDER BY {chiave}, j.id LIMIT %s", valori)
+            righe = cur.fetchall()
+        if not righe:
+            break
+        yield [r[2:] for r in righe]
+        if len(righe) < dimensione:
+            break
+        dopo = righe[-1][:2]
 
-    Gli aggiornamenti portano la stessa fotografia completa dell'export
-    attive e il loro `updated_at`, non soltanto il campo cambiato. Ogni
-    query ha anche un limite superiore: il cursore non puo' saltare un
-    evento arrivato mentre il file era in scrittura.
-    """
+
+def flusso(dsn: str, *, dry_run: bool = False) -> dict:
+    """Delta in pagine keyset autocommit, con cutoff stabile e cursore atomico."""
     cartella = f"{CARTELLA}/flusso"
     if not dry_run:
         os.makedirs(cartella, exist_ok=True)
@@ -661,12 +718,8 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
     try:
         with open(cursore_file) as f:
             da = json.load(f)["t"]
-    except Exception:                                # noqa: BLE001
-        da = (dt.datetime.now(dt.UTC)
-              - dt.timedelta(minutes=15)).isoformat()
-    adesso = dt.datetime.now(dt.UTC)
-    marca = adesso.strftime("%Y%m%d-%H%M%S")
-    percorso = f"{cartella}/novita-{marca}.jsonl.gz"
+    except Exception:  # noqa: BLE001
+        da = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=15)).isoformat()
     stats = {
         "nuove": 0,
         "aggiornate": 0,
@@ -675,9 +728,15 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         "hash_immutati": 0,
     }
     hash_batch: list[tuple] = []
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(dsn, autocommit=True)
     output = None
+    percorso = None
     try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT now()")
+            cutoff_ts = cur.fetchone()[0]
+        marca = cutoff_ts.strftime("%Y%m%d-%H%M%S")
+        percorso = f"{cartella}/novita-{marca}.jsonl.gz"
         output = (
             nullcontext(_NullOutput())
             if dry_run
@@ -687,17 +746,21 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         da = _leggi_cursore(conn, da)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        bloccate = _chiusure_massive_delta(conn, da, adesso)
+        bloccate = _chiusure_massive_delta(conn, da, cutoff_ts)
         if bloccate:
             dettaglio = ", ".join(f"{p}: {n}/{tot}" for p, n, tot in bloccate)
             raise RuntimeError(f"Delta fermo: chiusure massive {dettaglio}")
-        with conn.cursor(name="fl_nuove") as cur:
-            cur.itersize = 2000
-            cur.execute(f"""{_ATTIVE_SELECT}
-                 WHERE j.created_at > %s::timestamptz
-                   AND j.created_at <= %s::timestamptz
-                   AND j.expired_at IS NULL""", (da, adesso))
-            for r in cur:
+
+        chiave = "j.created_at"
+        select = _ATTIVE_SELECT.replace(
+            "SELECT ", f"SELECT {chiave}, j.id, ", 1)
+        blocchi = _blocchi_delta_keyset(
+            conn, select,
+            "WHERE j.created_at > %s::timestamptz "
+            "AND j.created_at <= %s::timestamptz AND j.expired_at IS NULL",
+            (da, cutoff_ts), chiave=chiave)
+        for blocco in blocchi:
+            for r in blocco:
                 record = _riga_attiva(r, bench, proiezione)
                 f.write(_riga(event="new", **record))
                 stats["nuove"] += 1
@@ -706,24 +769,24 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                     hash_batch.append((str(record["id"]), digest, True, True))
                 if len(hash_batch) >= 1000:
                     _salva_hash(conn, hash_batch)
-        with conn.cursor(name="fl_aggiornate") as cur:
-            cur.itersize = 2000
-            cur.execute(f"""{_ATTIVE_SELECT}
-                 WHERE j.content_updated_at > %s::timestamptz
-                   AND j.content_updated_at <= %s::timestamptz
-                   AND COALESCE(j.created_at, j.posted_at, j.fetched_at)
-                       <= %s::timestamptz
-                   AND j.expired_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM ats_jobs d
-                                    WHERE d.duplicate_key = j.duplicate_key
-                                      AND j.duplicate_key IS NOT NULL
-                                      AND d.expired_at IS NULL
-                                      AND (COALESCE(d.created_at, d.posted_at,
-                                                    d.fetched_at), d.id)
-                                          < (COALESCE(j.created_at, j.posted_at,
-                                                      j.fetched_at), j.id))""",
-                        (da, adesso, da))
-            for r in cur:
+
+        chiave = "j.content_updated_at"
+        select = _ATTIVE_SELECT.replace(
+            "SELECT ", f"SELECT {chiave}, j.id, ", 1)
+        blocchi = _blocchi_delta_keyset(
+            conn, select,
+            "WHERE j.content_updated_at > %s::timestamptz "
+            "AND j.content_updated_at <= %s::timestamptz "
+            "AND COALESCE(j.created_at, j.posted_at, j.fetched_at) "
+            "<= %s::timestamptz AND j.expired_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM ats_jobs d "
+            "WHERE d.duplicate_key = j.duplicate_key "
+            "AND j.duplicate_key IS NOT NULL AND d.expired_at IS NULL "
+            "AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id) "
+            "< (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))",
+            (da, cutoff_ts, da), chiave=chiave)
+        for blocco in blocchi:
+            for r in blocco:
                 record = _riga_attiva(r, bench, proiezione)
                 precedente = r[52] if len(r) > 52 else None
                 decisione = valuta_updated(precedente, record)
@@ -742,31 +805,35 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                     stats["aggiornate"] += 1
                 if len(hash_batch) >= 1000:
                     _salva_hash(conn, hash_batch)
-            if not dry_run:
-                _salva_hash(conn, hash_batch)
-        with conn.cursor(name="fl_chiuse") as cur:
-            cur.itersize = 2000
-            cur.execute("""
-                SELECT id, title, platform_id, slug, url, country,
-                       posted_at, expired_at
-                  FROM ats_jobs
-                 WHERE expired_at > %s::timestamptz
-                   AND expired_at <= %s::timestamptz""", (da, adesso))
-            for r in cur:
+        if not dry_run:
+            _salva_hash(conn, hash_batch)
+
+        chiave = "j.expired_at"
+        select = """SELECT j.expired_at, j.id, j.id, j.title, j.platform_id,
+                           j.slug, j.url, j.country, j.posted_at, j.expired_at
+                      FROM ats_jobs j"""
+        blocchi = _blocchi_delta_keyset(
+            conn, select,
+            "WHERE j.expired_at > %s::timestamptz "
+            "AND j.expired_at <= %s::timestamptz",
+            (da, cutoff_ts), chiave=chiave)
+        for blocco in blocchi:
+            for r in blocco:
                 f.write(_riga(
                     event="closed", id=str(r[0]), title=pulito(r[1]), ats=r[2],
                     company_slug=r[3], url=r[4], country=r[5],
                     posted_at=r[6], closed_at=r[7]))
                 stats["chiuse"] += 1
+
         output.__exit__(None, None, None)
+        output = None
         if not dry_run:
             os.replace(percorso + ".tmp", percorso)
-            _salva_cursore(conn, adesso)
-            conn.commit()
+            _salva_cursore(conn, cutoff_ts)
     except Exception as exc:
         if output is not None:
             output.__exit__(type(exc), exc, exc.__traceback__)
-        if not dry_run:
+        if not dry_run and percorso is not None:
             try:
                 os.remove(percorso + ".tmp")
             except OSError:
@@ -776,7 +843,6 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         conn.close()
     log.info("flusso %s%s: %s", marca, " dry-run" if dry_run else "", stats)
     return stats
-
 
 def main(argv: list[str] | None = None) -> int:
     import argparse

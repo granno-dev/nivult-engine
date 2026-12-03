@@ -229,6 +229,17 @@ def _filtri(**coppie) -> dict:
     return {k: v for k, v in coppie.items() if v is not None}
 
 
+def _motore_jobs(filtri: dict):
+    testuale = any(filtri.get(campo) for campo in ("q", "q_any", "title", "company"))
+    if testuale:
+        if not opensearch.attivo():
+            raise HTTPException(503, "text search temporarily unavailable")
+        return opensearch.offerte
+    if filtri.get("remote_scope") or not opensearch.attivo():
+        return vivo.offerte
+    return opensearch.offerte
+
+
 def _numero_salario(valore: str | None, campo: str) -> float | None:
     if valore is None:
         return None
@@ -306,21 +317,19 @@ def jobs(request: Request, country: str | None = None, category: str | None = No
                              for value in scopes):
             raise HTTPException(400, "remote_scope must use unknown, worldwide, country, state or city")
         remote_scope = ",".join(scopes)
-    motore = vivo.offerte if remote_scope or not opensearch.attivo() else opensearch.offerte
-    risposta = _pagina(
-        motore,
-        _filtri(country=country, category=category, ats=ats, exclude_ats=exclude_ats,
-                seniority=seniority, remote=remote, remote_scope=remote_scope,
-                language=language, q=q,
-                q_any=q_any, title=title, technology=technology, source_type=source_type,
-                company=company, company_slug=company_slug, company_domain=company_domain,
-                city=city, state=state, employment_type=employment_type,
-                department=department, skills=skills, salary_currency=salary_currency,
-                has_salary=(has_salary.strip().lower() == "true"
-                            if has_salary is not None else None),
-                salary_min=minimo, salary_max=massimo,
-                dal=posted_after or dal, posted_before=posted_before),
-        cursor, _limite_con_saldo(cliente, limit, 1))
+    filtri = _filtri(country=country, category=category, ats=ats, exclude_ats=exclude_ats,
+                     seniority=seniority, remote=remote, remote_scope=remote_scope,
+                     language=language, q=q, q_any=q_any, title=title, technology=technology,
+                     source_type=source_type, company=company, company_slug=company_slug,
+                     company_domain=company_domain, city=city, state=state,
+                     employment_type=employment_type, department=department, skills=skills,
+                     salary_currency=salary_currency,
+                     has_salary=(has_salary.strip().lower() == "true"
+                                 if has_salary is not None else None),
+                     salary_min=minimo, salary_max=massimo,
+                     dal=posted_after or dal, posted_before=posted_before)
+    risposta = _pagina(_motore_jobs(filtri), filtri, cursor,
+                       _limite_con_saldo(cliente, limit, 1))
     _addebita(request, cliente, len(risposta["data"]), 1)
     return risposta
 

@@ -70,6 +70,19 @@ assert paese_da_localita('Napoli IT') is None
     subprocess.run([sys.executable, "-c", codice], cwd=root, env=env, check=True)
 
 
+_RSS_SNIPPET = """
+def _rss_bytes():
+    if sys.platform.startswith('linux'):
+        with open('/proc/self/status') as status:
+            for line in status:
+                if line.startswith('VmHWM:'):
+                    return int(line.split()[1]) * 1024
+    import resource
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return rss if sys.platform == 'darwin' else rss * 1024
+"""
+
+
 def test_rss_importer_e_resolver_in_processi_isolati(tmp_path):
     raw = scrivi_fixture(tmp_path / "raw")
     snapshot = tmp_path / "geo.sqlite3"
@@ -77,31 +90,29 @@ def test_rss_importer_e_resolver_in_processi_isolati(tmp_path):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    importer = """
-import resource, sys, tracemalloc
+    importer = _RSS_SNIPPET + """
+import sys, tracemalloc
 from nivult.ats.geonames import costruisci_snapshot
 tracemalloc.start()
 path = costruisci_snapshot(sys.argv[1], sys.argv[2])
 current, peak = tracemalloc.get_traced_memory()
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-rss = rss if sys.platform == 'darwin' else rss * 1024
+rss = _rss_bytes()
 assert peak < 8_000_000 and rss < 64_000_000
 print('GEONAMES_IMPORTER_ISOLATED', {'sqlite_bytes': path.stat().st_size,
-      'tracemalloc_peak_bytes': peak, 'ru_maxrss_bytes': rss})
+      'tracemalloc_peak_bytes': peak, 'rss_bytes': rss})
 """
-    resolver = """
-import resource, sys, tracemalloc
+    resolver = _RSS_SNIPPET + """
+import sys, tracemalloc
 from nivult.ats.geonames import GeoNamesResolver
 tracemalloc.start()
 r = GeoNamesResolver(sys.argv[1])
 for text in ('Napoli IT', 'Naples FL', 'California US', 'Greater London'):
     assert r.resolve(text).status == 'resolved'
 current, peak = tracemalloc.get_traced_memory()
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-rss = rss if sys.platform == 'darwin' else rss * 1024
+rss = _rss_bytes()
 assert peak < 4_000_000 and rss < 64_000_000
 print('GEONAMES_RESOLVER_ISOLATED', {'tracemalloc_peak_bytes': peak,
-      'ru_maxrss_bytes': rss})
+      'rss_bytes': rss})
 """
     first = subprocess.run([sys.executable, "-c", importer, str(raw), str(snapshot)],
                            cwd=root, env=env, check=True, capture_output=True, text=True)

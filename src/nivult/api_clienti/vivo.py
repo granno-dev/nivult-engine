@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -56,7 +57,6 @@ from .dati import (
     _cursore,
     _iso,
     _leggi_cursore,
-    _like,
     _norm_ts,
 )
 
@@ -192,18 +192,6 @@ _DESCR = ("coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', "
           "raw->>'descriptionBody', raw->>'text', "
           "raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v "
           "WHERE length(v) >= 80 LIMIT 1), '')")
-_SEARCH_DOC = ("to_tsvector('simple', j.title || ' ' || "
-               "COALESCE(NULLIF(j.raw->>'description', ''), "
-               "NULLIF(j.raw->>'content', ''), NULLIF(j.raw->>'descriptionHtml', ''), "
-               "NULLIF(j.raw->>'descriptionPlain', ''), NULLIF(j.raw->>'externalDescription', ''), "
-               "NULLIF(j.raw->>'jobDescription', ''), NULLIF(j.raw->>'job_description', ''), "
-               "NULLIF(j.raw->>'Job_Description', ''), NULLIF(j.raw->>'body', ''), "
-               "NULLIF(j.raw->>'content_html', ''), NULLIF(j.raw->>'description_html', ''), "
-               "NULLIF(j.raw->>'descriptionBody', ''), NULLIF(j.raw->>'text', ''), "
-               "NULLIF(j.raw->'_jobposting'->>'description', ''), "
-               "NULLIF(j.raw->>'ShortDescriptionStr', ''), ''))")
-
-
 def _token(valore, trasforma=None) -> list[str]:
     token = [v.strip() for v in str(valore).split(",") if v.strip()]
     return [trasforma(v) if trasforma else v for v in token]
@@ -312,10 +300,6 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
         if valori:
             dove.append("(j.platform_id IS NULL OR NOT j.platform_id = ANY(%(exclude_ats)s))")
             par["exclude_ats"] = valori
-    if filtri.get("company"):
-        dove.append("to_tsvector('simple', coalesce((" + COMPANY_SQL + "), '')) "
-                    "@@ plainto_tsquery('simple', %(company)s)")
-        par["company"] = str(filtri["company"])
     if filtri.get("has_salary") is not None:
         condizione = "(j.salary_min IS NOT NULL OR j.salary_max IS NOT NULL)"
         dove.append(condizione if filtri["has_salary"] else f"NOT {condizione}")
@@ -325,57 +309,10 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
     if filtri.get("salary_max") is not None:
         dove.append("j.salary_max <= %(salary_max)s")
         par["salary_max"] = float(filtri["salary_max"])
-    if filtri.get("q"):
-        if portale:
-            titolo_sicuro = ("CASE WHEN NULLIF(btrim((" + COMPANY_SQL + ")), '') IS NULL "
-                             "THEN '' ELSE "
-                             "replace(lower(coalesce(j.title, '')), lower((" + COMPANY_SQL
-                             + ")), 'hidden company') END")
-            dove.append("to_tsvector('simple', " + titolo_sicuro
-                        + ") @@ plainto_tsquery('simple', %(q)s)")
-            dove.append("((" + COMPANY_SQL + ") IS NULL OR (" + COMPANY_SQL
-                        + ") NOT ILIKE %(q_company)s ESCAPE '\\')")
-            par["q_company"] = _like(str(filtri["q"]))
-            q_normalizzato = "".join(c for c in str(filtri["q"]).lower()
-                                     if c.isascii() and c.isalnum())
-            if len(q_normalizzato) >= 3:
-                dove.append("((" + COMPANY_SQL + ") IS NULL OR regexp_replace(lower(("
-                            + COMPANY_SQL + ")), '[^a-z0-9]+', '', 'g') "
-                            "NOT ILIKE %(q_brand)s ESCAPE '\\')")
-                dove.append("(co.site_domain IS NULL OR regexp_replace("
-                            "lower(co.site_domain), '[^a-z0-9]+', '', 'g') "
-                            "NOT ILIKE %(q_brand)s ESCAPE '\\')")
-                par["q_brand"] = _like(q_normalizzato)
-        elif filtri.get("_demo_wave3"):
-            dove.append("(coalesce(j.title, '') ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
-                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
-            par["q_testo"] = _like(str(filtri["q"]))
-        else:
-            dove.append(f"({_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)"
-                        " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
-                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
-            par["q_testo"] = _like(str(filtri["q"]))
-        par["q"] = str(filtri["q"])
-    if filtri.get("title"):
-        dove.append("to_tsvector('simple', coalesce(j.title, '')) "
-                    "@@ plainto_tsquery('simple', %(title)s)")
-        par["title"] = str(filtri["title"])
-    if filtri.get("q_any"):
-        keywords = _token(filtri["q_any"])
-        if len(keywords) > 15:
-            raise ValueError("q_any accepts at most 15 comma-separated keywords")
-        alternative = []
-        for i, keyword in enumerate(keywords):
-            nome = f"q_any_{i}"
-            alternative.append(f"{_SEARCH_DOC} @@ plainto_tsquery('simple', %({nome})s)")
-            par[nome] = keyword
-        if alternative:
-            dove.append("(" + " OR ".join(alternative) + ")")
+    if filtri.get("q_any") and len(_token(filtri["q_any"])) > 15:
+        raise ValueError("q_any accepts at most 15 comma-separated keywords")
+    if any(filtri.get(campo) for campo in ("q", "q_any", "title", "company")):
+        raise psycopg.OperationalError("OpenSearch is required for text search")
     if filtri.get("technology"):
         valori = _token(filtri["technology"], str.lower)
         _keyword_sql(dove, par, "technology", "tr.tecnologia", valori and ",".join(valori))
@@ -418,22 +355,48 @@ def completa_titoli_portale(righe: list[dict]) -> list[dict]:
 
 def cerca_portale(filtri: dict, cursore: str | None,
                   limite: int = 20) -> tuple[list[dict], str | None, int | None]:
-    """Ricerca nel titolo redatto, senza un COUNT integrale costoso."""
-    filtri = filtri or {}
+    """Ricerca OpenSearch nel titolo, con redazione del nome aziendale."""
+    from . import opensearch
+
+    if not opensearch.attivo():
+        raise psycopg.OperationalError("OpenSearch is required for portal text search")
+    filtri = dict(filtri or {})
+    q = str(filtri.pop("q"))
+    filtri["title"] = q
     limite = max(1, min(int(limite or 20), 20))
-    righe, prossimo = offerte(filtri, cursore, limite, portale=True)
-    return ([{"id": r["id"], "title": r["title"], "country": r.get("country"),
-              "city": r.get("city"), "seniority": r.get("seniority"),
-              "remote": r.get("remote"), "category": r.get("category"),
-              "posted_at": r.get("posted_at"),
-              "employment_type": r.get("employment_type"),
-              "language": r.get("language"),
-              "languages_required": list(r.get("languages_required") or []),
-              "technologies": list(r.get("technologies") or []),
-              "ats": r.get("ats"), "company": r.get("company"),
-              "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
-              "company_domain": r.get("company_domain")}
-             for r in righe], prossimo, None)
+    righe, prossimo = opensearch.offerte(filtri, cursore, limite)
+    q_fold = q.casefold()
+    q_normalizzato = "".join(c for c in q_fold if c.isascii() and c.isalnum())
+    termini = [parte for parte in re.split(r"\W+", q_fold) if parte]
+    out = []
+    for r in righe:
+        company = str(r.get("company") or "").strip()
+        domain = str(r.get("company_domain") or "").strip()
+        if company and q_fold in company.casefold():
+            continue
+        if len(q_normalizzato) >= 3:
+            company_normalizzato = "".join(c for c in company.casefold() if c.isalnum())
+            domain_normalizzato = "".join(c for c in domain.casefold() if c.isalnum())
+            if (q_normalizzato in company_normalizzato
+                    or q_normalizzato in domain_normalizzato):
+                continue
+        title = str(r.get("title") or "")
+        if company:
+            title = re.sub(re.escape(company), "hidden company", title, flags=re.IGNORECASE)
+        if termini and not all(termine in title.casefold() for termine in termini):
+            continue
+        out.append({"id": r["id"], "title": title, "country": r.get("country"),
+                    "city": r.get("city"), "seniority": r.get("seniority"),
+                    "remote": r.get("remote"), "category": r.get("category"),
+                    "posted_at": r.get("posted_at"),
+                    "employment_type": r.get("employment_type"),
+                    "language": r.get("language"),
+                    "languages_required": list(r.get("languages_required") or []),
+                    "technologies": list(r.get("technologies") or []),
+                    "ats": r.get("ats"), "company": r.get("company"),
+                    "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
+                    "company_domain": r.get("company_domain")})
+    return out, prossimo, None
 
 
 def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
@@ -586,7 +549,7 @@ def offerte(filtri: dict, cursore: str | None,
     # niente espansione JSONB e niente ordinamento di tutti i candidati.
     serve_azienda = portale or filtri.get("_demo_wave3") or any(
         filtri.get(campo) is not None for campo in (
-            "source_type", "company", "company_domain", "q"))
+            "source_type", "company", "company_domain"))
     join_azienda = ("LEFT JOIN ats_companies co ON co.platform_id = j.platform_id "
                     "AND co.slug = j.slug" if serve_azienda else "")
     distinta = "DISTINCT " if con_tecnologia else ""
@@ -595,9 +558,6 @@ def offerte(filtri: dict, cursore: str | None,
                       LEFT JOIN job_classifications x ON x.job_id = j.id
                       {join_azienda}
                      WHERE {dove}"""
-    if filtri.get("q"):
-        selezione = f"""WITH matched AS MATERIALIZED ({selezione})
-                        SELECT id, posted_at FROM matched"""
     with _conn(statement_timeout_ms) as conn:
         chiavi = conn.execute(
             f"""{selezione}

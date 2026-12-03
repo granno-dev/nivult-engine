@@ -19,6 +19,9 @@ class CursorVuoto:
     def __iter__(self):
         return iter(())
 
+    def fetchall(self):
+        return []
+
 
 class ConnessioneFinta:
     def __enter__(self):
@@ -46,7 +49,8 @@ def test_aziende_preserva_vetrina_esistente(tmp_path, monkeypatch):
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps(iniziale))
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path))
     monkeypatch.setattr(esporta, "carica_indice", lambda _path: {})
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda _dsn: ConnessioneFinta())
+    monkeypatch.setattr(
+        esporta.psycopg, "connect", lambda _dsn, **_kwargs: ConnessioneFinta())
 
     assert esporta.aziende("dsn-finto") == 0
 

@@ -9,6 +9,8 @@ from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
+import psycopg
+
 from . import dati, opensearch, vivo
 from .explorer import clean_company_name
 
@@ -556,8 +558,13 @@ def jobs(params) -> dict:
 
 
 def _load_jobs(filters: dict) -> dict:
-    wave3_path = bool(filters.get("remote_scope") or filters.get("geoname_id"))
-    if wave3_path:
+    if filters.get("q"):
+        if filters.get("geoname_id"):
+            raise psycopg.OperationalError("geoname text search requires OpenSearch geo support")
+        rows, has_more = opensearch.demo_jobs(filters, filters["limit"])
+        return _payload("jobs", filters, rows, has_more,
+                        dati._demo_snapshot_date(), "opensearch_direct")
+    if filters.get("remote_scope") or filters.get("geoname_id"):
         rows, has_more, snapshot_date = vivo.demo_jobs(filters, filters["limit"])
         return _payload("jobs", filters, rows, has_more, snapshot_date, "postgres_wave3")
     rows, has_more = opensearch.demo_jobs(filters, filters["limit"])

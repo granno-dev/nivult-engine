@@ -1,11 +1,14 @@
+import json
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
+import psycopg
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from nivult.api import app as app_module
-from nivult.api_clienti import chiavi, dati, opensearch, v1
+from nivult.api_clienti import chiavi, dati, opensearch, opensearch_sync, v1, vivo
 
 
 def _client(saldo=500, quota=500, status="trialing", subscription_id=None):
@@ -113,7 +116,7 @@ def test_bulk_requires_active_scale_and_scheduled_cancel_respects_period_end():
     active = {"monthly_tier": 500_000, "subscription_status": "active",
               "creem_subscription_id": "sub"}
     v1._richiedi_volume(active, 500_000, "bulk")
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(HTTPException) as exc:
         v1._richiedi_volume({**active, "monthly_tier": 100_000},
                             500_000, "bulk")
     assert exc.value.status_code == 403
@@ -123,7 +126,7 @@ def test_bulk_requires_active_scale_and_scheduled_cancel_respects_period_end():
                  "current_period_end": future}
     v1._richiedi_volume(scheduled, 500_000, "bulk")
     expired = {**scheduled, "current_period_end": future - timedelta(days=3)}
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(HTTPException) as exc:
         v1._richiedi_volume(expired, 500_000, "bulk")
     assert exc.value.status_code == 403
 
@@ -446,3 +449,67 @@ def test_production_app_registers_rapidapi_billing_middleware():
     app = app_module.create_app()
     assert any(middleware.kwargs.get("dispatch") is v1.billing_rapidapi
                for middleware in app.user_middleware)
+
+
+def test_remote_scope_senza_testo_resta_su_postgres(monkeypatch):
+    monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    assert v1._motore_jobs({"remote_scope": "worldwide"}) is vivo.offerte
+
+
+def test_remote_scope_con_q_usa_opensearch(monkeypatch):
+    monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    assert v1._motore_jobs({"remote_scope": "worldwide", "q": "python"}) is opensearch.offerte
+
+
+def test_q_senza_opensearch_fallisce_senza_fallback_postgres(monkeypatch):
+    monkeypatch.setattr(opensearch, "attivo", lambda: False)
+    with pytest.raises(HTTPException) as exc:
+        v1._motore_jobs({"q": "python"})
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("filters", [
+    {"q": "python"}, {"q_any": "python"}, {"title": "python"}, {"company": "acme"},
+])
+def test_vivo_testo_non_apre_connessioni_postgres(monkeypatch, filters):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("PostgreSQL non deve essere raggiunto")
+
+    monkeypatch.setattr(vivo, "_conn", forbidden)
+    with pytest.raises(psycopg.OperationalError, match="OpenSearch is required"):
+        vivo.offerte(filters, None, 10)
+
+
+def test_opensearch_filtra_remote_scope():
+    query = opensearch._query({"remote_scope": "Worldwide,country"})
+    assert {"terms": {"remote_scope": ["worldwide", "country"]}} in query["bool"]["filter"]
+
+
+def test_mapping_e_sync_includono_remote_scope(monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    for versione in ("v2", "v3"):
+        mapping = json.loads((root / f"deploy/opensearch/jobs-index-{versione}.json").read_text())
+        assert mapping["mappings"]["properties"]["remote_scope"]["type"] == "keyword"
+
+    monkeypatch.setattr(opensearch_sync.vivo, "_fonti_per_righe", lambda ids: {})
+    monkeypatch.setattr(opensearch_sync.vivo, "_riga_export", lambda row: {"id": str(row["id"])})
+    docs = opensearch_sync._documenti([{"id": "job-1", "remote_scope": "worldwide"}])
+    assert docs["job-1"]["remote_scope"] == "worldwide"
+
+
+def test_portale_q_usa_opensearch_e_redige_il_titolo(monkeypatch):
+    rows = [{"id": "job-1", "title": "Acme Python Engineer", "company": "Acme",
+             "company_domain": "acme.example"}]
+
+    def search(filters, cursor, limit):
+        assert set(filters) == {"title"}
+        return rows, None
+
+    monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    monkeypatch.setattr(opensearch, "offerte", search)
+    monkeypatch.setattr(vivo, "_conn", lambda *args: (_ for _ in ()).throw(
+        AssertionError("PostgreSQL non deve essere raggiunto")))
+    found, cursor, total = vivo.cerca_portale({"q": "python"}, None, 20)
+    assert found[0]["title"] == "hidden company Python Engineer"
+    assert cursor is None and total is None
+    assert vivo.cerca_portale({"q": "acme"}, None, 20)[0] == []

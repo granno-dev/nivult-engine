@@ -87,7 +87,8 @@ def _dominio(valore: str) -> str:
 
 def _query(filtri: dict) -> dict:
     bool_query = {"filter": []}
-    for campo in ("country", "category", "ats", "seniority", "language", "remote"):
+    for campo in ("country", "category", "ats", "seniority", "language", "remote",
+                  "remote_scope"):
         if filtri.get(campo) is not None:
             valore = filtri[campo]
             if campo == "remote" and isinstance(valore, bool):
@@ -186,6 +187,8 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
         filters.append(_keyword("ats", filtri["ats"]))
     if filtri.get("remote"):
         filters.append(_keyword("remote", filtri["remote"]))
+    if filtri.get("remote_scope"):
+        filters.append(_keyword("remote_scope", filtri["remote_scope"]))
     if filtri.get("technologies"):
         filters.append(_keyword("technologies", ",".join(filtri["technologies"])))
     if filtri.get("posted_after"):

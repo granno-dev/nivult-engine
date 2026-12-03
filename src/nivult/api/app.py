@@ -1980,6 +1980,9 @@ def create_app() -> FastAPI:
                     _dati.cerca_portale, filtri, cursore, limite)
         except ValueError as exc:
             raise HTTPException(400, "invalid filters or cursor") from exc
+        except (psycopg.OperationalError, psycopg.InterfaceError,
+                psycopg.errors.QueryCanceled) as exc:
+            raise HTTPException(503, "portal text search temporarily unavailable") from exc
         righe = await run_in_threadpool(_vivo.completa_titoli_portale, righe)
         riferimenti = [_riferimento(r) for r in righe]
         sue = await run_in_threadpool(_chiavi.rivelate_per_utente, uid, "azienda", riferimenti)

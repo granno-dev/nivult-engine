@@ -407,12 +407,8 @@ def _ids(rows):
     ({"seniority": "senior"}, ["a"]),
     ({"remote": "hybrid,onsite"}, ["a", "b"]),
     ({"language": "en"}, ["a", "c"]),
-    ({"q": "Python Kubernetes"}, ["a"]),
-    ({"q_any": "Kubernetes,Java"}, ["a", "b"]),
-    ({"title": "Python Engineer"}, ["a"]),
     ({"technology": "python,kubernetes"}, ["a"]),
     ({"source_type": "public_board"}, ["a", "c"]),
-    ({"company": "Acme Analytics"}, ["a", "c"]),
     ({"company_slug": "acme,beta"}, ["a", "b", "c"]),
     ({"company_domain": "https://www.acme.example/path"}, ["a", "c"]),
     ({"city": "Berlin,Paris"}, ["a", "b"]),
@@ -429,9 +425,8 @@ def _ids(rows):
     ({"posted_before": "2026-11-12T00:00:00Z"}, ["b", "c"]),
     ({"exclude_ats": "BUNDESAGENTUR"}, ["b"]),
     ({"ats": "greenhouse,Bundesagentur", "exclude_ats": "bundesagentur"}, ["b"]),
-    ({"q": "Python", "source_type": "public_board", "skills": "python"}, ["a"]),
 ])
-def test_postgres_fallback_matches_every_opensearch_job_filter(pg_vivo, filters, expected):
+def test_postgres_fallback_matches_every_nontext_opensearch_job_filter(pg_vivo, filters, expected):
     rows, cursor = vivo.offerte(filters, None, 10)
     assert _ids(rows) == [pg_vivo[key] for key in expected]
     assert cursor is None
