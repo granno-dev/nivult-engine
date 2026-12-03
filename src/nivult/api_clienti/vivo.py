@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -325,6 +326,9 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
     if filtri.get("salary_max") is not None:
         dove.append("j.salary_max <= %(salary_max)s")
         par["salary_max"] = float(filtri["salary_max"])
+    testuale = any(filtri.get(campo) for campo in ("q", "q_any", "title", "company"))
+    if testuale and not (filtri.get("_demo_wave3") or filtri.get("remote_scope")):
+        raise psycopg.OperationalError("OpenSearch is required for text search")
     if filtri.get("q"):
         if portale:
             titolo_sicuro = ("CASE WHEN NULLIF(btrim((" + COMPANY_SQL + ")), '') IS NULL "
@@ -418,22 +422,48 @@ def completa_titoli_portale(righe: list[dict]) -> list[dict]:
 
 def cerca_portale(filtri: dict, cursore: str | None,
                   limite: int = 20) -> tuple[list[dict], str | None, int | None]:
-    """Ricerca nel titolo redatto, senza un COUNT integrale costoso."""
-    filtri = filtri or {}
+    """Ricerca OpenSearch nel titolo, con redazione del nome aziendale."""
+    from . import opensearch
+
+    if not opensearch.attivo():
+        raise psycopg.OperationalError("OpenSearch is required for portal text search")
+    filtri = dict(filtri or {})
+    q = str(filtri.pop("q"))
+    filtri["title"] = q
     limite = max(1, min(int(limite or 20), 20))
-    righe, prossimo = offerte(filtri, cursore, limite, portale=True)
-    return ([{"id": r["id"], "title": r["title"], "country": r.get("country"),
-              "city": r.get("city"), "seniority": r.get("seniority"),
-              "remote": r.get("remote"), "category": r.get("category"),
-              "posted_at": r.get("posted_at"),
-              "employment_type": r.get("employment_type"),
-              "language": r.get("language"),
-              "languages_required": list(r.get("languages_required") or []),
-              "technologies": list(r.get("technologies") or []),
-              "ats": r.get("ats"), "company": r.get("company"),
-              "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
-              "company_domain": r.get("company_domain")}
-             for r in righe], prossimo, None)
+    righe, prossimo = opensearch.offerte(filtri, cursore, limite)
+    q_fold = q.casefold()
+    q_normalizzato = "".join(c for c in q_fold if c.isascii() and c.isalnum())
+    termini = [parte for parte in re.split(r"\W+", q_fold) if parte]
+    out = []
+    for r in righe:
+        company = str(r.get("company") or "").strip()
+        domain = str(r.get("company_domain") or "").strip()
+        if company and q_fold in company.casefold():
+            continue
+        if len(q_normalizzato) >= 3:
+            company_normalizzato = "".join(c for c in company.casefold() if c.isalnum())
+            domain_normalizzato = "".join(c for c in domain.casefold() if c.isalnum())
+            if (q_normalizzato in company_normalizzato
+                    or q_normalizzato in domain_normalizzato):
+                continue
+        title = str(r.get("title") or "")
+        if company:
+            title = re.sub(re.escape(company), "hidden company", title, flags=re.IGNORECASE)
+        if termini and not all(termine in title.casefold() for termine in termini):
+            continue
+        out.append({"id": r["id"], "title": title, "country": r.get("country"),
+                    "city": r.get("city"), "seniority": r.get("seniority"),
+                    "remote": r.get("remote"), "category": r.get("category"),
+                    "posted_at": r.get("posted_at"),
+                    "employment_type": r.get("employment_type"),
+                    "language": r.get("language"),
+                    "languages_required": list(r.get("languages_required") or []),
+                    "technologies": list(r.get("technologies") or []),
+                    "ats": r.get("ats"), "company": r.get("company"),
+                    "company_slug": r.get("company_slug"), "source_type": r.get("source_type"),
+                    "company_domain": r.get("company_domain")})
+    return out, prossimo, None
 
 
 def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
