@@ -161,7 +161,8 @@ def test_salute_opensearch_green_e_worker_attivi(monkeypatch):
 
 
 def test_nightly_non_ha_runner_generale_attivo():
-    testo = Path("/opt/nivult/engine/deploy/ats-nightly.sh").read_text().splitlines()
+    root = Path(__file__).resolve().parents[1]
+    testo = (root / "deploy/ats-nightly.sh").read_text().splitlines()
     attive = [line for line in testo if not line.lstrip().startswith("#")]
     assert any("nivult.ats.runner --schema" in line for line in attive)
     assert not any("--thread 6 --limite 5000" in line for line in attive)

@@ -30,6 +30,8 @@ class Cursor:
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params))
+        if sql == "SELECT now()":
+            self.one = (datetime(2026, 12, 3, tzinfo=UTC),)
         return self
 
     def executemany(self, sql, batch):
@@ -75,6 +77,17 @@ class Connection:
 
     def close(self):
         self.closed += 1
+
+
+@pytest.fixture(autouse=True)
+def _pagine_delta_finte(monkeypatch):
+    def pagine(conn, _select, _where, _params, *, chiave, **_kwargs):
+        righe = conn.new if chiave == "j.created_at" else conn.updated \
+            if chiave == "j.content_updated_at" else []
+        if righe:
+            yield righe
+
+    monkeypatch.setattr(esporta, "_blocchi_delta_keyset", pagine)
 
 
 def _row(hash_precedente=None, title="Data Engineer"):
@@ -126,7 +139,7 @@ def _row(hash_precedente=None, title="Data Engineer"):
 
 def test_flusso_dry_run_crea_baseline_logica_senza_effetti(tmp_path, monkeypatch):
     conn = Connection(updated=[_row()])
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: conn)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: conn)
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
 
     stats = esporta.flusso("postgresql://local-test", dry_run=True)
@@ -227,11 +240,11 @@ def test_hash_filtra_gli_update_prima_del_caricamento_delta(tmp_path):
 def test_new_inizializza_hash_e_primo_update_viene_pubblicato(tmp_path, monkeypatch):
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
     prima = Connection(new=[_row()])
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: prima)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: prima)
 
     stats_new = esporta.flusso("postgresql://local-test")
     assert stats_new["nuove"] == 1
-    assert prima.commits == 1
+    assert prima.commits == 0
     hash_sql = [
         (sql, params)
         for cur in prima.cursors
@@ -242,18 +255,18 @@ def test_new_inizializza_hash_e_primo_update_viene_pubblicato(tmp_path, monkeypa
     hash_salvato = hash_sql[0][1][0][1]
 
     seconda = Connection(updated=[_row(hash_salvato, title="Senior Data Engineer")])
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: seconda)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: seconda)
     stats_update = esporta.flusso("postgresql://local-test")
 
     assert stats_update["aggiornate"] == 1
     assert stats_update["hash_baseline"] == 0
-    assert seconda.commits == 1
+    assert seconda.commits == 0
 
 
-def test_errore_pubblicazione_non_committa_hash(tmp_path, monkeypatch):
+def test_errore_pubblicazione_chiude_connessione_e_pulisce_tmp(tmp_path, monkeypatch):
     conn = Connection(updated=[_row("hash-precedente", title="Changed")])
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: conn)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: conn)
     monkeypatch.setattr(
         esporta.os,
         "replace",
@@ -271,7 +284,7 @@ def test_errore_pubblicazione_non_committa_hash(tmp_path, monkeypatch):
 def test_breaker_delta_blocca_file_e_cursore(tmp_path, monkeypatch):
     conn = Connection()
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: conn)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: conn)
     monkeypatch.setattr(
         esporta,
         "_chiusure_massive_delta",
@@ -300,24 +313,23 @@ def test_update_scadenza_ha_guardia_ottimistica(monkeypatch):
     assert conn.commits == 1
 
 
-def test_commit_fallito_non_avanza_il_cursore_legacy(tmp_path, monkeypatch):
+def test_cursore_fallito_non_avanza_il_cursore_legacy(tmp_path, monkeypatch):
     cartella = tmp_path / "exports" / "flusso"
     cartella.mkdir(parents=True)
     cursore = cartella / "cursore.json"
     cursore.write_text(json.dumps({"t": "2026-11-28T10:00:00Z"}), encoding="utf-8")
     conn = Connection(updated=[_row("hash-precedente", title="Changed")])
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
-    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn: conn)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: conn)
     monkeypatch.setattr(
-        conn,
-        "commit",
-        lambda: (_ for _ in ()).throw(RuntimeError("commit fallito")),
+        esporta,
+        "_salva_cursore",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("cursore fallito")),
     )
 
-    with pytest.raises(RuntimeError, match="commit fallito"):
+    with pytest.raises(RuntimeError, match="cursore fallito"):
         esporta.flusso("postgresql://local-test")
 
     assert json.loads(cursore.read_text(encoding="utf-8"))["t"] == "2026-11-28T10:00:00Z"
+    assert conn.commits == 0
     assert conn.closed == 1
-    sql = "\n".join(call[0] for cur in conn.cursors for call in cur.calls)
-    assert "INSERT INTO ats_delta_state" in sql
