@@ -451,8 +451,10 @@ def test_production_app_registers_rapidapi_billing_middleware():
                for middleware in app.user_middleware)
 
 
-def test_remote_scope_senza_testo_resta_su_postgres(monkeypatch):
+def test_remote_scope_usa_opensearch_e_ripiega_su_postgres(monkeypatch):
     monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    assert v1._motore_jobs({"remote_scope": "worldwide"}) is opensearch.offerte
+    monkeypatch.setattr(opensearch, "attivo", lambda: False)
     assert v1._motore_jobs({"remote_scope": "worldwide"}) is vivo.offerte
 
 

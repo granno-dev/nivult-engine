@@ -19,30 +19,41 @@ export ATS_DATABASE_URL="postgresql://nivult:${POSTGRES_PASSWORD}@127.0.0.1:5432
 cd "$BASE"
 
 POTA=(lever greenhouse workable smartrecruiters ashby breezy recruitee jobsoid recruiterbox niceboard personio)
+
+esegui() {
+  local nome="$1" rc
+  shift
+  "$@" 2>&1 | tail -1
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -ne 0 ]; then
+    printf '%s volano: %s fallito, exit=%s\n' "$(date -Is)" "$nome" "$rc" >&2
+  fi
+  return 0
+}
+
 i=0
 while true; do
   # riscoperta ogni ~ora: la scansione del raw costa, i domini nuovi
   # arrivano col ritmo delle offerte nuove
   if [ $((i % 6)) -eq 0 ]; then
-    "$PY" -m nivult.ats.riscoperta 2>&1 | tail -1 || true
+    esegui riscoperta "$PY" -m nivult.ats.riscoperta
   fi
-  "$PY" -m nivult.ats.risolutore_vanity --limite 250 2>&1 | tail -1 || true
+  esegui vanity "$PY" -m nivult.ats.risolutore_vanity --limite 250
   # il detector (pending e ripasso) e la scoperta jsonld girano sul N5 (operaio-loop.sh):
   # sono crawling a molti thread, e sul server a 4 vCPU hanno portato il carico a 33
   # NAV (Norvegia): feed di eventi dal cursore; le INACTIVE scadono subito,
   # come chiedono i termini d'uso
-  "$PY" -m nivult.ats.servizi_pubblici --nav --limite 3000 2>&1 | tail -1 || true
+  esegui nav "$PY" -m nivult.ats.servizi_pubblici --nav --limite 3000
   # Il rubinetto SmartRecruiters: la vetrina del fornitore mostra sempre le
   # ~96 offerte piu' recenti del mondo con l'identificativo del tenant.
   # Letta ogni giro, enumera nel tempo chi pubblica (07/09/2026).
-  "$PY" scripts/censimento_smartrecruiters.py 2>&1 | tail -1 || true
-  "$PY" -m nivult.ats.mantenimento --expira 2>&1 | tail -1 || true
+  esegui smartrecruiters "$PY" scripts/censimento_smartrecruiters.py
+  esegui expira "$PY" -m nivult.ats.mantenimento --expira
   pid=${POTA[$((i % ${#POTA[@]}))]}
-  "$PY" -m nivult.ats.potatura --piattaforma "$pid" --limite 300 2>&1 \
-    | tail -1 || true
+  esegui "potatura:$pid" "$PY" -m nivult.ats.potatura --piattaforma "$pid" --limite 300
   # il magazzino in tempo reale: nuove e chiuse dall'ultimo giro
   # (legge solo il NOSTRO db: zero richieste esterne, zero rischio ban)
-  "$PY" -m nivult.ats.esporta --flusso 2>&1 | tail -1 || true
+  esegui flusso "$PY" -m nivult.ats.esporta --flusso
   i=$((i + 1))
   sleep 600
 done

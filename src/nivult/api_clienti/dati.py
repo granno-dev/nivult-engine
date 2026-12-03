@@ -190,8 +190,25 @@ def _leggi_cursore(cursore: str) -> list:
         chiave = json.loads(base64.urlsafe_b64decode(cursore.encode()))
     except (binascii.Error, ValueError) as e:
         raise ValueError(f"unreadable cursor: {cursore!r}") from e
-    if not isinstance(chiave, list):
-        raise TypeError(f"unreadable cursor: {cursore!r}")
+    if not isinstance(chiave, list) or len(chiave) not in (2, 3):
+        raise ValueError(f"unreadable cursor: {cursore!r}")
+    if len(chiave) == 2:
+        timestamp, job_id = chiave
+        if timestamp is not None:
+            if not isinstance(timestamp, str):
+                raise ValueError(f"unreadable cursor: {cursore!r}")
+            try:
+                dt.datetime.fromisoformat(timestamp)
+            except ValueError as e:
+                raise ValueError(f"unreadable cursor: {cursore!r}") from e
+        if not isinstance(job_id, str) or not job_id:
+            raise ValueError(f"unreadable cursor: {cursore!r}")
+    else:
+        primo, ats, slug = chiave
+        if isinstance(primo, (dict, list, bool)):
+            raise ValueError(f"unreadable cursor: {cursore!r}")
+        if not all(isinstance(v, str) and v for v in (ats, slug)):
+            raise ValueError(f"unreadable cursor: {cursore!r}")
     return chiave
 
 

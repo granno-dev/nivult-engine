@@ -207,7 +207,7 @@ def _pagina(funzione, filtri: dict, cursore: str | None, limite: int) -> dict:
     except (psycopg.OperationalError, psycopg.InterfaceError) as e:
         logging.getLogger(__name__).exception("database API non disponibile")
         raise HTTPException(503, "database temporarily unavailable") from e
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     return {"data": righe, "next_cursor": prossimo, "count_page": len(righe)}
 
@@ -235,7 +235,7 @@ def _motore_jobs(filtri: dict):
         if not opensearch.attivo():
             raise HTTPException(503, "text search temporarily unavailable")
         return opensearch.offerte
-    if filtri.get("remote_scope") or not opensearch.attivo():
+    if not opensearch.attivo():
         return vivo.offerte
     return opensearch.offerte
 

@@ -430,6 +430,22 @@ class OpenApiTest(unittest.TestCase):
         self.assertEqual((limit["default"], limit["minimum"], limit["maximum"]), (100, 1, 500))
         self.assertIn("capped at 25", self.resolve("#/components/parameters/PageLimit")["description"])
 
+    def test_remote_scope_delta_and_source_id_contract(self):
+        job = OPENAPI["components"]["schemas"]["Job"]["properties"]
+        self.assertIn("remote_scope", job)
+        self.assertEqual(job["job_sources"]["items"]["properties"]["id"]["type"],
+                         ["string", "null"])
+        parameters = OPENAPI["paths"]["/v1/jobs"]["get"]["parameters"]
+        by_name = {parameter["name"]: parameter for parameter in parameters
+                   if "$ref" not in parameter}
+        self.assertIn("OpenSearch when enabled, PostgreSQL otherwise",
+                      by_name["remote_scope"]["description"])
+        for field in ("title", "description", "company name", "company domain", "technologies"):
+            self.assertIn(field, by_name["q_any"]["description"])
+        changes = OPENAPI["paths"]["/v1/changes"]["get"]["description"]
+        for marker in ("At-least-once", "new, updated and closed", "upsert idempotently by id"):
+            self.assertIn(marker, changes)
+
     def test_full_index_export_surface_is_absent(self):
         serialized = json.dumps(OPENAPI)
         self.assertNotIn("/v1/exports/latest", serialized)

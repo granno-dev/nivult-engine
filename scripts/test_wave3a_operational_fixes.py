@@ -109,6 +109,22 @@ def test_flusso_usa_autocommit_e_cutoff_db_per_tutti_i_flussi(monkeypatch, tmp_p
     assert all(params[1] == cutoff for params in finestre)
 
 
+def test_export_coppia_riparte_una_volta_dopo_admin_shutdown(monkeypatch):
+    tentativi = []
+    monkeypatch.setattr(esporta.time, "sleep", lambda _secondi: None)
+
+    def export(_dsn, _campione):
+        tentativi.append(1)
+        if len(tentativi) == 1:
+            raise esporta.psycopg.errors.AdminShutdown("synthetic restart")
+        return 10, 2
+
+    monkeypatch.setattr(esporta, "_esporta_coppia", export)
+
+    assert esporta.esporta_coppia("dsn") == (10, 2)
+    assert len(tentativi) == 2
+
+
 def test_demo_stats_usa_manifest_con_companies_rows(monkeypatch):
     manifest = {
         "date": "2026-12-03", "companies_rows": 42,

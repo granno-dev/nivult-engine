@@ -163,7 +163,10 @@ def test_cors_exposes_credits_charged(monkeypatch):
 def test_cors_exposes_demo_rate_limit_headers(monkeypatch):
     monkeypatch.setenv("CORS_ORIGINS", "https://portal.test")
     monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
-    monkeypatch.setattr(dati, "demo_companies", lambda filters, limit: ([], 0, None))
+    monkeypatch.setattr(demo, "_load_companies", lambda filters: {
+        "data": [], "count_page": 0, "has_more": False,
+        "meta": {"wave3_filters_enabled": False},
+    })
     demo.clear_cache()
     v1._demo_rate_limiter.clear()
     application = app_module.create_app()
@@ -179,31 +182,54 @@ def test_cors_exposes_demo_rate_limit_headers(monkeypatch):
     v1._demo_rate_limiter.clear()
 
 
-def test_remote_scope_is_gated_and_forces_postgres_without_charging_rejections(monkeypatch):
+def test_remote_scope_is_gated_and_uses_opensearch_when_available(monkeypatch):
     client = _client(monkeypatch)
     monkeypatch.setattr(opensearch, "attivo", lambda: True)
     monkeypatch.setattr(chiavi, "addebita_chiave", lambda *args, **kwargs: {})
     monkeypatch.delenv("DEMO_WAVE3_FILTERS_ENABLED", raising=False)
     calls = []
 
-    def postgres(filters, cursor, limit):
+    def search(filters, cursor, limit):
         calls.append((filters, cursor, limit))
         return [{"id": "job-1"}], None
 
-    monkeypatch.setattr(vivo, "offerte", postgres)
-    monkeypatch.setattr(opensearch, "offerte", lambda *args: (_ for _ in ()).throw(
-        AssertionError("remote_scope must not reach OpenSearch")))
+    monkeypatch.setattr(opensearch, "offerte", search)
+    monkeypatch.setattr(vivo, "offerte", lambda *args: (_ for _ in ()).throw(
+        AssertionError("remote_scope must not reach PostgreSQL when OpenSearch is active")))
     rejected = client.get("/v1/jobs?remote_scope=country&limit=25")
     assert rejected.status_code == 400
     assert rejected.headers["X-Credits-Charged"] == "0"
     assert calls == []
     monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "true")
-    response = client.get("/v1/jobs?remote_scope=country,worldwide&limit=25")
+    response = client.get(
+        "/v1/jobs?remote_scope=country,worldwide&technology=excel&limit=25")
     assert response.status_code == 200
     assert calls[0][0]["remote_scope"] == "country,worldwide"
+    assert calls[0][0]["technology"] == "excel"
     assert calls[0][2] == 25
     assert response.headers["X-Credits-Charged"] == "1"
     assert client.get("/v1/jobs?remote_scope=invalid").status_code == 400
+
+
+def test_remote_scope_falls_back_to_postgres_when_opensearch_is_disabled(monkeypatch):
+    monkeypatch.setattr(opensearch, "attivo", lambda: False)
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "true")
+    monkeypatch.setattr(chiavi, "addebita_chiave", lambda *args, **kwargs: {})
+    monkeypatch.setattr(vivo, "offerte", lambda *args: ([], None))
+    response = _client(monkeypatch).get("/v1/jobs?remote_scope=country")
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("opensearch_active", [True, False])
+@pytest.mark.parametrize("payload", [{}, 123, ["bad"]])
+def test_malformed_job_cursor_returns_400_on_both_engines(
+        monkeypatch, opensearch_active, payload):
+    monkeypatch.setattr(opensearch, "attivo", lambda: opensearch_active)
+    monkeypatch.setattr(chiavi, "addebita_chiave", lambda *args, **kwargs: {})
+    cursor = opensearch._cursore(payload)
+    response = _client(monkeypatch).get("/v1/jobs", params={"cursor": cursor})
+    assert response.status_code == 400
+    assert response.headers["X-Credits-Charged"] == "0"
 
 
 def test_companies_forward_ats_and_multiple_technologies_with_limit_25(monkeypatch):

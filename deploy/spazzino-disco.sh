@@ -13,13 +13,14 @@ pesa() { du -sb "$1" 2>/dev/null | cut -f1 || echo 0; }
 rimuovi_se_stale() {
   local f="$1"
   [ -f "$f" ] || return 0
-  [ "$(find "$f" -type f -mtime +1 2>/dev/null)" ] || return 0
+  [ "$(find "$f" -type f -mmin +1440 2>/dev/null)" ] || return 0
   LIBERATI=$((LIBERATI + $(pesa "$f")))
   rm -f "$f" && echo "spazzino: tolto $f"
 }
 
-# 1. export morti a meta' (.tmp piu' vecchi di un giorno)
-for f in /opt/nivult/exports/*.tmp; do
+# 1. export morti a meta' (.tmp piu' vecchi di un giorno), anche negli
+#    staging abbandonati; un .tmp giovane puo' essere ancora attivo.
+for f in /opt/nivult/exports/*.tmp /opt/nivult/exports/.staging-*/*.tmp; do
   rimuovi_se_stale "$f"
 done
 
@@ -32,7 +33,7 @@ for d in /mnt/HC_Volume_106941692/duckdb-tmp /mnt/HC_Volume_106941692/tmp-duckdb
   [ -d "$d" ] || continue
   while IFS= read -r f; do
     rimuovi_se_stale "$f"
-  done < <(find "$d" -type f -mtime +1 2>/dev/null)
+  done < <(find "$d" -type f -mmin +1440 2>/dev/null)
 done
 
 # 3. backup sul volume: mai piu' dei 2 piu' recenti (la staging ora e' su

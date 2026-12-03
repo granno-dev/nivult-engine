@@ -11,7 +11,7 @@
   "tags": [
     { "name": "Jobs", "description": "Search active job postings with filters and cursor pagination." },
     { "name": "Companies", "description": "Company records and employer details." },
-    { "name": "Delta Feed", "description": "New, updated and closed postings since a cursor or timestamp." },
+    { "name": "Delta Feed", "description": "At-least-once new, updated and closed events since a cursor or timestamp; consumers upsert idempotently by job id." },
     { "name": "Account & Coverage", "description": "Credit usage and field-level coverage." },
     { "name": "Public Demo", "description": "Anonymous samples, previews and dataset statistics." }
   ],
@@ -29,10 +29,10 @@
           { "name": "exclude_ats", "in": "query", "schema": { "type": "string", "example": "jsonld,indeed" }, "description": "Source slugs to exclude, with the same bundesagentur normalization as ats. If a slug appears in both parameters, directly or through the alias, exclusion wins." },
           { "name": "seniority", "in": "query", "schema": { "type": "string", "example": "mid,senior" }, "description": "intern, junior, mid, senior, lead or head; comma-separated OR" },
           { "name": "remote", "in": "query", "schema": { "type": "string", "example": "remote,hybrid" }, "description": "remote, hybrid or onsite; comma-separated OR" },
-          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Wave 3 remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true and uses PostgreSQL with a 3000ms statement timeout." },
+          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Normalized remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true. Routing is transparent: OpenSearch when enabled, PostgreSQL otherwise, including combinations with technology or skills." },
           { "name": "language", "in": "query", "schema": { "type": "string", "example": "en,it" }, "description": "Posting language; comma-separated OR" },
           { "name": "q", "in": "query", "schema": { "type": "string", "example": "MBSE SysML" }, "description": "Search title and description, plus company name, company domain and technologies; all full-text terms are required (AND)" },
-          { "name": "q_any", "in": "query", "schema": { "type": "string", "example": "MBSE,SysML,CATIA" }, "description": "At least one comma-separated keyword must match title or description (OR); maximum 15. Can be combined with q." },
+          { "name": "q_any", "in": "query", "schema": { "type": "string", "example": "MBSE,SysML,CATIA" }, "description": "At least one comma-separated keyword must match title, description, company name, company domain or technologies (OR); maximum 15. Can be combined with q." },
           { "name": "title", "in": "query", "schema": { "type": "string", "example": "systems engineer" }, "description": "Full-text search restricted to title; all terms are required (AND)" },
           { "name": "technology", "in": "query", "schema": { "type": "string", "example": "SAP,Teamcenter" }, "description": "Case-insensitive exact match against normalized technologies; comma-separated OR" },
           { "name": "source_type", "in": "query", "schema": { "type": "string", "example": "direct,aggregator" }, "description": "direct, aggregator, staffing or public_board; comma-separated OR. Invalid values return 400." },
@@ -182,7 +182,7 @@
         "summary": "Delta feed: new, updated and closed events",
         "operationId": "changes",
         "tags": ["Delta Feed"],
-        "description": "Delta history costs 1 direct credit per returned event and requires an active Growth subscription or higher with at least 100,000 credits/month. Default retention is seven days, but the effective boundary is metadata-driven.",
+        "description": "At-least-once event log for each delta batch: the same job id can appear as new, updated and closed on the same day. Consumers must upsert idempotently by id and use the latest event state. Delta history costs 1 direct credit per returned event and requires an active Growth subscription or higher with at least 100,000 credits/month. Default retention is seven days, but the effective boundary is metadata-driven.",
         "parameters": [
           { "name": "since", "in": "query", "required": true, "schema": { "type": "string", "format": "date-time" }, "description": "ISO 8601 timestamp within retained history; missing or malformed values return 400" },
           { "$ref": "#/components/parameters/PageLimit" },
@@ -661,7 +661,9 @@
           "location": { "type": ["string", "null"] }, "state": { "type": ["string", "null"] },
           "postal_code": { "type": ["string", "null"] },
           "language": { "type": ["string", "null"] }, "seniority": { "type": ["string", "null"] },
-          "remote": { "type": ["string", "null"] }, "category": { "type": ["string", "null"] },
+          "remote": { "type": ["string", "null"] },
+          "remote_scope": { "type": ["string", "null"], "description": "Normalized remote scope: unknown, worldwide, country, state or city" },
+          "category": { "type": ["string", "null"] },
           "employment_type": { "type": ["string", "null"] }, "department": { "type": ["string", "null"] },
           "description": { "type": ["string", "null"] }, "summary": { "type": ["string", "null"] },
           "summary_source": { "type": ["string", "null"] },
@@ -703,7 +705,7 @@
             "items": {
               "type": "object",
               "properties": {
-                "id": { "type": "string" }, "ats": { "type": ["string", "null"] },
+                "id": { "type": ["string", "null"] }, "ats": { "type": ["string", "null"] },
                 "company_slug": { "type": ["string", "null"] }, "url": { "type": ["string", "null"] },
                 "posted_at": { "type": ["string", "null"] }, "status": { "type": ["string", "null"] }
               }

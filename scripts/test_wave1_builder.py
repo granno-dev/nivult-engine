@@ -10,6 +10,7 @@ from nivult.api_clienti.aggiorna import (
     _carica_nativa,
     _controlla_invarianti,
     _id_raw_mismatch,
+    _sorgenti_export,
     costruisci,
 )
 from nivult.ats.export_quality import aggiorna_indice, azienda_da_indice, indice_nuovo
@@ -91,9 +92,23 @@ def test_builder_preserves_previous_db_on_ghost_and_missing_file(tmp_path):
         costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
     assert db.read_bytes() == before
     os.remove(tmp_path / "aziende-segnali-2026-11-28.jsonl.gz")
-    with pytest.raises((FileNotFoundError, ValueError)):
-        costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
+    meta = costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
+    assert "conservato il db precedente" in meta["stato"]
     assert db.read_bytes() == before
+
+
+def test_stale_ready_manifest_falls_back_to_complete_generation(tmp_path):
+    old_jobs = [job(1)]
+    write_generation(tmp_path, old_jobs, companies_from_jobs(old_jobs), date="2026-11-27")
+    new_jobs = [job(2)]
+    write_generation(tmp_path, new_jobs, companies_from_jobs(new_jobs), date="2026-11-28")
+    os.remove(tmp_path / "aziende-segnali-2026-11-28.jsonl.gz")
+
+    offerte, aziende, manifest = _sorgenti_export(str(tmp_path))
+
+    assert offerte.endswith("offerte-attive-2026-11-27.jsonl.gz")
+    assert aziende.endswith("aziende-segnali-2026-11-27.jsonl.gz")
+    assert manifest == {}
 
 
 def test_native_load_is_staged_and_preserves_verbatim_raw(tmp_path):

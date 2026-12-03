@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 import uuid
 from contextlib import nullcontext
 
@@ -545,7 +546,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
     return n
 
 
-def esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
+def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     global CARTELLA
     radice = CARTELLA
     staging = tempfile.mkdtemp(prefix=".staging-", dir=radice)
@@ -566,6 +567,18 @@ def esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         if os.path.isdir(staging):
             import shutil
             shutil.rmtree(staging)
+
+
+def esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
+    for tentativo in range(2):
+        try:
+            return _esporta_coppia(dsn, campione)
+        except psycopg.errors.AdminShutdown:
+            if tentativo:
+                raise
+            log.warning("PostgreSQL ha chiuso la connessione: nuovo export pulito fra 15s")
+            time.sleep(15)
+    raise AssertionError("unreachable")
 
 
 def scadute(dsn: str, giorni: int | None = None) -> int:

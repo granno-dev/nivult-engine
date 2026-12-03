@@ -275,17 +275,12 @@ def _carica_flusso(con: duckdb.DuckDBPyConnection, cartella: str,
     return n
 
 
-def _carica_copertura(con: duckdb.DuckDBPyConnection, cartella: str) -> dict:
-    """Il manifest di esporta, che dichiara i fill-rate: il cliente li
-    vede in /copertura invece di scoprirli da solo."""
-    try:
-        with open(os.path.join(cartella, "manifest-ultimo.json")) as f:
-            manifest = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return {}
+def _carica_copertura(con: duckdb.DuckDBPyConnection, manifest: dict) -> dict:
+    """Carica i fill-rate dello stesso manifest validato per i file."""
     copertura = manifest.get("coverage") or {}
-    con.executemany("INSERT INTO copertura VALUES (?, ?)",
-                    [(k, float(v)) for k, v in copertura.items()])
+    if copertura:
+        con.executemany("INSERT INTO copertura VALUES (?, ?)",
+                        [(k, float(v)) for k, v in copertura.items()])
     # la copertura delle aziende viaggia nella stessa tabella, col
     # prefisso che la distingue (27/09/2026): `az:domain` ecc.
     copertura_az = manifest.get("coverage_aziende") or {}
@@ -343,6 +338,22 @@ def _manifest(cartella: str) -> dict:
         return {}
 
 
+def _ultima_coppia_valida(cartella: str) -> tuple[str | None, str | None]:
+    candidate = []
+    for offerte in glob.glob(os.path.join(cartella, "offerte-attive-*.jsonl.gz")):
+        nome = os.path.basename(offerte)
+        if not _DATA_RX.search(nome) or "-campione" in nome:
+            continue
+        suffisso = nome.removeprefix("offerte-attive-")
+        aziende = os.path.join(cartella, "aziende-segnali-" + suffisso)
+        if _file_valido(offerte) and _file_valido(aziende):
+            candidate.append((suffisso, offerte, aziende))
+    if not candidate:
+        return None, None
+    _, offerte, aziende = max(candidate)
+    return offerte, aziende
+
+
 def _sorgenti_export(cartella: str) -> tuple[str | None, str | None, dict]:
     manifest = _manifest(cartella)
     files = manifest.get("files") or {}
@@ -352,9 +363,13 @@ def _sorgenti_export(cartella: str) -> tuple[str | None, str | None, dict]:
             if not nome or os.path.basename(nome) != nome:
                 raise ValueError("nome file non sicuro nel manifest")
             return os.path.join(cartella, nome)
-        return (percorso("jobs", "offerte"), percorso("companies", "aziende"), manifest)
-    return (_ultimo(cartella, "offerte-attive"),
-            _ultimo(cartella, "aziende-segnali"), manifest)
+        offerte = percorso("jobs", "offerte")
+        aziende = percorso("companies", "aziende")
+        if _file_valido(offerte) and _file_valido(aziende):
+            return offerte, aziende, manifest
+        log.warning("manifest ready con file assenti o vuoti: cerco una coppia valida")
+    offerte, aziende = _ultima_coppia_valida(cartella)
+    return offerte, aziende, {}
 
 
 def _prepara_tech_actual(con: duckdb.DuckDBPyConnection, *,
@@ -503,7 +518,7 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
             con = duckdb.connect(tmp)
             _configura(con, temp_dir)
             n_flusso = _carica_flusso(con, cartella, flusso_giorni, temp_dir)
-            manifest = _carica_copertura(con, cartella)
+            manifest = _carica_copertura(con, manifest)
             inizio_flusso = dt.datetime.combine(
                 dt.date.today() - dt.timedelta(days=flusso_giorni), dt.time.min,
                 tzinfo=dt.UTC)

@@ -147,5 +147,6 @@ def test_archivio_e_spazzino_hanno_guardie_statiche():
 
     spazzino = (ROOT / "deploy/spazzino-disco.sh").read_text(encoding="utf-8")
     assert "rimuovi_se_stale" in spazzino
-    assert '-type f -mtime +1' in spazzino
+    assert '-type f -mmin +1440' in spazzino
+    assert "/opt/nivult/exports/.staging-*/*.tmp" in spazzino
     assert "rm -rf" not in spazzino
