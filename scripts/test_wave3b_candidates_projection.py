@@ -86,10 +86,10 @@ def test_catalogo_vuoto_preserva_tecnologie_statiche_in_export():
             return []
 
     r = _row()
-    r[30] = ["SAP", "Reggio Emilia"]
+    r[30] = ["SAP", "Salesforce", "Workday", "Reggio Emilia"]
     record = _riga_attiva(r, {}, carica_proiezione(Conn()))
 
-    assert record["technologies"] == ["SAP"]
+    assert record["technologies"] == ["SAP", "Salesforce", "Workday"]
 
 
 def test_riga_legacy_sporca_non_esce_da_bulk_ne_api_live(monkeypatch):

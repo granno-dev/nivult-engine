@@ -57,6 +57,9 @@ SSH_OPTS=(-n -p "$BACKUP_REMOTE_PORT" -i "$BACKUP_SSH_KEY" -o BatchMode=yes -o S
 SB="$BACKUP_REMOTE_USER@$BACKUP_REMOTE_HOST"
 
 cleanup() {
+  if [ -f "$TMP/verify-key.pem" ]; then
+    shred -u "$TMP/verify-key.pem" 2>/dev/null || rm -f "$TMP/verify-key.pem"
+  fi
   rm -rf "$TMP"
   if [ -n "$PART" ]; then
     rclone deletefile "$REMOTE/$PART" >/dev/null 2>&1 || true
@@ -65,7 +68,7 @@ cleanup() {
 trap cleanup EXIT
 
 WAL_KEEP=$(docker exec "$CONTAINER" psql -U "$DB_SUPERUSER" -d nivult_ats -tAc \
-  "SELECT pg_size_bytes(setting) FROM pg_settings WHERE name='wal_keep_size'") \
+  "SELECT pg_size_bytes(setting || 'MB') FROM pg_settings WHERE name='wal_keep_size'") \
   || die "wal_keep_size non leggibile"
 [ "$WAL_KEEP" -ge 4294967296 ] || die "wal_keep_size < 4GB: pg_basebackup -X fetch non sicuro"
 LIBERO=$(ssh "${SSH_OPTS[@]}" "$SB" "df --output=avail -B1 /home" | tail -1 | tr -d ' ') \

@@ -49,6 +49,8 @@ CATALOGO = (
     Technology("sap", "SAP", ("SAP S/4HANA",)),
     Technology("oracle", "Oracle", ("Oracle Database", "Oracle Cloud"), rule="oracle"),
     Technology("snowflake", "Snowflake", ("Snowflake Data Cloud",), rule="snowflake"),
+    Technology("salesforce", "Salesforce"),
+    Technology("workday", "Workday"),
     Technology("phoenix", "Phoenix", ("Apache Phoenix",), rule="phoenix"),
     Technology("cypress", "Cypress", ("Cypress.io",), rule="cypress"),
     Technology(
