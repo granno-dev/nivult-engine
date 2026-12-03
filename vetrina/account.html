@@ -4575,7 +4575,7 @@ window.addEventListener('pageshow', (e) => {
         document.getElementById("hero-aziende").title = f(s.aziende) + " companies";
         document.getElementById("top-aziende").textContent = f(s.aziende);
       }
-      if (s.nuove_24h) document.getElementById("hero-nuove").textContent = "+" + f(s.nuove_24h);
+      if (s.nuove_24h != null) document.getElementById("hero-nuove").textContent = "+" + f(s.nuove_24h);
     }).catch(() => {});
   document.getElementById("cerca-freschezza").textContent = "the index refreshes every morning";
   await verificaGettone();
