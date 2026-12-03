@@ -5,13 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Job board software feeds: 14 platforms covered | Nivult</title>
 <meta name="description" content="Backfill any job board with verified employer postings: per-platform notes on native backfill, import formats and the honest trade-offs.">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <link rel="canonical" href="https://nivult.com/job-board/">
+<link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
 <meta property="og:title" content="Job board software feeds: 14 platforms covered | Nivult">
 <meta property="og:description" content="Backfill any job board with verified employer postings: per-platform notes on native backfill, import formats and the honest trade-offs.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/job-board/">
 <meta property="og:site_name" content="Nivult">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Job board software feeds: 14 platforms covered | Nivult">
+<meta name="twitter:description" content="Backfill any job board with verified employer postings: per-platform notes on native backfill, import formats and the honest trade-offs.">
+<meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
+<meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -36,6 +46,7 @@ tailwind.config = {
 .codebox::-webkit-scrollbar-track { background: transparent; }
 .codebox::-webkit-scrollbar-thumb { background: #33415c; border-radius: 99px; }
 .k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}
+summary::-webkit-details-marker { display:none; }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none !important; } }
 </style>
 <script type="application/ld+json">
@@ -60,24 +71,41 @@ tailwind.config = {
 </script>
 </head>
 <body class="bg-paper text-slate-900 font-sans antialiased">
+<a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-white focus:px-4 focus:py-3 focus:font-bold focus:text-brand-600 focus:shadow-lg">Skip to main content</a>
 
-<nav class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
-  <div class="max-w-7xl mx-auto px-6 h-16 flex items-center gap-8">
-    <a href="/"><img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto"></a>
-    <div class="hidden sm:flex items-center gap-8">
+<nav aria-label="Primary navigation" class="fixed top-0 inset-x-0 z-50 border-b border-slate-900/5 bg-paper/70 backdrop-blur-xl">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 lg:gap-8">
+    <a href="/"><img src="/brand/nivult.svg" alt="Nivult" width="1684" height="512" class="h-6 w-auto"></a>
+    <div class="hidden lg:flex items-center gap-6">
       <a href="/#data" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Data</a>
       <a href="/#changes" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Changes</a>
       <a href="/#coverage" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Coverage</a>
       <a href="/#api" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">API</a>
       <a href="/#pricing" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Pricing</a>
-      <a href="/ats/" class="text-sm font-semibold text-brand-600 hover:text-brand-700 transition">ATS coverage</a>
+      <a href="/ats/" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">ATS coverage</a>
+      <a href="/solutions/" class="text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Solutions</a>
     </div>
     <div class="flex-1"></div>
-    <a href="/account" class="hidden sm:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
-    <a href="/account" class="hidden sm:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
+    <a href="/#query-widget" class="lg:hidden rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-bold text-white">Try live</a>
+    <details class="lg:hidden relative">
+      <summary class="cursor-pointer list-none rounded-lg border border-slate-900/10 bg-white px-3 py-2 text-[12px] font-bold text-slate-600">Menu</summary>
+      <div class="absolute right-0 top-11 w-52 rounded-xl border border-slate-900/10 bg-white p-3 shadow-xl">
+        <a href="/#data" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Data & coverage</a>
+        <a href="/#api" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API</a>
+        <a href="/#pricing" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Pricing</a>
+        <a href="/docs/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">API docs</a>
+        <a href="/ats/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">ATS coverage</a>
+        <a href="/solutions/" class="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-brand-50">Solutions</a>
+        <a href="/account" class="block rounded-lg px-3 py-2 text-sm font-semibold text-brand-600 hover:bg-brand-50">Sign in / trial key</a>
+      </div>
+    </details>
+    <a href="/#query-widget" class="hidden lg:inline-block rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2 text-sm font-bold text-brand-600 hover:bg-brand-100 transition">Try live query</a>
+    <a href="/account" class="hidden lg:inline-block text-sm font-semibold text-slate-500 hover:text-slate-900 transition">Sign in</a>
+    <a href="/account" class="hidden lg:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
 </nav>
 
+<main id="main-content">
 <header class="pt-28 pb-12 relative overflow-hidden">
   <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
   <div class="max-w-6xl mx-auto px-6 relative">
@@ -97,7 +125,7 @@ tailwind.config = {
       </a>
       <a href="/job-board/smartjobboard/" class="lift rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition block">
         <b class="text-[16.5px] font-bold tracking-tight">SmartJobBoard</b>
-        <p class="mt-2.5 text-[13px] text-slate-500 leading-relaxed">A 2008 veteran where backfill is a revenue-share plugin, not your own dataset.</p>
+        <p class="mt-2.5 text-[13px] text-slate-500 leading-relaxed">Backfill here is a revenue-share plugin, not your dataset.</p>
       </a>
       <a href="/job-board/jboardio/" class="lift rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition block">
         <b class="text-[16.5px] font-bold tracking-tight">JBoard</b>
@@ -158,12 +186,13 @@ tailwind.config = {
   </div>
 </section>
 
+</main>
 <footer class="relative overflow-hidden bg-slate-950 text-slate-400">
   <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
   <div class="relative max-w-7xl mx-auto px-6 py-16">
     <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
-        <img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
+        <img src="/brand/nivult.svg" alt="Nivult" width="1684" height="512" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
         <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">The hiring market, measured at the source. Every field carries its provenance.</p>
       </div>
       <div>
@@ -173,6 +202,8 @@ tailwind.config = {
           <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
           <li><a href="/#api" class="hover:text-white transition">API</a></li>
           <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
+          <li><a href="/docs/" class="hover:text-white transition">API docs</a></li>
         </ul>
       </div>
       <div>

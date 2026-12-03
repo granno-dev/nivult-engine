@@ -1,103 +1,300 @@
 {
-  "_come_si_usa": "Una voce per software di job board. Contenuto editoriale scritto a mano e conservativo: native_backfill descrive il backfill nativo in modo onesto (con prezzo solo se pubblico), feed_formats elenca XML/JSON/API solo se documentati. Niente em dash nel copy.",
+  "_come_si_usa": "Contenuto editoriale scritto a mano e conservativo. updated_at governa dateModified e lastmod; source_count serve solo alla rigenerazione offline, mentre il giro con DB usa il conteggio vivo. Gli esempi JSON sono illustrativi e seguono il contratto OpenAPI. Niente em dash nel copy.",
+  "source_count": 77,
   "voci": [
     {
       "slug": "niceboard",
       "name": "Niceboard",
+      "updated_at": "2026-12-02",
       "native_backfill": "Native job backfill is built in and included from the Advanced plan (list price $599/month at the time of writing; the entry Core plan does not include it). The Advanced plan also adds a web scraper and XML import with monthly run limits.",
       "feed_formats": ["XML import", "Web scraper", "Backfill network"],
-      "angle": "The polished favourite of associations and communities, where backfill lives behind the upper plan."
+      "angle": "The polished favourite of associations and communities, where backfill lives behind the upper plan.",
+      "market_fit": "Niceboard fits associations, alumni networks and paid communities that want a polished career centre. Separate member acquisition from inventory quality: redirects fill space, while direct employer postings support repeatable sector and geography coverage for a specialised membership.",
+      "integration_notes": "Plan the XML mapping around the listing fields your theme actually exposes, then confirm import frequency, update behaviour and closure handling with the vendor. Monthly scraper or import allowances are operational limits, not merely pricing details. Keep a stable external identifier in your own integration notes so a refreshed Nivult row updates the intended listing rather than creating a second copy.",
+      "coverage_notes": "Nivult does not claim every employer or every country. It reads supported company boards across multiple ATS platforms, so coverage is strongest where a target niche has identifiable direct career sites. Before replacing native backfill, compare a sample by member sector, country and city; exclude aggregators when your proposition depends on employer-direct inventory.",
+      "normalization_notes": "Map title, company, location and the original URL first. Nivult also supplies normalized country, city, remote status, seniority, employment type, technologies and observed salary when present. Preserve posted_at, first_seen and last_seen in your feed workflow even if Niceboard displays only one date: they make stale-record investigations and closure reconciliation auditable.",
+      "example_ats": "greenhouse",
+      "example_title": "Member Services Manager",
+      "example_country": "GB",
+      "example_city": "London",
+      "example_technologies": ["Salesforce", "Power BI"],
+      "faq_extra": [
+        {"q": "Is Niceboard backfill the same as owning a job feed?", "a": "No. Native backfill is a platform feature with plan and usage conditions. A Nivult feed is a separate data supply that you filter and deliver through the API or JSONL your import process can consume. Confirm which Niceboard fields and update operations are available before designing automation."},
+        {"q": "How should an association test inventory quality?", "a": "Build a small benchmark around member employers, priority professions and locations. Measure direct-source share, duplicate rate, location completeness and how quickly closed roles disappear. That comparison is more informative than the headline number of available jobs, especially for a niche community with a concentrated audience."}
+      ]
     },
     {
       "slug": "smartjobboard",
       "name": "SmartJobBoard",
+      "updated_at": "2026-12-02",
       "native_backfill": "Built-in backfill through aggregator plugins (ZipRecruiter, Jobs2Careers): network jobs render below your native listings, are not stored in your database, redirect to the source on click, and pay you a revenue share. Only one backfill plugin can be active at a time. XML feed importers and an API are available on the platform.",
       "feed_formats": ["XML import", "API (customer)", "Aggregator plugins"],
-      "angle": "A 2008 veteran where backfill is a revenue-share plugin, not your own dataset."
+      "angle": "Backfill here is a revenue-share plugin, not your dataset.",
+      "market_fit": "SmartJobBoard suits operators balancing their own employer listings with supplemental network inventory. Its model is useful for general and regional boards, but a vertical publisher should distinguish revenue-share widgets from searchable records under its control. That distinction affects SEO, filtering and whether sales teams can promise a client consistent coverage in a defined market.",
+      "integration_notes": "Because network jobs are not ordinary database listings, decide which route each inventory class should take before importing. Use the documented XML importer or customer API for owned feed records, and verify update, expiration and field-mapping behaviour. Keep aggregator plugins as a separate monetisation decision; activating one is not a substitute for reconciling direct employer postings in your database.",
+      "coverage_notes": "Nivult coverage follows supported ATS tenants and public sources rather than the footprint of a single backfill network. For a regional board, inspect direct postings by country, state and city and expect uneven density across industries. For a niche board, combine category and technology filters with employer-domain allowlists instead of importing every loosely related vacancy.",
+      "normalization_notes": "Use Nivult country and city fields for facets while retaining the original location text for display. Category, seniority, remote and employment_type support consistent navigation across sources. Skills and technologies are separate arrays, so map them deliberately. Salary fields describe observed employer values when available; do not turn missing compensation into a zero or an invented estimate.",
+      "example_ats": "workable",
+      "example_title": "Regional Sales Executive",
+      "example_country": "US",
+      "example_city": "Austin",
+      "example_technologies": ["Salesforce", "HubSpot"],
+      "faq_extra": [
+        {"q": "Can aggregator and Nivult inventory coexist?", "a": "Yes, if you label the routes and avoid treating both as the same listing type. Keep network monetisation separate from imported direct postings, then check overlapping employers and roles. Nivult records include source and employer identifiers that help your integration detect duplicates before they reach public search."},
+        {"q": "Which SmartJobBoard behaviour should be tested before launch?", "a": "Test create, refresh, location change, closure and reimport. Confirm identifier handling, whether closed listings leave search, and whether imported fields work in filters rather than only on the detail template."}
+      ]
     },
     {
       "slug": "jboardio",
       "name": "JBoard",
+      "updated_at": "2026-12-02",
       "native_backfill": "Built-in backfill via an Indeed integration is available on paid plans, alongside a web page scraper that reads employer pages with Google Jobs structured data. XML/JSON import and API access sit on higher tiers.",
       "feed_formats": ["XML import", "JSON import", "API (upper tiers)", "Indeed backfill", "Web scraper"],
-      "angle": "The no-code board builder with aggregator backfill on tap from the entry plans."
+      "angle": "The no-code board builder with aggregator backfill on tap from the entry plans.",
+      "market_fit": "JBoard is a practical candidate for entrepreneurs and small publishers launching a focused board without an engineering team. The key commercial choice is between immediate aggregator volume and a differentiated direct-employer catalogue. A narrow geography or profession benefits more from relevant, fresh records than from an undifferentiated national pool.",
+      "integration_notes": "Native scraper support for Google Jobs structured data can be useful for individual pages, but your Nivult integration should use the documented JSON, XML or API route available on your plan. Validate the mapping in a staging board and establish an idempotent update key. Do not assume that an import option includes automated closures or every display field.",
+      "coverage_notes": "Nivult already normalizes postings from supported direct ATS boards, reducing the need to configure one scraper per employer. It does not remove coverage boundaries: some employers use unsupported systems, and local markets have different ATS mixes. Review source distribution alongside job count so one dominant platform or public portal does not distort your launch inventory.",
+      "normalization_notes": "For JBoard facets, start with country, city, category, remote and employment_type. Add seniority and technologies only where fill rates are useful for your audience. Nivult keeps employer-reported salary separate from modelled estimates and retains source timestamps. This lets your importer choose a conservative display policy instead of mixing provenance inside a single text field.",
+      "example_ats": "ashby",
+      "example_title": "Customer Success Engineer",
+      "example_country": "NL",
+      "example_city": "Amsterdam",
+      "example_technologies": ["Python", "PostgreSQL"],
+      "faq_extra": [
+        {"q": "Why use Nivult if JBoard already has a scraper?", "a": "A page scraper still requires source discovery, parser maintenance and closure monitoring for each employer. Nivult provides that collection layer across supported sources and returns a common schema. JBoard remains the presentation and monetisation layer; the two responsibilities should be tested separately."},
+        {"q": "What is a sensible first JBoard import?", "a": "Start with one country and one job family, capped at a few hundred direct postings. Inspect location quality, duplicates, apply links and dates with real users. Expand only after your refresh process updates existing roles and removes closed ones predictably on the plan you actually purchased."}
+      ]
     },
     {
       "slug": "jobboardio",
       "name": "JobBoard.io",
+      "updated_at": "2026-12-02",
       "native_backfill": "No native backfill is documented publicly. The platform targets media companies and enterprises, and data imports are handled case by case through its professional services rather than a self-serve backfill switch.",
       "feed_formats": ["XML import (via services)"],
-      "angle": "The enterprise publisher's board: strong on sales workflow, quiet on self-serve backfill."
+      "angle": "The enterprise publisher's board: strong on sales workflow, quiet on self-serve backfill.",
+      "market_fit": "JobBoard.io belongs in evaluations for media groups and established publishers where employer sales, packaging and account workflows matter alongside listings. Feed procurement should be treated as part of the implementation project, not as an anonymous plugin purchase. Editorial positioning, priority markets and advertiser exclusivity need to be known before defining the import specification.",
+      "integration_notes": "Engage professional services with a concrete sample and a written lifecycle specification. Show representative Nivult JSON rows, agree the XML transformation, and document create, update and close behaviour. Include identifier ownership, error reporting and rerun semantics in the statement of work. This avoids a technically successful file import that cannot be operated reliably every morning.",
+      "coverage_notes": "A publisher can combine its direct employer relationships with Nivult inventory from supported ATS sources, but should not imply comprehensive labour-market coverage. Use country, category and source_type to expose gaps during acceptance testing. Where your publication serves several regions, approve each region independently because density and field completeness can vary substantially.",
+      "normalization_notes": "Agree a canonical mapping for company, title, structured location, department, employment type and apply URL. Nivult supplies normalized fields plus original source values, allowing the services team to separate display from search requirements. Preserve timestamps and provenance in an internal field or sidecar record so future migrations and advertiser queries remain traceable.",
+      "example_ats": "workday",
+      "example_title": "Digital Subscriptions Director",
+      "example_country": "US",
+      "example_city": "New York",
+      "example_technologies": ["Salesforce", "Tableau"],
+      "faq_extra": [
+        {"q": "What should a services-led import proposal contain?", "a": "Include a sample feed, target schema, identifier rules, refresh cadence, closure semantics, validation reports and a named acceptance dataset. Specify who owns failures after launch. Nivult can supply consistent input records, but the JobBoard.io implementation still needs explicit mappings and operational support."},
+        {"q": "How can a publisher protect premium employer inventory?", "a": "Tag contracted listings independently from supplemental feed rows and define precedence before import. Use employer domain and source identifiers to prevent duplicates. Your sales team should be able to explain which records are client-owned and which come from Nivult without inspecting individual HTML pages."}
+      ]
     },
     {
       "slug": "jobiqo",
       "name": "Jobiqo",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature. Jobiqo builds boards on a Drupal-based platform with XML feed imports as the standard intake route; anything richer is a project conversation.",
       "feed_formats": ["XML import"],
-      "angle": "The Austrian Drupal shop behind several European public and niche boards."
+      "angle": "The Austrian Drupal shop behind several European public and niche boards.",
+      "market_fit": "Jobiqo is pertinent to European publishers, public-interest organisations and specialist boards that value structured content workflows. A Drupal-oriented implementation offers room for deliberate taxonomy and editorial governance. Buyers should use that flexibility to design meaningful regional and professional classifications rather than importing a flat list of interchangeable postings.",
+      "integration_notes": "Transform the Nivult schema into the agreed XML structure and map Drupal entities, taxonomy terms and references explicitly. Decide whether company records are reusable content entities or text on each listing. Test multilingual labels separately from source values, and define how updates and closures are queued. Nightly automation needs monitoring for rejected rows and mapping drift.",
+      "coverage_notes": "Nivult can broaden inventory across supported ATS platforms while Jobiqo manages the publishing experience. Direct-source filtering is useful for public and niche boards that require provenance. Coverage remains source-dependent, so document excluded employers and thin locations. Country-level totals alone are insufficient for regional taxonomy acceptance; sample city and category combinations.",
+      "normalization_notes": "Map country and category to controlled vocabularies, while preserving Nivult source labels for audit. City and state may need separate Drupal terms or hierarchical location fields. Seniority, remote and employment_type can become facets when present. Keep skills and technologies distinct, and retain original URLs plus last_seen to support source checks and scheduled closure verification.",
+      "example_ats": "personio",
+      "example_title": "Public Policy Analyst",
+      "example_country": "AT",
+      "example_city": "Vienna",
+      "example_technologies": ["Power BI", "Excel"],
+      "faq_extra": [
+        {"q": "How should Drupal taxonomy use Nivult categories?", "a": "Treat Nivult category as a stable starting vocabulary, then maintain an explicit mapping to local editorial terms. Avoid creating a new public term for every raw source department. Review unmatched values in a queue so taxonomy governance remains deliberate as new employers and ATS sources enter the feed."},
+        {"q": "Can a multilingual board preserve the original posting?", "a": "Yes. Keep title, description and language from the source record, then translate navigation and taxonomy independently. Nivult language and normalized fields support filtering without pretending the employer published every translation. Editorial translations should carry their own workflow and provenance."}
+      ]
     },
     {
       "slug": "wp-job-manager",
       "name": "WP Job Manager",
+      "updated_at": "2026-12-02",
       "native_backfill": "No built-in backfill: the official Indeed backfill plugin was retired in 2023. The practical route is WP All Import, which loads XML or JSON feeds into listings, or community add-ons. Your board is WordPress, so anything importable can become a listing.",
       "feed_formats": ["XML/JSON via WP All Import", "WordPress REST API"],
-      "angle": "The WordPress standard: no native backfill, but the whole plugin ecosystem is your import layer."
+      "angle": "The WordPress standard: no native backfill, but the whole plugin ecosystem is your import layer.",
+      "market_fit": "WP Job Manager suits publishers and communities already operating WordPress. Owners control themes, taxonomies and plugins, but also own feed quality and maintenance. It fits teams with technical support for imports, caching and upgrades rather than those expecting a hosted backfill service.",
+      "integration_notes": "WP All Import can map transformed Nivult data into listing posts, taxonomies and custom fields. Use the Nivult ID as unique key and test updates and deletions on staging. A WordPress REST integration offers more control but requires authentication, idempotency and retries absent from a one-off import wizard.",
+      "coverage_notes": "Nivult covers supported employer systems, not a universal WordPress job pool. Sample sources and geography before launch, using direct source_type where provenance matters. WordPress search performance depends on hosting and taxonomy design as imported inventory grows beyond a small demonstration catalogue.",
+      "normalization_notes": "Store country, city, category, remote, seniority and employment_type as taxonomies or custom fields. Keep employer description and source URL intact. Technologies and skills need repeatable values, not concatenated strings. Record last_seen and Nivult ID privately for reliable reconciliation.",
+      "example_ats": "recruitee",
+      "example_title": "WordPress Support Specialist",
+      "example_country": "PT",
+      "example_city": "Lisbon",
+      "example_technologies": ["PHP", "WordPress"],
+      "faq_extra": [
+        {"q": "How do I prevent duplicate WordPress listings?", "a": "Use the stable Nivult ID as the importer's unique key and keep it in a private custom field. Do not key only on title and company because legitimate roles can share both. Test changed URLs and reposted roles, then add an employer-domain review for records that may already be manually published."},
+        {"q": "What happens when a Nivult posting closes?", "a": "Your scheduled process must reconcile the current feed with previously imported IDs and apply the WordPress status policy you choose. Draft or expired status is usually safer than immediate deletion because it preserves logs and internal links. Test this behaviour in WP All Import or your custom REST integration before launch."}
+      ]
     },
     {
       "slug": "jobboardly",
       "name": "Job Boardly",
+      "updated_at": "2026-12-02",
       "native_backfill": "A native Job Backfiller with a pool of over 7 million jobs is built in, billed as usage-based backfill credits (public comparisons quote about $9 per 1,000 credits) on top of the subscription.",
       "feed_formats": ["Built-in backfiller", "CSV import", "API credits"],
-      "angle": "The budget board builder whose backfill is a metered add-on, not a data plan."
+      "angle": "The budget board builder whose backfill is a metered add-on, not a data plan.",
+      "market_fit": "Job Boardly targets cost-conscious founders seeking a hosted launch. Metered backfill makes early inventory predictable, but a sustainable board needs a clear audience and sourcing policy. Compare credits spent on broad volume with a smaller direct-employer feed chosen around your niche and target countries.",
+      "integration_notes": "CSV import is suitable for a controlled trial; transform selected Nivult fields and keep the source ID in any available external reference. Confirm how repeated imports treat existing rows and closures before relying on the process. If API access is part of your chosen setup, document authentication and update semantics rather than assuming the backfill credit API is a general listing API.",
+      "coverage_notes": "A native pool and Nivult can have different geographic and employer mixes. Benchmark both against the same list of target roles and locations. Nivult coverage is constrained to supported ATS boards and public sources, with direct employer records distinguishable through source_type. This makes gaps visible, but it does not guarantee complete coverage of a vertical.",
+      "normalization_notes": "For a CSV trial, include title, company, country, city, category, remote, employment_type, posted_at and source URL. Add technologies as a delimited field only if the board can parse them consistently. Keep salary currency and period alongside amounts. Nivult normalized fields reduce cleanup, while last_seen supports a separate closure report even if the import cannot automate it.",
+      "example_ats": "bamboohr",
+      "example_title": "Operations Coordinator",
+      "example_country": "CA",
+      "example_city": "Toronto",
+      "example_technologies": ["Excel", "NetSuite"],
+      "faq_extra": [
+        {"q": "Are backfill credits cheaper than an external feed?", "a": "Compare total cost at your actual refresh and listing volume, including subscription, credits and operational time. A low headline credit price says nothing about relevance or closure quality. Run the same niche query against both options and price only the records that meet your publication rules."},
+        {"q": "Is CSV enough for a production Nivult integration?", "a": "CSV can validate demand and field mapping, but daily production needs repeatable updates and closure handling. If the platform cannot identify existing records or expose automation, expect manual reconciliation. Define those limits before promising employers or users a continuously refreshed catalogue."}
+      ]
     },
     {
       "slug": "ejobsitesoftware",
       "name": "eJobSiteSoftware",
+      "updated_at": "2026-12-02",
       "native_backfill": "No native backfill network is documented. The platform documents XML feed imports as its intake route, with guides for mapping external feeds into its schema.",
       "feed_formats": ["XML import"],
-      "angle": "A long-running hosted board platform where XML feeds do the heavy lifting."
+      "angle": "A long-running hosted board platform where XML feeds do the heavy lifting.",
+      "market_fit": "eJobSiteSoftware is a candidate for operators who prefer an established hosted recruitment suite and a conventional import workflow. The buying decision should include candidate and employer administration alongside inventory. For regional or industry boards, documented XML mapping provides a concrete integration path, but acceptance testing must still prove freshness and closure behaviour.",
+      "integration_notes": "Use the vendor's feed-mapping guide as the contract for a Nivult-to-XML transformation. Include every mandatory destination field, a stable external ID and representative edge cases such as missing salary or multiple locations. Run repeated files against the same listing and agree how closed records are signalled. Keep transformation validation in your own release process.",
+      "coverage_notes": "Nivult adds multi-ATS inventory without requiring a different parser for every employer, but source availability still varies by market. Assess direct, public and aggregator records separately. A country filter can hide local sparsity, so review city and category counts and inspect original URLs. Exclude sources that do not meet your board's editorial or redistribution requirements.",
+      "normalization_notes": "Map Nivult country, city, category and employment_type into the destination schema before optional enrichment. Keep remote and seniority consistent across ATS sources instead of relying on raw text. Technologies and skills may require repeatable XML elements. Observed salary must retain currency and period, while source timestamps support ordering and stale-listing checks.",
+      "example_ats": "smartrecruiters",
+      "example_title": "Manufacturing Planner",
+      "example_country": "DE",
+      "example_city": "Stuttgart",
+      "example_technologies": ["SAP", "Excel"],
+      "faq_extra": [
+        {"q": "What belongs in the XML acceptance test?", "a": "Use new, unchanged, updated and closed examples with special characters, missing optional fields and long descriptions. Verify the external ID prevents duplication and that dates retain their intended timezone. A valid XML parse alone does not prove that listings and search facets were updated correctly."},
+        {"q": "Should all Nivult fields be imported?", "a": "No. Begin with fields your audience can see or filter and those needed for reconciliation. Extra enrichment can remain in the source feed until the destination supports it. A smaller explicit mapping is easier to validate than dozens of unused custom fields with unclear provenance."}
+      ]
     },
     {
       "slug": "jobboardcom",
       "name": "JobBoard.com",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature that we could verify. Treat imports as a conversation with the vendor.",
       "feed_formats": [],
-      "angle": "A legacy hosted board brand; verify the import story before you sign."
+      "angle": "A legacy hosted board brand; verify the import story before you sign.",
+      "market_fit": "JobBoard.com should be evaluated through a technical demo because public import documentation is insufficient for a confident build plan. This is most important for buyers replacing an established general or regional board: existing advertiser workflows may transfer, but external inventory cannot be designed responsibly until supported formats and automation are confirmed in writing.",
+      "integration_notes": "Ask for a sandbox, schema documentation and a demonstration of create, update and close operations using your own sample. If XML or another feed route is offered, map Nivult records to that exact contract rather than relying on generic claims of feed compatibility. Establish scheduling, error notifications, identifier rules and support ownership before committing to a migration.",
+      "coverage_notes": "Do not use Nivult volume to compensate for an unverified destination integration. First define the countries, sectors and direct sources your audience requires, then produce a bounded sample. Nivult exposes source_type and ATS identifiers so the vendor can test realistic records. Coverage gaps should be documented per market rather than hidden behind an aggregate global total.",
+      "normalization_notes": "Until the destination schema is available, treat Nivult normalized fields as a source specification, not a promised mapping. Core candidates include title, employer, structured location, category, work mode, employment type, timestamps and apply URL. Keep technologies, skills and salary provenance intact so the eventual transformation does not flatten distinctions that cannot be reconstructed later.",
+      "example_ats": "icims",
+      "example_title": "Healthcare Operations Manager",
+      "example_country": "US",
+      "example_city": "Chicago",
+      "example_technologies": ["Epic", "Power BI"],
+      "faq_extra": [
+        {"q": "Which vendor question is the real go or no-go test?", "a": "Ask the vendor to import the same record twice, change it, and then close it through the exact interface included in your contract. A demonstration of manual listing creation does not answer feed feasibility. Require visible results and a description of logs, failures and rollback."},
+        {"q": "Can an evaluation start before API details are public?", "a": "Yes. Use a small Nivult export to define the desired data and user experience while the vendor confirms integration support. Keep it as an acceptance fixture, not evidence that production automation exists. Procurement should make the final decision conditional on a working end-to-end test."}
+      ]
     },
     {
       "slug": "jobboardhqcom",
       "name": "JobBoardHQ",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature that we could verify. As with most association-oriented platforms, XML feed import is the route to ask about.",
       "feed_formats": ["XML import (to verify)"],
-      "angle": "Association career centers, conservative on public technical docs."
+      "angle": "Association career centers, conservative on public technical docs.",
+      "market_fit": "JobBoardHQ is most naturally assessed for association career centres where member employers, non-dues revenue and a relevant audience shape the feed requirements. Such boards rarely need indiscriminate global volume. A useful inventory strategy prioritises member sectors, credentialled roles and the geographies represented by the association's readership.",
+      "integration_notes": "Treat XML support as unverified until the vendor supplies a schema and working test. Ask whether imported listings can carry association member status separately from employer identity. With Nivult input, define the external ID, refresh cadence and closure action, then test how imported roles interact with paid postings. Keep reconciliation reporting accessible to non-developer operators.",
+      "coverage_notes": "Nivult can supplement member inventory with direct roles from supported ATS boards, but it is not an association-specific database. Build an allowlist of industries, categories and countries and inspect employer overlap with the membership roster. Source filters help exclude staffing or aggregator records when the member proposition calls for employer-direct opportunities.",
+      "normalization_notes": "Use normalized category, country, city and employment_type for association facets, while preserving professional terminology from source titles and descriptions. Member status should remain your own field, never inferred from a Nivult company name. Keep employer domain and source identifiers for roster matching, and retain last_seen so staff can investigate potentially stale opportunities.",
+      "example_ats": "greenhouse",
+      "example_title": "Certified Association Executive",
+      "example_country": "US",
+      "example_city": "Washington",
+      "example_technologies": ["Salesforce", "Microsoft Office"],
+      "faq_extra": [
+        {"q": "How should member employers take precedence?", "a": "Maintain a separate membership flag and match it using reviewed domains, not fuzzy names alone. When a member also appears in Nivult, apply an explicit precedence rule that preserves paid placement and avoids duplicate listings. Manual overrides need an audit trail for the association team."},
+        {"q": "How much backfill does an association need?", "a": "Enough to cover its priority professions and locations without diluting trust. Set minimum relevance thresholds by category and direct-source share, then review user searches. A smaller feed aligned with membership can outperform a national pool that makes common queries return unrelated roles."}
+      ]
     },
     {
       "slug": "jobmount",
       "name": "JobMount",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature that we could verify. The platform is aimed at publishers and associations; expect XML feed imports rather than a built-in job pool.",
       "feed_formats": ["XML import (to verify)"],
-      "angle": "Publisher-grade board software with an enterprise sales motion."
+      "angle": "Publisher-grade board software with an enterprise sales motion.",
+      "market_fit": "JobMount enters publisher and association evaluations where implementation support and commercial workflows matter. Buyers should approach feed integration as a scoped project with acceptance criteria. For organisations managing several titles or professional communities, reusable source mappings and per-site filtering are more valuable than one large undifferentiated import.",
+      "integration_notes": "Request confirmation of XML support, destination fields and automation options. Prepare separate Nivult samples for each planned site so the vendor can demonstrate filtering and mapping without custom manual cleanup. Specify external identifiers, update frequency, closures, error queues and ownership of transformations. Multi-site buyers should also test whether mappings can be reused safely.",
+      "coverage_notes": "Nivult offers a common input across supported direct ATS sources, while each publisher property can select its own countries and categories. Coverage must be reported per property, not only globally. Compare direct and aggregator shares and review employer overlap with existing advertisers. Unsupported employers remain gaps that sales or editorial teams may need to fill independently.",
+      "normalization_notes": "Create a base mapping for title, company, structured location, category, work mode, employment type, timestamps and URL, then layer site-specific taxonomy rules. Preserve technologies and skills as repeatable values where supported. Nivult employer domain and ATS identifiers help deduplication across properties; last_seen and source_type support operational reports that editors can understand.",
+      "example_ats": "successfactors",
+      "example_title": "Publishing Partnerships Lead",
+      "example_country": "GB",
+      "example_city": "London",
+      "example_technologies": ["Salesforce", "Tableau"],
+      "faq_extra": [
+        {"q": "Can one Nivult feed serve several publisher sites?", "a": "Yes, provided each property applies explicit filters and mapping rules while retaining the stable source ID. Keep a central raw delivery and generate site-specific imports from it. This avoids collecting the same employer repeatedly and makes differences in taxonomy or coverage intentional."},
+        {"q": "What should enterprise acceptance criteria measure?", "a": "Measure complete daily runs, duplicate prevention, closure latency, field fidelity and operator-visible errors across every site. Include advertiser precedence and rollback. The test should use real Nivult samples with missing optional values, not only an ideal record prepared for a sales demonstration."}
+      ]
     },
     {
       "slug": "talenetic",
       "name": "Talenetic",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature that we could verify. Talenetic builds boards for publishers and recruitment groups; imports are handled as part of the setup.",
       "feed_formats": [],
-      "angle": "UK board platform for media groups, low public technical detail."
+      "angle": "UK board platform for media groups, low public technical detail.",
+      "market_fit": "Talenetic is relevant to UK and international publishers or recruitment groups considering a services-led board implementation. The absence of detailed public import documentation makes discovery workshops important. Bring concrete market, taxonomy and feed-lifecycle requirements so the proposal addresses daily operation rather than only the visual launch.",
+      "integration_notes": "Ask which import formats and scheduling mechanisms are included, then validate them with representative Nivult records. A useful workshop covers company matching, taxonomy, external IDs, updates, closures and failure reporting. For recruitment groups with multiple brands, define whether a central feed can be partitioned by country and desk without duplicating employer records or paid placements.",
+      "coverage_notes": "Nivult can supply a shared evidence layer across supported ATS platforms for different publication brands. It does not make every employer available, and UK density should not be used as a promise for other countries. Build acceptance sets per brand using category, city and source_type, and separately review direct employer and staffing inventory.",
+      "normalization_notes": "Map common Nivult fields centrally, then allow each brand to control display labels and taxonomy. Country, city, category, seniority, remote and employment_type are practical filter candidates. Employer domain, ATS and company_slug support matching across brands. Salary values need their original currency and period, while timestamps should remain unmodified for reconciliation.",
+      "example_ats": "lever",
+      "example_title": "Recruitment Operations Analyst",
+      "example_country": "GB",
+      "example_city": "Manchester",
+      "example_technologies": ["Bullhorn", "Power BI"],
+      "faq_extra": [
+        {"q": "How can recruitment groups avoid cross-brand duplication?", "a": "Retain Nivult ID, employer domain and company_slug in a central integration layer. Define whether a role may appear on several brands and how paid listings take precedence. Brand-specific presentation should not create separate uncontrolled copies of the same source record."},
+        {"q": "What should the technical discovery workshop demonstrate?", "a": "A complete lifecycle on representative records, including updates and closure, plus the mapping for every public filter. Ask to see error queues and a rerun after failure. If imports depend on services, document the manual steps and ongoing fees needed to keep the feed healthy."}
+      ]
     },
     {
       "slug": "jobthread",
       "name": "JobThread",
+      "updated_at": "2026-12-02",
       "native_backfill": "JobThread Publisher is itself a network: your board shows network jobs next to your own and you earn a revenue share on them, on a free plan that takes a share of employer fees. Backfill is the business model, not a feature tier.",
       "feed_formats": ["Network backfill (revenue share)"],
-      "angle": "The network-as-backfill model: free software, shared jobs, shared revenue."
+      "angle": "The network-as-backfill model: free software, shared jobs, shared revenue.",
+      "market_fit": "JobThread Publisher is designed around network distribution and revenue sharing rather than a conventional bring-your-own-feed architecture. This can suit publishers testing a career property with limited upfront budget. Teams needing proprietary taxonomy, direct-source guarantees or full control of imported records should verify those needs before choosing a network-led operating model.",
+      "integration_notes": "There is no verified general Nivult import route in the public feed formats listed here. Ask whether custom inventory can coexist with network jobs and which interface supports it. Do not build around an assumed XML or API capability. If a custom route is offered, define identifiers, precedence, updates and closures while keeping network monetisation reporting separate.",
+      "coverage_notes": "Nivult may be useful as a market benchmark even where a direct JobThread import is unavailable. Compare network results with direct postings from supported ATS sources by country, category and employer. This reveals relevance and freshness differences without claiming that Nivult records can be injected into the platform. Any custom coverage plan remains conditional on vendor support.",
+      "normalization_notes": "Use Nivult's normalized schema as an evaluation yardstick for network inventory: structured location, category, seniority, remote, employment type, salary provenance and timestamps. If custom ingestion becomes available, preserve source ID and URL for reconciliation. Until then, these fields support comparison and quality reporting rather than a promised JobThread mapping.",
+      "example_ats": "jazzhr",
+      "example_title": "Audience Development Manager",
+      "example_country": "US",
+      "example_city": "Boston",
+      "example_technologies": ["Google Analytics", "Salesforce"],
+      "faq_extra": [
+        {"q": "Does Nivult replace the JobThread network?", "a": "Not by default. No general custom import route is verified here, so treat Nivult as a separate data supply and potential benchmark. A replacement or hybrid design requires explicit vendor confirmation that your records can be ingested, updated and closed alongside network listings."},
+        {"q": "How should revenue-share inventory be evaluated?", "a": "Track relevance, direct employer share, click destination, freshness and revenue together. High click yield does not compensate for roles that disappoint your audience. Compare a representative week with Nivult direct-source results to understand which network gaps matter commercially."}
+      ]
     },
     {
       "slug": "artha",
       "name": "Artha Job Board",
+      "updated_at": "2026-12-02",
       "native_backfill": "No public documentation of a native backfill feature that we could verify. A newer AI-positioned board builder; confirm the import and backfill story in the demo.",
       "feed_formats": [],
-      "angle": "A newer AI-flavoured entrant in the board software market."
+      "angle": "A newer AI-flavoured entrant in the board software market.",
+      "market_fit": "Artha Job Board may appeal to teams exploring AI-assisted board setup, but inventory operations still need conventional verification. Buyers launching a focused community or recruitment property should separate generated presentation features from source acquisition. A persuasive demo does not replace documented feed ingestion, provenance controls and predictable daily updates.",
+      "integration_notes": "Use the demo to request a real external-feed walkthrough with Nivult sample records. Ask which formats are accepted, how external IDs are stored and whether updates and closures can run unattended. If AI is used for categorisation or enrichment, preserve Nivult source fields and require a review path for generated labels. Confirm export and rollback options before committing data.",
+      "coverage_notes": "Nivult can provide a bounded, source-visible test set across supported ATS platforms, but Artha's ability to ingest it is unverified. Select a niche and geography that match your launch plan rather than importing a global sample. Compare direct employer, aggregator and staffing records explicitly so AI-assisted presentation cannot obscure differences in provenance.",
+      "normalization_notes": "Keep Nivult normalized category, country, city, seniority, remote and employment_type as source values even if Artha adds its own labels. Technologies and skills should remain arrays with provenance. Store the original title, description and URL alongside generated copy. Stable Nivult IDs, first_seen and last_seen provide a non-generated foundation for updates and quality audits.",
+      "example_ats": "pinpoint",
+      "example_title": "AI Product Operations Lead",
+      "example_country": "IE",
+      "example_city": "Dublin",
+      "example_technologies": ["Python", "OpenAI"],
+      "faq_extra": [
+        {"q": "What should AI-generated enrichment not overwrite?", "a": "It should not overwrite the employer's title, description, source URL, observed salary or Nivult provenance fields. Generated categories and summaries need separate fields and a review mechanism. Otherwise a later refresh cannot distinguish source facts from platform-generated interpretation."},
+        {"q": "How can a newer platform pass a feed proof of concept?", "a": "Demonstrate unattended creation, update and closure over several days with stable IDs and visible logs. Include malformed or missing optional fields and prove rollback. The test should finish with an export that lets you inspect what happened to every source record."}
+      ]
     }
   ]
 }
