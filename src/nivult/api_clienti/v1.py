@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from nivult.api_clienti import chiavi, dati, demo, opensearch, vivo
+from nivult.ats.tech_projection import normalizza_filtro_tecnologie
 from nivult.rate_limit import RateLimiter, SlidingWindowRateLimiter
 
 router = APIRouter(prefix="/v1", tags=["clienti"])
@@ -226,6 +227,10 @@ def _normalizza_ats(valore: str | None) -> str | None:
 def _filtri(**coppie) -> dict:
     for campo in ("ats", "exclude_ats"):
         coppie[campo] = _normalizza_ats(coppie.get(campo))
+    if "technology" in coppie:
+        coppie["technology"], valida = normalizza_filtro_tecnologie(coppie["technology"])
+        if not valida:
+            coppie["_technology_invalid"] = True
     return {k: v for k, v in coppie.items() if v is not None}
 
 
@@ -328,6 +333,9 @@ def jobs(request: Request, country: str | None = None, category: str | None = No
                                  if has_salary is not None else None),
                      salary_min=minimo, salary_max=massimo,
                      dal=posted_after or dal, posted_before=posted_before)
+    if filtri.pop("_technology_invalid", False):
+        _addebita(request, cliente, 0, 1)
+        return {"data": [], "next_cursor": None, "count_page": 0}
     risposta = _pagina(_motore_jobs(filtri), filtri, cursor,
                        _limite_con_saldo(cliente, limit, 1))
     _addebita(request, cliente, len(risposta["data"]), 1)
@@ -342,11 +350,13 @@ def companies(request: Request, country: str | None = None,
               limit: int = Query(LIMITE_DEFAULT, ge=1, le=LIMITE_MASSIMO),
               cursor: str | None = None, cliente=CLIENTE):
     minimo, massimo = _valida_employees(employees_min, employees_max)
+    filtri = _filtri(country=country, industry=industry, q=q, technology=technology, ats=ats,
+                     employees_min=minimo, employees_max=massimo)
+    if filtri.pop("_technology_invalid", False):
+        _addebita(request, cliente, 0, chiavi.COSTO_COMPANY)
+        return {"data": [], "next_cursor": None, "count_page": 0}
     risposta = _pagina(
-        dati.aziende,
-        _filtri(country=country, industry=industry, q=q, technology=technology, ats=ats,
-                employees_min=minimo, employees_max=massimo),
-        cursor, _limite_con_saldo(cliente, limit, chiavi.COSTO_COMPANY))
+        dati.aziende, filtri, cursor, _limite_con_saldo(cliente, limit, chiavi.COSTO_COMPANY))
     _addebita(request, cliente, len(risposta["data"]), chiavi.COSTO_COMPANY)
     return risposta
 

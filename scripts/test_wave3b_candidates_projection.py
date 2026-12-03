@@ -4,12 +4,14 @@ from nivult.api_clienti import vivo
 from nivult.api_clienti.vivo import _riga_export
 from nivult.ats.backfill_wave3b import _golden
 from nivult.ats.esporta import _riga_attiva
+from nivult.ats.pii import sanitize_record
 from nivult.ats.tech_candidates import Candidate, evaluate_candidate, evaluate_cycle
 from nivult.ats.tech_matcher import CATALOGO, TechMatcher, Technology
 from nivult.ats.tech_projection import (
     carica_proiezione,
     filtra_skills,
     filtra_tecnologie,
+    normalizza_filtro_tecnologie,
     statica,
 )
 from test_esporta_v2 import _row
@@ -90,6 +92,29 @@ def test_catalogo_vuoto_preserva_tecnologie_statiche_in_export():
     record = _riga_attiva(r, {}, carica_proiezione(Conn()))
 
     assert record["technologies"] == ["SAP", "Salesforce", "Workday"]
+
+
+def test_skill_catalog_vuoto_usa_fallback_conservativo():
+    class Conn:
+        def execute(self, sql, params=None):
+            if "technology_catalog" in sql:
+                return [("rumore", "Reggio Emilia", "Reggio Emilia")]
+            return []
+
+    proiezione = carica_proiezione(Conn())
+    assert filtra_tecnologie(["Reggio Emilia", "GCP"], proiezione) == ["GCP"]
+    assert filtra_skills([
+        "Python", "Stakeholder Management", "Reggio Emilia", "<b>Java</b>",
+        "12345", "$1.2m robot", "x" * 61,
+    ], proiezione) == ["python", "Stakeholder Management"]
+
+
+def test_serializer_e_filtro_condividono_whitelist_e_alias():
+    record = sanitize_record({"technologies": [
+        "Google Cloud Platform", "Microsoft Power BI", "Reggio Emilia", "CRM"]})
+    assert record["technologies"] == ["GCP", "Power BI"]
+    assert normalizza_filtro_tecnologie("Google Cloud,SAP S/4HANA") == ("GCP,SAP", True)
+    assert normalizza_filtro_tecnologie("reggio emilia") == (None, False)
 
 
 def test_riga_legacy_sporca_non_esce_da_bulk_ne_api_live(monkeypatch):

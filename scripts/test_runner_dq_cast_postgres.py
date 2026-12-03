@@ -35,7 +35,7 @@ def _migra():
     migrate.discover = lambda: [m for m in original() if m.version >= 101]
     migrate.migrator_database_url = lambda: DSN
     try:
-        assert migrate.cmd_up(argparse.Namespace(target=109, dry_run=False)) == 0
+        assert migrate.cmd_up(argparse.Namespace(target=114, dry_run=False)) == 0
     finally:
         migrate.discover = original
 

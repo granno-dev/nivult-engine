@@ -92,6 +92,21 @@ def test_min_maggiore_di_max_viene_rifiutato_ovunque():
         "min": 70000, "max": 60000, "currency": "USD", "interval": "yearly",
     }}, "US") is None
     assert parse_testo("Salary USD 70,000 - USD 60,000 per year", "US") is None
+    assert estrai({"salaryRange": {
+        "min": 1951000, "max": 2500, "currency": "USD", "interval": "yearly",
+    }}, "US") is None
+
+
+def test_migliaia_puntate_non_diventano_milioni_e_valuta_e_obbligatoria():
+    assert parse_stringa("$1.951-$2.500/Week", "US") == (1951, 2500, "USD", "week")
+    assert da_base_salary({
+        "currency": "USD",
+        "value": {"minValue": "1.951", "maxValue": "2.500", "unitText": "WEEK"},
+    }, "US") == (1951, 2500, "USD", "week")
+    assert parse_stringa("EUR 40.000 yearly") == (40000, 40000, "EUR", "year")
+    assert da_base_salary({
+        "value": {"minValue": 1951, "maxValue": 2500, "unitText": "WEEK"},
+    }, None) is None
 
 
 def test_base_salary_usa_paese_e_preserva_valuta_originale():

@@ -205,7 +205,7 @@ def test_remote_scope_is_gated_and_uses_opensearch_when_available(monkeypatch):
         "/v1/jobs?remote_scope=country,worldwide&technology=excel&limit=25")
     assert response.status_code == 200
     assert calls[0][0]["remote_scope"] == "country,worldwide"
-    assert calls[0][0]["technology"] == "excel"
+    assert calls[0][0]["technology"] == "Excel"
     assert calls[0][2] == 25
     assert response.headers["X-Credits-Charged"] == "1"
     assert client.get("/v1/jobs?remote_scope=invalid").status_code == 400
@@ -248,6 +248,36 @@ def test_companies_forward_ats_and_multiple_technologies_with_limit_25(monkeypat
     assert captured["technology"] == "SAP,Python"
     assert captured["ats"] == "greenhouse"
     assert response.headers["X-Credits-Charged"] == "0"
+
+
+def test_technology_sconosciuta_non_interroga_backend_e_non_addebita(monkeypatch):
+    def forbidden(*args):
+        raise AssertionError("il backend non deve essere interrogato")
+
+    monkeypatch.setattr(opensearch, "offerte", forbidden)
+    monkeypatch.setattr(vivo, "offerte", forbidden)
+    monkeypatch.setattr(dati, "aziende", forbidden)
+    client = _client(monkeypatch, saldo=0)
+    for path in ("/v1/jobs?technology=reggio%20emilia",
+                 "/v1/companies?technology=reggio%20emilia"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json() == {"data": [], "next_cursor": None, "count_page": 0}
+        assert response.headers["X-Credits-Charged"] == "0"
+
+
+def test_technology_alias_viene_canonizzato_prima_del_backend(monkeypatch):
+    captured = {}
+
+    def search(filters, cursor, limit):
+        captured.update(filters)
+        return [], None
+
+    monkeypatch.setattr(opensearch, "attivo", lambda: True)
+    monkeypatch.setattr(opensearch, "offerte", search)
+    response = _client(monkeypatch).get("/v1/jobs?technology=Google%20Cloud,Microsoft%20Power%20BI")
+    assert response.status_code == 200
+    assert captured["technology"] == "GCP,Power BI"
 
 
 def test_bundesagentur_alias_is_normalized_token_by_token_in_both_parameters():

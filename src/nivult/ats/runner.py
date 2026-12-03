@@ -14,6 +14,7 @@ import argparse
 import logging
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -98,6 +99,41 @@ def _rate_penalizza(platform_id: str, secondi: float = 20.0) -> None:
             f.write(str(time.time()))
     except OSError:
         pass
+
+
+def _errore_dns(exc: BaseException) -> bool:
+    corrente = exc
+    for _ in range(5):
+        if isinstance(corrente, socket.gaierror):
+            return True
+        testo = str(corrente).lower()
+        if any(marker in testo for marker in (
+                "name or service not known", "temporary failure in name resolution",
+                "nodename nor servname", "getaddrinfo failed")):
+            return True
+        corrente = corrente.__cause__ or corrente.__context__
+        if corrente is None:
+            break
+    return False
+
+
+def _backoff_seconds(errore, fallimenti: int) -> int:
+    if errore in (404, 410, "dns"):
+        return 30 * 86400
+    base, tetto = ((1800, 6 * 3600) if errore == 429 else
+                   (3600, 12 * 3600) if errore == 403 else (900, 6 * 3600))
+    return min(tetto, base * 2 ** min(max(fallimenti - 1, 0), 6))
+
+
+def _registra_errore_fetch(conn, az: dict, errore) -> None:
+    fallimenti = int(az.get("fetch_failures") or 0) + 1
+    secondi = _backoff_seconds(errore, fallimenti)
+    conn.execute("""
+        UPDATE ats_companies
+           SET last_fetch_at=now(), fetch_failures=%s, fetch_error=%s,
+               next_fetch_at=now() + %s * interval '1 second'
+         WHERE platform_id=%s AND slug=%s
+    """, (fallimenti, str(errore)[:80], secondi, az["platform_id"], az["slug"]))
 
 
 def _paese_all_ingresso(j) -> str | None:
@@ -459,7 +495,19 @@ def _quarantena_crollo(conn, az: dict, trovate: int) -> bool:
 UPSERT_BATCH_SIZE = 300
 
 
+def _normalizza_ingresso(j) -> bool:
+    j.title = j.title.strip() if isinstance(j.title, str) else ""
+    if isinstance(j.city, str):
+        j.city = j.city.strip()
+        if len(j.city) > 50 or any(c.isdigit() for c in j.city):
+            j.city = None
+    return bool(j.title)
+
+
 def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
+    if not _normalizza_ingresso(j):
+        stats["escluse"] = stats.get("escluse", 0) + 1
+        return
     j.country = _paese_all_ingresso(j)
     from .geonames import resolver_globale
     from .normalizzazione import geografia_pubblica
@@ -571,10 +619,11 @@ def scrape(dsn: str, piattaforma: str | None = None,
         with conn.cursor(row_factory=dict_row) as cur:
             sql = ("SELECT ac.slug, ac.platform_id, ac.company_name, ac.site_domain, "
                    "       ac.company_name_source, ac.wd_server, ac.wd_instance, "
-                   "       ac.pub_key, ac.sorgente_url "
+                   "       ac.pub_key, ac.sorgente_url, ac.fetch_failures "
                    "FROM ats_companies ac "
                    "JOIN ats_platforms ap ON ap.id = ac.platform_id "
-                   "WHERE ac.is_active AND ap.is_active")
+                   "WHERE ac.is_active AND ap.is_active "
+                   "  AND (ac.next_fetch_at IS NULL OR ac.next_fetch_at <= now())")
             params: list = []
             if piattaforma:
                 # 13/10/2026: l'elenco con virgole — la corsia di Hetzner
@@ -656,7 +705,12 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             az["_ukg_meta"] = adapter.metadata(az["slug"])
                     else:
                         jobs = adapter.jobs(az["slug"])
-                    if az["platform_id"] != "ukg" and not (az.get("company_name") or "").strip():
+                    from .company_names import nome_da_url
+                    nome_url = nome_da_url(az.get("company_name"))
+                    if nome_url:
+                        az["_company_meta"] = {"company_name": nome_url,
+                                               "company_name_source": "domain"}
+                    elif az["platform_id"] != "ukg" and not (az.get("company_name") or "").strip():
                         try:
                             from .company_names import board_url, nome_da_html, nome_unico
                         except ImportError:
@@ -681,15 +735,18 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             if nome or fonte == "unresolved":
                                 az["_company_meta"] = {"company_name": nome,
                                                        "company_name_source": fonte}
+                    az["_http_status"] = adapter.ultimo_status
                     return (az, jobs, adapter.ultima_pagina if not jobs else None,
                             adapter.lettura_parziale, adapter.lettura_parziale_causa)
             except LetturaFallita as exc:
                 if exc.status == 429:
                     _rate_penalizza(az["platform_id"])
+                az["_fetch_error"] = exc.status
                 log.warning("%s/%s: fetch fallita: %s",
                             az["platform_id"], az["slug"], exc)
                 return az, None, None, False, None
             except Exception as exc:  # noqa: BLE001
+                az["_fetch_error"] = "dns" if _errore_dns(exc) else type(exc).__name__
                 log.warning("%s/%s: fetch fallita: %s",
                             az["platform_id"], az["slug"], exc)
                 return az, None, None, False, None
@@ -708,11 +765,12 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     # sempre le altre mai-viste dietro di lei — era la causa
                     # dei lotti «0 aziende» col tesoro fermo. Segnandola, va
                     # in fondo alla coda e si riprova solo molto piu' tardi.
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "UPDATE ats_companies SET last_fetch_at = now() "
-                            "WHERE platform_id = %s AND slug = %s",
-                            (az["platform_id"], az["slug"]))
+                    _registra_errore_fetch(conn, az, az.get("_fetch_error") or "sconosciuto")
+                    conn.commit()
+                    stats["fallite"] = stats.get("fallite", 0) + 1
+                    continue
+                if az.get("_http_status") in (404, 410):
+                    _registra_errore_fetch(conn, az, az["_http_status"])
                     conn.commit()
                     stats["fallite"] = stats.get("fallite", 0) + 1
                     continue
@@ -786,7 +844,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         cur.execute(
                             "UPDATE ats_companies SET last_fetch_at = now(), last_ok_at = now(), "
                             "job_count = %s, lettura_parziale = false, "
-                            "lettura_parziale_causa = NULL "
+                            "lettura_parziale_causa = NULL, next_fetch_at = NULL, "
+                            "fetch_failures = 0, fetch_error = NULL "
                             "WHERE platform_id = %s AND slug = %s",
                             (len(jobs), az["platform_id"], az["slug"]),
                         )

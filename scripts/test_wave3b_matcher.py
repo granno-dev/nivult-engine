@@ -160,6 +160,21 @@ def test_sigle_corte_sono_case_sensitive_e_r_richiede_contesto():
     assert matcher.extract("Go and Python") == ["go", "python"]
 
 
+@pytest.mark.parametrize("testo", ["Go-Live", "go live", "go-to-market"])
+def test_go_non_estrae_da_formule_di_rilascio_o_mercato(testo):
+    assert TechMatcher().extract(testo) == []
+    assert TechMatcher().extract(f"{testo} con Python") == ["python"]
+
+
+def test_vocabolario_b2b_alias_e_canonizzazioni():
+    matcher = TechMatcher()
+    assert len(CATALOGO) >= 140
+    assert matcher.extract("Google Cloud Platform e Microsoft Power BI") == ["gcp", "power-bi"]
+    assert matcher.extract("SAP S/4HANA, Spring Boot e .NET Core") == [
+        "dotnet", "sap", "spring"]
+    assert matcher.extract("CRM ERP HACCP HVAC Scrum REST Microsoft Google") == []
+
+
 def test_idempotenza_e_singleton_per_processo():
     primo = matcher_globale()
     secondo = matcher_globale()

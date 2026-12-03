@@ -283,8 +283,9 @@ def test_technology_tags_are_canonical_deduplicated_and_b2b_first():
     row = demo.company_dto({"company": "Acme", "technologies": [
         "MS Office", "MS-Office", "Microsoft Office", "Excel", "SAP", "Snowflake", "Python",
     ]}, None)
-    assert row["technologies"] == ["SAP", "Snowflake", "Python", "Microsoft Office", "Excel"]
-    assert demo._technologies(["Excel", "SAP S/4HANA"]) == ["SAP S/4HANA", "Excel"]
+    assert row["technologies"] == ["SAP", "Snowflake", "Python", "Excel"]
+    assert demo._technologies(["Excel", "SAP S/4HANA"]) == ["SAP", "Excel"]
+    assert demo._technologies(["Reggio Emilia", "CRM", "ERP", "Python"]) == ["Python"]
     self_tag = demo.company_dto({
         "company": "Dyflexis", "technologies": ["Dyflexis", "dyflexis", "SAP"],
     }, None)

@@ -109,6 +109,7 @@ def test_sanitizer_redacts_only_free_text_and_removes_contact_keys_recursively()
         "postal_code": "SW1A 1AA",
         "salary_min": 60000,
         "salary_max": 90000,
+        "salary_currency": "EUR",
         "notes": "Keep admin@example.com",
         "contact_email": "recruiter@example.com",
         "recruiter": {"name": "Example Recruiter"},

@@ -432,6 +432,12 @@ def normalizza(dsn: str, limite: int = 5000) -> int:
             smin = smin if isinstance(smin, (int, float)) else None
             smax = smax if isinstance(smax, (int, float)) else None
             valuta = (valuta.strip()[:8] or None) if isinstance(valuta, str) else None
+            from .salari import _risultato_salario
+            salario = _risultato_salario(smin, smax, valuta, None)
+            if salario is None:
+                smin = smax = valuta = None
+            else:
+                smin, smax, valuta, _ = salario
             # nel NOSTRO vocabolario, mai il grezzo della piattaforma
             # («FullTime», «Tempo pieno»): un valore che nessun filtro
             # trova e' peggio di un NULL

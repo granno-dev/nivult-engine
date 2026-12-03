@@ -90,6 +90,18 @@ def dominio(url: str | None) -> str | None:
     return host or None
 
 
+def nome_da_url(url: str | None) -> str | None:
+    host = dominio(url)
+    if not host:
+        return None
+    labels = host.split(".")
+    generic = {"careers", "jobs", "job", "career", "workday", "recruiting", "ats"}
+    label = next((part for part in labels[:-1] if part and part not in generic), "")
+    if not label:
+        return None
+    return re.sub(r"[-_]+", " ", label).strip().title() or None
+
+
 def nome_da_html(html: str) -> str | None:
     for tag in re.findall(r"<meta[^>]+og:site_name[^>]*>", html, re.IGNORECASE):
         contenuto = re.search(r"content\s*=\s*\"([^\"]+)\"", tag, re.IGNORECASE)

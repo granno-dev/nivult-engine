@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import mock_open
 
 from nivult.api_clienti import dati
-from nivult.ats import esporta, salute
+from nivult.ats import esporta, runner, salute
+from nivult.ats.adapters import AtsJob
+from nivult.ats.company_names import nome_da_url
+from nivult.ats.qualita_dati import normalizza_qualita_record
 
 
 class CursorePagine:
@@ -182,3 +186,54 @@ def test_nightly_non_ha_runner_generale_attivo():
     attive = [line for line in testo if not line.lstrip().startswith("#")]
     assert any("nivult.ats.runner --schema" in line for line in attive)
     assert not any("--thread 6 --limite 5000" in line for line in attive)
+
+
+def test_guardrail_ingresso_titolo_e_citta():
+    job = AtsJob("greenhouse", "acme", "1", "  Engineer  ", "https://example.test/j/1",
+                 city="Milano 20100")
+    assert runner._normalizza_ingresso(job)
+    assert job.title == "Engineer"
+    assert job.city is None
+    altro = AtsJob("greenhouse", "acme", "2", "Engineer", "https://example.test/j/2",
+                   city="x" * 51)
+    assert runner._normalizza_ingresso(altro)
+    assert altro.city is None
+    vuoto = AtsJob("greenhouse", "acme", "3", " ", "https://example.test/j/3")
+    assert not runner._normalizza_ingresso(vuoto)
+
+
+def test_guardrail_record_salario_date_titolo_e_company_url():
+    first = dt.datetime(2026, 12, 3, tzinfo=dt.UTC)
+    last = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+    record = normalizza_qualita_record({
+        "title": "", "first_seen": first, "last_seen": last,
+        "salary_min": 3800, "salary_max": 3200, "salary_currency": "USD",
+        "city": "12345", "source_type": "direct", "company": "https://www.acme.com/careers",
+    })
+    assert record["title"] is None
+    assert record["first_seen"] == last
+    assert record["salary_min"] is None and record["salary_max"] is None
+    assert record["has_salary"] is False
+    assert record["city"] is None
+    assert record["company"] == "Acme"
+    assert nome_da_url("https://careers.example.com/jobs") == "Example"
+
+
+def test_backoff_distingue_rate_limit_waf_ed_errori_permanenti():
+    assert runner._backoff_seconds(429, 1) == 1800
+    assert runner._backoff_seconds(429, 2) == 3600
+    assert runner._backoff_seconds(403, 1) == 3600
+    assert runner._backoff_seconds(404, 1) == 30 * 86400
+    assert runner._backoff_seconds(410, 4) == 30 * 86400
+    assert runner._backoff_seconds("dns", 2) == 30 * 86400
+    assert runner._backoff_seconds(500, 20) == 6 * 3600
+
+
+def test_dns_e_riconosciuto_nella_causa_annidata():
+    try:
+        try:
+            raise socket.gaierror(-2, "Name or service not known")
+        except socket.gaierror as exc:
+            raise RuntimeError("connect failed") from exc
+    except RuntimeError as exc:
+        assert runner._errore_dns(exc)

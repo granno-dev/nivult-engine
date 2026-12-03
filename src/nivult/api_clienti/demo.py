@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 import psycopg
 
+from nivult.ats.tech_projection import filtra_tecnologie
+
 from . import dati, opensearch, vivo
 from .explorer import clean_company_name
 
@@ -216,26 +218,19 @@ def _tech_key(value: str) -> str:
 def _technologies(value, company: str | None = None) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
-    unique = {}
-    company_key = _tech_key(company) if company else ""
-    for index, item in enumerate(value):
+    curate = []
+    for item in value:
         if isinstance(item, dict):
             item = item.get("technology") or item.get("name")
-        if not isinstance(item, str) or not (text := _text(item, 120)):
-            continue
-        key = _tech_key(text)
-        if not key:
-            continue
-        canonical = _TECH_NAMES.get(key, text)
-        canonical_key = _tech_key(canonical)
-        if company_key and canonical_key == company_key:
-            continue
-        unique.setdefault(canonical_key, (canonical, index))
-    ranked = sorted(unique.values(), key=lambda item: (
-        0 if _tech_key(item[0]) in _TECH_HIGH_SIGNAL else
-        2 if _tech_key(item[0]) in _TECH_GENERIC else 1,
-        item[1]))
-    return [text for text, _ in ranked[:5]]
+        canonica = filtra_tecnologie([item])
+        if canonica and canonica[0] not in curate:
+            curate.append(canonica[0])
+    company_key = _tech_key(company) if company else ""
+    ranked = sorted(enumerate(curate), key=lambda item: (
+        0 if _tech_key(item[1]) in _TECH_HIGH_SIGNAL else
+        2 if _tech_key(item[1]) in _TECH_GENERIC else 1,
+        item[0]))
+    return [text for _, text in ranked if _tech_key(text) != company_key][:5]
 
 
 _EMPLOYEE_BANDS = {
@@ -321,7 +316,7 @@ def company_dto(row: dict, snapshot_date: str | None) -> dict:
         "source_type": _text(source.get("source_type"), 32),
         "active_postings_count": _integer(active),
         "posted_30d_count": _integer(posted),
-        "technologies": _technologies(source.get("technologies"), company),
+        "technologies": _technologies(row.get("technologies"), company),
         "snapshot_date": _text(snapshot_date, 10),
     }
     return {key: value for key, value in out.items() if value is not None}
@@ -338,7 +333,7 @@ def job_dto(row: dict, wave3: bool) -> dict:
         "city": _text(source.get("city"), 160),
         "ats": _text(source.get("ats"), 64),
         "source_type": _text(source.get("source_type"), 32),
-        "technologies": _technologies(source.get("technologies")),
+        "technologies": _technologies(row.get("technologies")),
         "posted_at": _iso(source.get("posted_at")),
         "last_seen_at": _iso(source.get("last_seen") or source.get("updated_at")),
     }

@@ -81,7 +81,7 @@ def _plausibile_valuta_periodo(mn: float, mx: float, valuta: str, periodo: str) 
 
 
 def _risultato_salario(mn, mx, valuta, periodo):
-    if mn is None and mx is None:
+    if (mn is None and mx is None) or not valuta:
         return None
     mn, mx = (mn if mn is not None else mx), (mx if mx is not None else mn)
     if mn > mx:

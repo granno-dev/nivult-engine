@@ -143,8 +143,42 @@ def _canonico(value: Any) -> Any:
     return value
 
 
+def normalizza_qualita_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    first, last = out.get("first_seen"), out.get("last_seen")
+    try:
+        if first is not None and last is not None and last < first:
+            out["first_seen"] = last
+    except TypeError:
+        pass
+    salary_min, salary_max = out.get("salary_min"), out.get("salary_max")
+    try:
+        invalid_salary = (salary_min is not None and salary_max is not None
+                          and salary_min > salary_max)
+    except TypeError:
+        invalid_salary = True
+    if invalid_salary or ((salary_min is not None or salary_max is not None)
+                          and not out.get("salary_currency")):
+        for key in ("salary_min", "salary_max", "salary_currency", "salary_period",
+                    "salary_source", "salary_da"):
+            out[key] = None
+        out["has_salary"] = False
+    city = out.get("city")
+    if isinstance(city, str) and (len(city) > 50 or any(c.isdigit() for c in city)):
+        out["city"] = None
+    if not str(out.get("title") or "").strip():
+        out["title"] = None
+    company = out.get("company")
+    if (out.get("source_type") == "direct" and isinstance(company, str)
+            and company.strip().lower().startswith(("http://", "https://"))):
+        from .company_names import nome_da_url
+        out["company"] = nome_da_url(company)
+    return out
+
+
 def campi_esportati(record: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in record.items() if value not in (None, [], "")}
+    return {key: value for key, value in normalizza_qualita_record(record).items()
+            if value not in (None, [], "")}
 
 
 def content_hash(record: Mapping[str, Any]) -> str:

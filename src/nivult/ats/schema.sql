@@ -312,6 +312,9 @@ CREATE TRIGGER trg_riempi_posted_at
 --                       ogni ora: se tutti e tre danno zero, l'adapter e' rotto.
 --   officina_riparazioni — cosa ha riparato Claude sul server, con esito.
 ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS last_ok_at TIMESTAMPTZ;
+ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS next_fetch_at TIMESTAMPTZ;
+ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_error TEXT;
 
 CREATE TABLE IF NOT EXISTS letture_sospette (
     id            BIGSERIAL PRIMARY KEY,

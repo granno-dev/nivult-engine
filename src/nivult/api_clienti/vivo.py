@@ -536,7 +536,8 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
         "job_sources": list(j["job_sources"] or []),
         "updated_at": _iso(j.get("content_updated_at")),
     }
-    return {k: v for k, v in riga.items() if v not in (None, [], "")}
+    from nivult.ats.qualita_dati import campi_esportati
+    return campi_esportati(riga)
 
 
 _COLONNE = f"""

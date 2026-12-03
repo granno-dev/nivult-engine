@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .tech_projection import filtra_tecnologie
+
 REDACTED = "[redacted]"
 
 _EMAIL_RE = re.compile(
@@ -63,11 +65,16 @@ def _key_name(key: Any) -> str:
 
 def _sanitize(value: Any, redact_strings: bool) -> Any:
     if isinstance(value, dict):
-        return {
-            key: _sanitize(item, _key_name(key) in _FREE_TEXT_KEYS)
-            for key, item in value.items()
-            if _key_name(key) not in _REMOVED_KEYS
-        }
+        out = {}
+        for key, item in value.items():
+            name = _key_name(key)
+            if name in _REMOVED_KEYS:
+                continue
+            if name == "technologies" and isinstance(item, (list, tuple)):
+                out[key] = filtra_tecnologie(item, preserve_order=True)
+            else:
+                out[key] = _sanitize(item, name in _FREE_TEXT_KEYS)
+        return out
     if isinstance(value, list):
         return [_sanitize(item, redact_strings) for item in value]
     if isinstance(value, tuple):
@@ -79,4 +86,8 @@ def _sanitize(value: Any, redact_strings: bool) -> Any:
 
 def sanitize_record(record: Any) -> Any:
     """Return a sanitized copy of a nested record without modifying the input."""
-    return _sanitize(record, False)
+    sanitized = _sanitize(record, False)
+    if isinstance(sanitized, dict):
+        from .qualita_dati import normalizza_qualita_record
+        return normalizza_qualita_record(sanitized)
+    return sanitized
