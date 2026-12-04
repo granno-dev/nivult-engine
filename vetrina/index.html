@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nivult | Hiring and company data you can audit</title>
-<meta name="description" content="Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
+<meta name="description" content="B2B SaaS for enterprise workforce and company data: 66 ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
 <link rel="canonical" href="https://nivult.com/">
 <meta property="og:title" content="Nivult | Hiring and company data you can audit">
-<meta property="og:description" content="Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
+<meta property="og:description" content="B2B SaaS for enterprise workforce and company data: 66 ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Nivult | Hiring and company data you can audit">
@@ -23,6 +23,65 @@
       "url": "https://nivult.com",
       "logo": "https://nivult.com/brand/nivult.svg",
       "email": "hello@nivult.com"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://nivult.com/#software",
+      "name": "Nivult",
+      "applicationCategory": "BusinessApplication",
+      "operatingSystem": "Web, REST API",
+      "url": "https://nivult.com",
+      "description": "B2B SaaS and enterprise workforce and company data infrastructure, with daily job postings, company records, REST API, delta feed and JSONL delivery.",
+      "provider": { "@id": "https://nivult.com/#organization" },
+      "offers": [
+        {
+          "@type": "Offer",
+          "name": "Starter",
+          "price": 49,
+          "priceCurrency": "EUR",
+          "url": "https://nivult.com/#pricing",
+          "description": "15,000 credits per month; €49 monthly or €490 annually, excluding VAT."
+        },
+        {
+          "@type": "Offer",
+          "name": "Growth",
+          "price": 149,
+          "priceCurrency": "EUR",
+          "url": "https://nivult.com/#pricing",
+          "description": "100,000 credits per month; €149 monthly or €1,490 annually, excluding VAT."
+        },
+        {
+          "@type": "Offer",
+          "name": "Scale",
+          "price": 449,
+          "priceCurrency": "EUR",
+          "url": "https://nivult.com/#pricing",
+          "description": "500,000 credits per month; €449 monthly or €4,490 annually, excluding VAT."
+        },
+        {
+          "@type": "Offer",
+          "name": "Business",
+          "price": 899,
+          "priceCurrency": "EUR",
+          "url": "https://nivult.com/#pricing",
+          "description": "1,500,000 credits per month; €899 monthly or €8,990 annually, excluding VAT."
+        },
+        {
+          "@type": "Offer",
+          "name": "Enterprise",
+          "url": "https://nivult.com/#pricing",
+          "description": "5M+ credits per month with custom pricing."
+        }
+      ]
+    },
+    {
+      "@type": "WebAPI",
+      "@id": "https://nivult.com/#webapi",
+      "name": "Nivult REST API",
+      "url": "https://nivult.com/docs/",
+      "documentation": "https://nivult.com/docs/",
+      "description": "Enterprise REST API infrastructure for auditable job postings, company records and workforce data, with cursor pagination and a delta feed.",
+      "provider": { "@id": "https://nivult.com/#organization" }
     },
     {
       "@type": "FAQPage",
@@ -358,6 +417,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       <p class="hero-subtitle mt-6 text-[15px] text-slate-600 max-w-xl leading-7">
         Job postings and company records from 66 ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.
       </p>
+      <p class="mt-3 text-[12px] font-bold uppercase tracking-[0.12em] text-brand-600">B2B SaaS · Enterprise workforce &amp; company data · REST API infrastructure</p>
       <div class="hero-actions mt-8 flex flex-wrap gap-3">
         <button id="hero-trial" onclick="apriModale()" class="rounded-xl bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-[length:180%_100%] bg-left hover:bg-right px-7 py-3.5 font-bold text-white shadow-xl shadow-brand-500/30 transition-all duration-500 hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-brand-500/40">Start free with 500 credits →</button>
         <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="rounded-xl border border-slate-900/15 bg-white/60 hover:border-brand-500/60 hover:bg-white transition px-7 py-3.5 font-bold text-slate-800">Download a free sample</a>

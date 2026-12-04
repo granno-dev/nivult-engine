@@ -6,6 +6,32 @@
   <title>Nivult API documentation</title>
   <meta name="description" content="Static Nivult REST API reference: jobs, companies, delta feed, exports, usage and coverage.">
   <link rel="canonical" href="https://nivult.com/docs/">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebAPI",
+        "@id": "https://nivult.com/docs/#webapi",
+        "name": "Nivult Job Postings & Company Intelligence API",
+        "url": "https://nivult.com/docs/",
+        "documentation": "https://nivult.com/docs/",
+        "description": "Direct REST API for active job postings, company records, field coverage, usage and at-least-once change events.",
+        "provider": { "@type": "Organization", "name": "Nivult", "url": "https://nivult.com" }
+      },
+      {
+        "@type": "TechArticle",
+        "@id": "https://nivult.com/docs/#article",
+        "headline": "Nivult REST API documentation",
+        "description": "Technical guide to authentication, jobs, companies, delta synchronization, usage and coverage endpoints.",
+        "url": "https://nivult.com/docs/",
+        "mainEntityOfPage": "https://nivult.com/docs/",
+        "about": { "@id": "https://nivult.com/docs/#webapi" },
+        "author": { "@type": "Organization", "name": "Nivult" }
+      }
+    ]
+  }
+  </script>
   <link rel="stylesheet" href="./style.css">
   <style>
     :root { color-scheme: light; }
@@ -17,8 +43,16 @@
     .docs-links a { color: #2549b8; font-size: 13px; font-weight: 650; text-decoration: none; }
     .docs-links a:hover { text-decoration: underline; }
     #app { min-height: calc(100vh - 60px); }
-    .docs-fallback { max-width: 720px; margin: 40px auto; padding: 0 24px; line-height: 1.6; }
-    @media (max-width: 640px) { .docs-topbar { align-items: flex-start; flex-direction: column; padding: 12px 16px; } }
+    .docs-static { max-width: 980px; margin: 0 auto; padding: 48px 24px 64px; line-height: 1.65; }
+    .docs-static h1 { margin: 0 0 20px; font-size: 36px; line-height: 1.15; }
+    .docs-static h2 { margin: 32px 0 12px; font-size: 22px; }
+    .docs-static .lead { color: #475569; font-size: 18px; }
+    .docs-static table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .docs-static th, .docs-static td { padding: 12px; border: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+    .docs-static th { background: #f8fafc; }
+    .docs-static code { font-family: ui-monospace, monospace; font-size: 0.9em; }
+    .docs-static li { margin: 8px 0; }
+    @media (max-width: 640px) { .docs-topbar { align-items: flex-start; flex-direction: column; padding: 12px 16px; } .docs-static { padding: 32px 16px; } .docs-static h1 { font-size: 30px; } .docs-static table { display: block; overflow-x: auto; } }
   </style>
 </head>
 <body>
@@ -29,12 +63,51 @@
       <a href="/openapi.json" download>Download OpenAPI 3.1 JSON</a>
     </nav>
   </header>
-  <noscript><p class="docs-fallback">JavaScript is required for the interactive reference. You can still <a href="/openapi.json" download>download the OpenAPI 3.1 JSON</a>.</p></noscript>
-  <main id="app"></main>
+  <main id="app">
+    <article class="docs-static" aria-labelledby="docs-title">
+      <p>Nivult · OpenAPI 3.1 · API version 1.4.2</p>
+      <h1 id="docs-title">Nivult REST API for job postings and company intelligence</h1>
+      <p class="lead">Nivult provides direct programmatic access to active job postings and company records for B2B products, workforce analysis and enterprise data pipelines. The API exposes searchable resources, cursor-based pagination, company detail, change events, usage and field-level coverage through <code>https://api.nivult.com</code>.</p>
+
+      <h2>Authentication and request contract</h2>
+      <p>Direct API requests authenticate with an API key in the <code>X-Api-Key</code> header. Public demo endpoints are explicitly anonymous; all other documented operations use the same authentication contract. Missing, invalid or revoked keys produce an authorization error rather than an empty dataset.</p>
+      <p>Jobs and change events cost one credit per returned record; company records cost three credits. Empty results and managed errors cost zero credits. Usage and coverage are unmetered service endpoints, although authentication and rate limits still apply. Responses from paid direct endpoints include <code>X-Credits-Charged</code>. Full-index exports are unavailable on self-serve plans.</p>
+
+      <h2>Primary endpoints</h2>
+      <table>
+        <thead><tr><th>Method and path</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>GET /v1/jobs</code></td><td>Search active postings with structured filters, text search and keyset pagination. Use <code>next_cursor</code> unchanged to continue.</td></tr>
+          <tr><td><code>GET /v1/companies</code></td><td>Search company records keyed by ATS and company slug, with country, industry, technology, employee and platform filters.</td></tr>
+          <tr><td><code>GET /v1/companies/{piattaforma}/{slug}</code></td><td>Retrieve one full company record for the requested source platform and employer slug.</td></tr>
+          <tr><td><code>GET /v1/changes</code></td><td>Read new, updated and closed events since an ISO 8601 timestamp or cursor. Requires an active Growth subscription or higher.</td></tr>
+          <tr><td><code>GET /v1/coverage</code></td><td>Read field fill-rate percentages measured on the latest export, including company coverage nested under <code>aziende</code>.</td></tr>
+          <tr><td><code>GET /v1/usage</code></td><td>Inspect account-wide current usage, plan consumption and available balances without spending credits.</td></tr>
+          <tr><td><code>GET /v1/demo/jobs</code><br><code>GET /v1/demo/companies</code></td><td>Query anonymous, sanitized previews capped at five records from the current daily snapshot.</td></tr>
+          <tr><td><code>GET /v1/demo/stats</code></td><td>Read anonymous dataset counters and the export date used for current public statistics.</td></tr>
+          <tr><td><code>GET /v1/demo/sample-export</code></td><td>Download an anonymous gzip-compressed JSONL sample of jobs or companies.</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Enterprise integration patterns</h2>
+      <ul>
+        <li>Enrich CRM and company intelligence workflows with employer records, technologies, industry and workforce signals.</li>
+        <li>Power recruiting analytics, labor-market research and workforce planning with current job postings and documented coverage.</li>
+        <li>Integrate job and company data into internal platforms, customer-facing B2B applications and automated agents through predictable JSON responses.</li>
+        <li>Evaluate the live dataset through anonymous previews and samples before connecting an authenticated production pipeline.</li>
+      </ul>
+
+      <h2>Reliable delta synchronization</h2>
+      <p>The delta feed is an at-least-once event log: the same job ID can appear as new, updated and closed within one day. Consumers should upsert idempotently by ID, apply the latest event state and persist the returned cursor for the next run. Default history is seven days, with the effective retention boundary supplied by response metadata. New discovery and closure events are sparse; updated events carry a full current active-job snapshot.</p>
+      <p>This static guide covers the main integration contract. For every parameter, schema, response header and error response, use the interactive reference after JavaScript loads or <a href="/openapi.json" download>download the OpenAPI 3.1 document</a>.</p>
+    </article>
+  </main>
   <!-- @scalar/api-reference 1.86.0, vendored locally; no CDN, proxy or telemetry. -->
   <script src="./standalone.js" defer></script>
   <script>
     window.addEventListener('DOMContentLoaded', () => {
+      if (!window.Scalar) return;
+      document.querySelector('#app').replaceChildren();
       Scalar.createApiReference('#app', {
         url: '/openapi.json',
         proxyUrl: undefined,
