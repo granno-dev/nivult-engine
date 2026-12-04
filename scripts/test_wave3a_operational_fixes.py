@@ -237,3 +237,17 @@ def test_dns_e_riconosciuto_nella_causa_annidata():
             raise RuntimeError("connect failed") from exc
     except RuntimeError as exc:
         assert runner._errore_dns(exc)
+
+
+def test_ukg_metadata_usa_leggi_board_esistente(monkeypatch):
+    adapter = SimpleNamespace(client=object())
+    calls = []
+
+    def fake_leggi_board(client, slug):
+        calls.append((client, slug))
+        return {"company_name": "Acme", "site_domain": "acme.com"}
+
+    monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", fake_leggi_board)
+    assert runner._leggi_meta_ukg(adapter, "board-guid") == {
+        "company_name": "Acme", "site_domain": "acme.com"}
+    assert calls == [(adapter.client, "board-guid")]

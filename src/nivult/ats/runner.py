@@ -136,6 +136,11 @@ def _registra_errore_fetch(conn, az: dict, errore) -> None:
     """, (fallimenti, str(errore)[:80], secondi, az["platform_id"], az["slug"]))
 
 
+def _leggi_meta_ukg(adapter, slug: str) -> dict:
+    from .ukg_nomi import leggi_board
+    return leggi_board(adapter.client, slug)
+
+
 def _paese_all_ingresso(j) -> str | None:
     """Il paese dalla localita', al momento della scrittura.
 
@@ -702,7 +707,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         sporco = (nome_sporco(az.get("company_name"))
                                   if nome_sporco else not (az.get("company_name") or "").strip())
                         if sporco or not az.get("site_domain"):
-                            az["_ukg_meta"] = adapter.metadata(az["slug"])
+                            az["_ukg_meta"] = _leggi_meta_ukg(adapter, az["slug"])
                     else:
                         jobs = adapter.jobs(az["slug"])
                     from .company_names import nome_da_url
