@@ -134,6 +134,7 @@ def live_demo(tmp_path, monkeypatch):
         ("Jobsforhumanity", "jobsforhumanity.com", "US", "US", True),
         ("werken voor zeeland", "werkenvoornederland.nl", "NL", "NL", True),
         ("Jobs for Humanity", "jobsforhumanity.org", "US", "US", True),
+        ("Cityofnewyork", "nyc.gov", "US", "US", True),
         ("No Logo", "nologo.com", "US", "US", False),
         ("Invalid HQ", "invalidhq.com", "US", "ZZ", True),
     ]
@@ -290,7 +291,7 @@ def test_zero_click_quality_gate_excludes_incoherent_or_unpolished_companies(liv
     names = {row["company"] for row in rows}
     assert not names & {
         "LIDL", "Prosidianconsulting", "Jobsforhumanity", "werken voor zeeland",
-        "Jobs for Humanity", "No Logo", "Invalid HQ",
+        "Jobs for Humanity", "Cityofnewyork", "No Logo", "Invalid HQ",
     }
 
 
@@ -307,6 +308,7 @@ def test_explicit_country_filter_keeps_original_country_and_quality_pool(live_de
     ("acme.uk", "GB", "GB"), ("acme.uk", "UK", None),
     ("acme.com", "IE", "IE"), ("acme.io", "DE", "DE"),
     ("acme.ai", "US", "US"), ("acme.co", "US", "US"),
+    ("nyc.gov", "US", None), ("service.gouv.fr", "FR", None),
     ("acme.com", "ZZ", None),
 ])
 def test_zero_click_country_requires_valid_hq_and_coherent_cctld(
@@ -323,6 +325,7 @@ def test_zero_click_country_requires_valid_hq_and_coherent_cctld(
     ("Accenture", "ats", True), ("LIDL", "ats", True), ("3M", "company_site", True),
     ("werken voor zeeland", "company_site", False),
     ("Prosidianconsulting", "ats", False), ("Jobsforhumanity", "ats", False),
+    ("Cityofnewyork", "ats", False), ("AbbVie", "ats", True),
     ("Jobs for Humanity", "ats", False), ("Acme", "unresolved", False),
 ])
 def test_zero_click_company_name_and_portal_quality(company, source, valid):

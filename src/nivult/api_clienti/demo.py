@@ -467,8 +467,12 @@ def _default_company_name_ok(row: dict) -> bool:
         return False
     if not re.search(r"\s", company):
         folded = company.casefold()
-        return not any(folded.endswith(suffix) and len(folded) > len(suffix) + 2
-                       for suffix in _DEFAULT_CONCATENATED_SUFFIXES)
+        if any(folded.endswith(suffix) and len(folded) > len(suffix) + 2
+               for suffix in _DEFAULT_CONCATENATED_SUFFIXES):
+            return False
+        connective = re.search(r"for|of", folded) if company[1:].islower() else None
+        if connective and connective.start() >= 4 and len(folded) - connective.end() >= 4:
+            return False
     return True
 
 
@@ -479,6 +483,8 @@ def _default_company_country(row: dict) -> str | None:
     if not _default_company_name_ok(row) or not _logo_url(row.get("raw_logo")):
         return None
     domain = str(row.get("domain") or row.get("website") or "").strip().casefold()
+    if re.search(r"(?:^|\.)(?:gov|gouv|gob|govt)(?:\.|$)", domain):
+        return None
     tld = domain.rsplit(".", 1)[-1]
     if _CCTLD.get(tld) not in {None, country}:
         return None
