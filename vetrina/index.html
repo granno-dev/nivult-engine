@@ -257,27 +257,32 @@ body.menu-open { overflow: hidden; }
 .demo-select select { height:30px; max-width:160px; appearance:none; border:0; border-radius:999px; background:#f1f5f9; padding:0 27px 0 11px; color:#475569; font-size:11px; font-weight:700; line-height:30px; cursor:pointer; transition:background .18s,color .18s; }
 .demo-select select:hover { background:#e2e8f0; color:#0f172a; }
 .demo-select select:focus-visible { outline:3px solid #5e8bff; outline-offset:2px; }
-.demo-row { display:grid; grid-template-columns:30px minmax(0,1fr) 122px minmax(120px,auto) 70px; min-width:0; gap:12px; min-height:42px; padding:4px 10px; border-bottom:1px solid #f1f5f9; transition:background .18s; }
+.demo-row { display:grid; grid-template-columns:30px minmax(0,1fr) 168px 230px 108px; align-items:center; min-width:0; gap:12px; min-height:42px; padding:4px 10px; border-bottom:1px solid #f1f5f9; transition:background .18s; }
 .demo-row:hover { background:#f8fafc; }
 .demo-row:last-child { border-bottom:0; }
 .demo-row > div { min-width:0; overflow-wrap:anywhere; }
-.demo-tech { min-width:0; flex-wrap:nowrap; justify-content:flex-start; align-items:center; padding-left:12px; border-left:1px solid #e2e8f0; }
+.demo-tech { min-width:0; overflow:hidden; flex-wrap:nowrap; justify-content:flex-start; align-items:center; padding-left:12px; border-left:1px solid #e2e8f0; }
+.demo-tech > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.demo-tech > [data-tech-overflow] { flex:0 0 auto; }
 .demo-company-logo { display:grid; place-items:center; width:30px; height:30px; flex:0 0 30px; overflow:hidden; border:1px solid #e2e8f0; border-radius:9px; background:#fff; color:#475569; font-size:10px; font-weight:900; }
 .demo-company-logo > * { grid-area:1/1; }
 .demo-company-logo img { width:23px; height:23px; object-fit:contain; background:#fff; }
-.demo-ats-badge { display:inline-flex; align-items:center; justify-self:start; gap:4px; white-space:nowrap; border:1px solid #e2e8f0; border-radius:999px; background:#fff; padding:2px 6px; color:#64748b; font-size:9.5px; font-weight:700; }
-.demo-ats-badge img { width:12px; height:12px; object-fit:contain; }
-.demo-activity { display:flex; min-width:70px; flex-direction:column; align-items:flex-end; text-align:right; white-space:nowrap; color:#64748b; font-size:9px; line-height:1.2; font-variant-numeric:tabular-nums; padding-left:10px; border-left:1px solid #e2e8f0; }
+.demo-ats-badge { display:inline-flex; align-items:center; justify-self:start; gap:4px; max-width:100%; white-space:nowrap; border:1px solid #e2e8f0; border-radius:999px; background:#fff; padding:2px 6px; color:#64748b; font-size:9.5px; font-weight:700; }
+.demo-ats-badge img { width:12px; height:12px; flex:0 0 12px; object-fit:contain; }
+.demo-activity { display:flex; min-width:0; flex-direction:column; align-items:flex-end; text-align:right; white-space:nowrap; color:#64748b; font-size:9px; line-height:1.2; font-variant-numeric:tabular-nums; padding-left:10px; border-left:1px solid #e2e8f0; }
 .demo-activity b { display:block; color:#0f172a; font-size:12px; font-variant-numeric:tabular-nums; }
 [data-demo-teaser] { position:relative; height:26px; overflow:hidden; border-bottom:1px solid #f1f5f9; }
-.demo-teaser-content { display:grid; grid-template-columns:22px minmax(100px,1fr) 90px 120px; align-items:center; gap:12px; height:100%; padding:0 12px; filter:blur(2.5px); opacity:.62; }
+.demo-teaser-content { display:grid; grid-template-columns:30px minmax(0,1fr) 168px 230px 108px; align-items:center; gap:12px; height:100%; padding:0 10px; filter:blur(2.5px); opacity:.62; }
 .demo-teaser-avatar { width:20px; height:20px; border-radius:6px; background:linear-gradient(135deg,#cbd5e1,#e2e8f0); }
 .demo-teaser-lines { display:grid; gap:4px; }
-.demo-teaser-lines i, .demo-teaser-source, .demo-teaser-tags i { display:block; height:4px; border-radius:99px; background:#cbd5e1; }
+.demo-teaser-lines i, .demo-teaser-source, .demo-teaser-tags i, .demo-teaser-activity i { display:block; height:4px; border-radius:99px; background:#cbd5e1; }
 .demo-teaser-lines i:last-child { height:3px; background:#e2e8f0; }
-.demo-teaser-source { width:72px; height:12px; border-radius:5px; }
-.demo-teaser-tags { display:flex; gap:5px; }
-.demo-teaser-tags i { width:34px; height:11px; }
+.demo-teaser-source { width:72px; max-width:100%; height:12px; border-radius:5px; }
+.demo-teaser-tags { display:flex; gap:5px; overflow:hidden; }
+.demo-teaser-tags i { width:34px; height:11px; flex:0 0 auto; }
+.demo-teaser-activity { display:grid; justify-items:end; gap:3px; }
+.demo-teaser-activity i { width:48px; height:5px; }
+.demo-teaser-activity i:last-child { width:34px; height:3px; background:#e2e8f0; }
 .demo-teaser-shimmer { position:absolute; inset:0; pointer-events:none; background:linear-gradient(105deg,transparent 20%,rgba(255,255,255,.7) 48%,transparent 76%); transform:translateX(-100%); animation:demo-teaser-sheen 3.2s ease-in-out infinite; }
 [data-demo-teaser]:last-child { border-bottom:0; }
 [data-demo-teaser]:last-child .demo-teaser-shimmer { animation-delay:.55s; }
@@ -313,6 +318,15 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   .demo-select::after { top:19px; }
   #tab-tec, #tab-off, #tab-preview, #tab-json, #tab-curl, #sugs button { min-height: 44px; }
   #demo-conversion a { min-height: 44px; display: inline-flex; align-items: center; }
+  .demo-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
+  .demo-row .demo-company-main { flex:1 1 170px; }
+  .demo-tech { margin-left:38px; justify-content:flex-start !important; padding-left:0; border-left:0; }
+  .demo-activity { margin-left:auto; padding-left:0; border-left:0; }
+  .demo-teaser-content { display:flex; gap:8px; padding:0 10px; }
+  .demo-teaser-avatar { flex:0 0 30px; }
+  .demo-teaser-lines { flex:1 1 auto; min-width:0; }
+  .demo-teaser-source { flex:0 1 90px; }
+  .demo-teaser-tags, .demo-teaser-activity { display:none; }
 }
 @media (max-width: 860px) {
   .hero-section { padding-top: 6.5rem; padding-bottom: 4rem; overflow-x: clip; }
@@ -341,10 +355,6 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   .provenance-table td:first-child { display: block; padding-bottom: .5rem; font-family: 'JetBrains Mono', monospace; text-align: left; }
   .provenance-table td:first-child::before { display: none; }
   .provenance-table code { max-width: 65%; white-space: normal; overflow-wrap: anywhere; }
-  .demo-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
-  .demo-row .demo-company-main { flex:1 1 170px; }
-  .demo-tech { margin-left:38px; justify-content:flex-start !important; padding-left:0; border-left:0; }
-  .demo-activity { margin-left:auto; padding-left:0; border-left:0; }
   .delta-stats { gap: .75rem; }
   .delta-stats b { font-size: clamp(1.05rem, 5.4vw, 1.5rem); overflow-wrap: anywhere; }
   .stat-num { font-size: clamp(1.65rem, 7.5vw, 2.25rem); }
@@ -724,7 +734,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
         </div>
         <div class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-2 py-1">
           <div class="demo-select"><label for="demo-country" class="sr-only">Country</label><select id="demo-country"><option value="">All countries</option><option>US</option><option>DE</option><option>FR</option><option>GB</option><option>IT</option><option>CA</option><option>NL</option><option>ES</option></select></div>
-          <div class="demo-select"><label for="demo-ats" class="sr-only">ATS platform</label><select id="demo-ats"><option value="">All ATS</option><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="workday">Workday</option><option value="ashby">Ashby</option><option value="smartrecruiters">SmartRecruiters</option></select></div>
+          <div class="demo-select"><label for="demo-ats" class="sr-only">ATS platform</label><select id="demo-ats"><option value="">All ATS</option><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="workday">Workday</option><option value="ashby">Ashby</option><option value="smartrecruiters">SmartRecruiters</option><option value="successfactors">SuccessFactors</option><option value="icims">iCIMS</option><option value="personio">Personio</option></select></div>
           <div id="demo-recency-wrap" class="demo-select" hidden><label for="demo-recency" class="sr-only">Recency</label><select id="demo-recency"><option value="">Any date</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></div>
           <div id="demo-work-wrap" class="demo-select" hidden><label for="demo-work" class="sr-only">Work mode</label><select id="demo-work"><option value="">All work modes</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option></select></div>
           <span class="mx-1 hidden h-4 w-px bg-slate-200 sm:block" aria-hidden="true"></span>
@@ -1337,7 +1347,7 @@ function riga(az){
   const active=az.active_postings_count==null?'—':numberFmt.format(az.active_postings_count);
   const recent=az.posted_30d_count==null?'':`${numberFmt.format(az.posted_30d_count)} posted in 30d`;
   const meta=[az.country,az.employee_range?az.employee_range+' employees':null].filter(Boolean);
-  return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
+  return `<div class="demo-row items-center" role="listitem" data-demo-real-row>
     ${companyLogo(az.company,az.logo_url,az.domain)}
     <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(az.company)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${domainLink(az.domain)}${az.domain&&meta.length?'<span aria-hidden="true"> · </span>':''}${escDemo(meta.join(' · '))}</div></div>
     ${atsBadge(az.ats,az.source_type)}
@@ -1348,7 +1358,7 @@ function riga(az){
 function rigaOff(o){
   const location=[o.city,o.country].filter(Boolean).join(', ');
   const meta=[o.company,o.company_domain,location,o.work_mode].filter(Boolean);
-  return `<div class="demo-row flex items-center" role="listitem" data-demo-real-row>
+  return `<div class="demo-row items-center" role="listitem" data-demo-real-row>
     ${companyLogo(o.company,o.company_logo_url,o.company_domain)}
     <div class="demo-company-main min-w-0 flex-1"><b class="block truncate text-[12.5px] leading-4 font-extrabold text-slate-900">${escDemo(o.title)}</b><div class="mt-0.5 truncate text-[10.5px] leading-3 text-slate-500">${escDemo(meta.join(' · '))}</div></div>
     ${atsBadge(o.ats,o.source_type)}
@@ -1364,6 +1374,7 @@ function demoTeaser(index){
       <span class="demo-teaser-lines"><i style="width:${widths[0]}"></i><i style="width:${widths[1]}"></i></span>
       <span class="demo-teaser-source" style="width:${widths[2]}"></span>
       <span class="demo-teaser-tags"><i></i><i style="width:${widths[2]}"></i></span>
+      <span class="demo-teaser-activity"><i></i><i></i></span>
     </div><div class="demo-teaser-shimmer" aria-hidden="true"></div>
   </div>`;
 }
@@ -1475,6 +1486,7 @@ SUGS.forEach(s=>{
 function dipingeTab(){
   const on='rounded-full bg-white px-3.5 py-1.5 text-[11.5px] font-bold text-brand-600 shadow-sm ring-1 ring-slate-200 transition';
   const off='rounded-full px-3.5 py-1.5 text-[11.5px] font-bold text-slate-500 transition hover:bg-slate-200 hover:text-slate-950';
+  q.placeholder=modoDemo==='companies'?'Search companies, domains or technologies…':'Search roles, companies or technologies…';
   for(const [button,selected] of [[tabTec,modoDemo==='companies'],[tabOff,modoDemo==='jobs']]){
     button.className=selected?on:off;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
   }
@@ -1488,8 +1500,8 @@ function setVista(view){
     tab.className=selected?'rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow-sm':'rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500';
   }
 }
-tabTec.onclick=()=>{modoDemo='companies';q.placeholder='Search companies, domains or technologies…';dipingeTab();setVista('preview');cerca(true);};
-tabOff.onclick=()=>{modoDemo='jobs';q.placeholder='Search roles, companies or technologies…';dipingeTab();setVista('preview');cerca(true);};
+tabTec.onclick=()=>{modoDemo='companies';dipingeTab();setVista('preview');cerca(true);};
+tabOff.onclick=()=>{modoDemo='jobs';dipingeTab();setVista('preview');cerca(true);};
 for(const view of ['preview','json','curl'])document.getElementById('tab-'+view).onclick=()=>setVista(view);
 document.querySelectorAll('[data-demo-tabs]').forEach(list=>{
   list.addEventListener('keydown',event=>{

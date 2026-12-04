@@ -1279,7 +1279,12 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
                    raw->>'domain', raw->>'logo', coalesce(raw->>'source_type', 'direct'),
                    raw->>'size_range', raw->>'size_range_source', employees,
                    TRY_CAST(raw->>'active_jobs' AS INTEGER),
-                   TRY_CAST(raw->>'jobs_posted_30d' AS INTEGER)
+                   TRY_CAST(raw->>'jobs_posted_30d' AS INTEGER),
+                   raw->'headquarters'->>'country', raw->>'company_name_source',
+                   raw->>'legal_name',
+                   coalesce(nullif(trim(raw->>'logo'), ''),
+                            nullif(trim(raw->>'logo_url'), ''),
+                            nullif(trim(raw->>'company_logo_url'), ''))
               FROM aziende
              WHERE {' AND '.join(company_where)}
              ORDER BY employees DESC NULLS LAST, lower(company), ats, company_slug""",
@@ -1289,6 +1294,8 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
         "technologies": r[4] or [], "domain": r[5], "logo": r[6], "source_type": r[7],
         "size_range": r[8], "size_range_source": r[9], "employees": r[10],
         "active_jobs": r[11], "jobs_posted_30d": r[12],
+        "headquarters_country": r[13], "company_name_source": r[14],
+        "legal_name": r[15], "raw_logo": r[16],
     }) for r in company_rows]
     return companies, [], _demo_snapshot_date(), loaded_key
 

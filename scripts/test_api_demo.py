@@ -49,6 +49,8 @@ def live_demo(tmp_path, monkeypatch):
             "id": f"internal-company-{i}", "company": f"Acme {i:02d}",
             "company_slug": f"acme-{i}", "domain": f"acme{i}.example",
             "country": country, "ats": ats, "source_type": "direct",
+            "headquarters": {"country": country, "source": "company_site"},
+            "company_name_source": "company_site",
             "logo": f"/loghi/{ats}.png", "employees": employees,
             "size_range": employee_band, "size_range_source": "wikidata",
             "active_jobs": i * 10,
@@ -118,10 +120,39 @@ def live_demo(tmp_path, monkeypatch):
          "technologies": ["ERP", "Power BI", "CMMS"]},
     ]
     for raw in showcase_rows:
-        raw.update({"source_type": "direct", "logo": f"/loghi/{raw['ats']}.png"})
+        raw.update({
+            "source_type": "direct", "logo": f"/loghi/{raw['ats']}.png",
+            "headquarters": {"country": raw["country"], "source": "company_site"},
+            "company_name_source": "company_site",
+        })
         conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                      [json.dumps(raw), raw["company"], raw["ats"], raw["company_slug"],
                       raw["country"], "Software", raw["employees"], raw["technologies"]])
+    gate_rows = [
+        ("LIDL", "lidl.cz", "US", "DE", True),
+        ("Prosidianconsulting", "prosidian.com", "US", "US", True),
+        ("Jobsforhumanity", "jobsforhumanity.com", "US", "US", True),
+        ("werken voor zeeland", "werkenvoornederland.nl", "NL", "NL", True),
+        ("Jobs for Humanity", "jobsforhumanity.org", "US", "US", True),
+        ("No Logo", "nologo.com", "US", "US", False),
+        ("Invalid HQ", "invalidhq.com", "US", "ZZ", True),
+    ]
+    for company, domain, country, headquarters_country, has_logo in gate_rows:
+        slug = company.lower().replace(" ", "-")
+        raw = {
+            "company": company, "company_slug": slug, "ats": "successfactors",
+            "domain": domain, "country": country, "source_type": "direct",
+            "headquarters": {"country": headquarters_country, "source": "company_site"},
+            "company_name_source": "ats", "employees": 100000,
+            "size_range": "10001+", "size_range_source": "wikidata",
+            "active_jobs": 9000, "jobs_posted_30d": 100,
+            "technologies": ["Python", "AWS", "SAP", "Azure", "Kubernetes"],
+        }
+        if has_logo:
+            raw["logo"] = "/loghi/successfactors.png"
+        conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     [json.dumps(raw), company, "successfactors", slug, country,
+                      "Software", raw["employees"], raw["technologies"]])
     bad_job = {"id": "bad-job", "title": "Bad Portal Job", "company": "Portal",
                "company_slug": "portal", "company_domain": "jobtarget.com", "ats": "jsonld",
                "source_type": "direct", "technologies": ["SAP"], "posted_at": now.isoformat()}
@@ -174,7 +205,8 @@ def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
     assert response.headers["X-RateLimit-Limit"] == "20"
     assert response.headers["X-RateLimit-Remaining"] == "19"
     forbidden = {"id", "company_slug", "description", "recruiter", "contact_email",
-                 "url", "next_cursor", "reveal_token", "reveal_group", "total"}
+                 "url", "next_cursor", "reveal_token", "reveal_group", "total",
+                 "headquarters_country", "company_name_source", "legal_name", "raw_logo"}
     assert _all_keys(payload).isdisjoint(forbidden)
     assert "private@example.com" not in response.text
     assert live_demo.get("/v1/demo/companies?limit=1").json()["count_page"] == 1
@@ -251,6 +283,101 @@ def test_default_companies_have_b2b_tech_root_domains_logos_and_size_mix(live_de
     assert len(set(ranges)) >= 3
     assert ranges.count("10001+") <= 2
     assert not {"Dyflexis", "Avante", "Sodexo"} & {row["company"] for row in rows}
+
+
+def test_zero_click_quality_gate_excludes_incoherent_or_unpolished_companies(live_demo):
+    rows = live_demo.get("/v1/demo/companies?limit=5").json()["data"]
+    names = {row["company"] for row in rows}
+    assert not names & {
+        "LIDL", "Prosidianconsulting", "Jobsforhumanity", "werken voor zeeland",
+        "Jobs for Humanity", "No Logo", "Invalid HQ",
+    }
+
+
+def test_explicit_country_filter_keeps_original_country_and_quality_pool(live_demo):
+    response = live_demo.get("/v1/demo/companies", params={"q": "lidl", "country": "US"})
+    assert response.status_code == 200
+    rows = response.json()["data"]
+    assert [(row["company"], row["domain"], row["country"]) for row in rows] == [
+        ("LIDL", "lidl.cz", "US")]
+
+
+@pytest.mark.parametrize(("domain", "headquarters_country", "expected"), [
+    ("acme.cz", "US", None), ("acme.de", "DE", "DE"),
+    ("acme.uk", "GB", "GB"), ("acme.uk", "UK", None),
+    ("acme.com", "IE", "IE"), ("acme.io", "DE", "DE"),
+    ("acme.ai", "US", "US"), ("acme.co", "US", "US"),
+    ("acme.com", "ZZ", None),
+])
+def test_zero_click_country_requires_valid_hq_and_coherent_cctld(
+        domain, headquarters_country, expected):
+    row = {
+        "company": "Acme", "domain": domain,
+        "headquarters_country": headquarters_country,
+        "company_name_source": "company_site", "raw_logo": "/loghi/acme.png",
+    }
+    assert demo._default_company_country(row) == expected
+
+
+@pytest.mark.parametrize(("company", "source", "valid"), [
+    ("Accenture", "ats", True), ("LIDL", "ats", True), ("3M", "company_site", True),
+    ("werken voor zeeland", "company_site", False),
+    ("Prosidianconsulting", "ats", False), ("Jobsforhumanity", "ats", False),
+    ("Jobs for Humanity", "ats", False), ("Acme", "unresolved", False),
+])
+def test_zero_click_company_name_and_portal_quality(company, source, valid):
+    assert demo._default_company_name_ok({
+        "company": company, "company_name_source": source,
+    }) is valid
+
+
+def test_zero_click_requires_real_raw_logo():
+    row = {
+        "company": "Acme", "domain": "acme.com", "headquarters_country": "US",
+        "company_name_source": "ats", "raw_logo": None,
+    }
+    assert demo._default_company_country(row) is None
+    row["raw_logo"] = "https://cdn.example/acme.png"
+    assert demo._default_company_country(row) == "US"
+
+
+def test_zero_click_uses_hq_and_fills_sparse_strict_pool(live_demo, monkeypatch):
+    original = dati.demo_snapshot
+
+    def sparse_snapshot():
+        companies, jobs, snapshot_date, loaded_key = original()
+        for row in companies:
+            if row["company"] == "Walmart":
+                row["headquarters_country"] = "IE"
+            elif row["company"] != "Acme 09":
+                row["headquarters_country"] = None
+        return companies, jobs, snapshot_date, loaded_key
+
+    monkeypatch.setattr(dati, "demo_snapshot", sparse_snapshot)
+    demo.clear_cache()
+    rows = live_demo.get("/v1/demo/companies?limit=5").json()["data"]
+    assert len(rows) == 5
+    assert [row["company"] for row in rows[:2]] == ["Walmart", "Acme 09"]
+    assert rows[0]["country"] == "IE"
+    filtered = live_demo.get("/v1/demo/companies", params={
+        "q": "Walmart", "country": "US",
+    }).json()["data"]
+    assert filtered[0]["country"] == "US"
+
+
+def test_zero_click_falls_back_to_existing_pool_when_gate_is_empty(live_demo, monkeypatch):
+    original = dati.demo_snapshot
+
+    def no_strict_rows():
+        companies, jobs, snapshot_date, loaded_key = original()
+        for row in companies:
+            row["headquarters_country"] = None
+        return companies, jobs, snapshot_date, loaded_key
+
+    monkeypatch.setattr(dati, "demo_snapshot", no_strict_rows)
+    demo.clear_cache()
+    rows = live_demo.get("/v1/demo/companies?limit=5").json()["data"]
+    assert len(rows) == 5
 
 
 @pytest.mark.parametrize(("row", "expected"), [

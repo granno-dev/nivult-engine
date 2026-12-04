@@ -423,6 +423,68 @@ def _company_b2b_technologies(row: dict) -> list[str]:
             if _tech_key(value) in _TECH_HIGH_SIGNAL]
 
 
+_ISO2_COUNTRIES = frozenset([
+    "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW",
+    "AX", "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN",
+    "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG",
+    "CH", "CI", "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ",
+    "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "FI",
+    "FJ", "FK", "FM", "FO", "FR", "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL",
+    "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY", "HK", "HM", "HN", "HR",
+    "HT", "HU", "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "IT", "JE", "JM",
+    "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ", "LA",
+    "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME",
+    "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU",
+    "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP",
+    "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR",
+    "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC", "SD",
+    "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV",
+    "SX", "SY", "SZ", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO",
+    "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE",
+    "VG", "VI", "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW",
+])
+_CCTLD = {code.lower(): code for code in _ISO2_COUNTRIES
+          if code.lower() not in {"ai", "cc", "co", "io", "me", "tv"}}
+_CCTLD["uk"] = "GB"
+_DEFAULT_PORTAL_MARKERS = (
+    "jobsforhumanity", "jobgether", "jobboard", "joblistings", "careerswith",
+    "mycareersfuture",
+)
+_DEFAULT_CONCATENATED_SUFFIXES = (
+    "consulting", "humanity", "technologies", "solutions", "industries", "holdings",
+    "enterprises",
+)
+
+
+def _default_company_name_ok(row: dict) -> bool:
+    company = clean_company_name(row.get("company") or row.get("name"))
+    if not dati.demo_company_name_ok(company) or company.islower():
+        return False
+    if str(row.get("company_name_source") or "").casefold() == "unresolved":
+        return False
+    key = _tech_key(company)
+    if any(marker in key for marker in _DEFAULT_PORTAL_MARKERS):
+        return False
+    if not re.search(r"\s", company):
+        folded = company.casefold()
+        return not any(folded.endswith(suffix) and len(folded) > len(suffix) + 2
+                       for suffix in _DEFAULT_CONCATENATED_SUFFIXES)
+    return True
+
+
+def _default_company_country(row: dict) -> str | None:
+    country = str(row.get("headquarters_country") or "").strip().upper()
+    if country not in _ISO2_COUNTRIES:
+        return None
+    if not _default_company_name_ok(row) or not _logo_url(row.get("raw_logo")):
+        return None
+    domain = str(row.get("domain") or row.get("website") or "").strip().casefold()
+    tld = domain.rsplit(".", 1)[-1]
+    if _CCTLD.get(tld) not in {None, country}:
+        return None
+    return country
+
+
 def _default_company_order(rows: list[dict]) -> list[dict]:
     ranked = []
     for row in rows:
@@ -439,7 +501,15 @@ def _default_company_order(rows: list[dict]) -> list[dict]:
         str(item[0].get("company") or "").casefold(),
         str(item[0].get("ats") or ""), str(item[0].get("company_slug") or ""),
     ))
-    return [row for row, _, _, _ in ranked]
+    strict = []
+    fallback = []
+    for row, _, _, _ in ranked:
+        country = _default_company_country(row)
+        if country is None:
+            fallback.append(row)
+        else:
+            strict.append({**row, "country": country})
+    return strict + fallback
 
 
 def _snapshot_rows() -> dict:
