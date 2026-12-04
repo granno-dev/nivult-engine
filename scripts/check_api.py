@@ -575,6 +575,22 @@ def main() -> int:
                   seen_by_other("SELECT count(*) FROM company_logos "
                                 "WHERE chiave = 'azienda-che-non-esiste'"), 1)
 
+            with psycopg.connect(database_url(), autocommit=True) as setup:
+                with setup.cursor() as cur:
+                    cur.executemany(
+                        "INSERT INTO company_logos (chiave, mime, bytes, origine) "
+                        "VALUES (%s, 'image/png', %s, 'test') ON CONFLICT (chiave) "
+                        "DO UPDATE SET mime = EXCLUDED.mime, bytes = EXCLUDED.bytes",
+                        [("head-test", psycopg.Binary(b"png")),
+                         ("head.example", psycopg.Binary(b"png"))])
+            for path in ("/logo/head-test", "/favicon/head.example"):
+                r = client.head(path)
+                check(f"HEAD {path} risponde 200", r.status_code, 200)
+                check(f"HEAD {path} non invia il body", r.content, b"")
+            with psycopg.connect(database_url(), autocommit=True) as setup:
+                setup.execute("DELETE FROM company_logos WHERE chiave = ANY(%s)",
+                              (["head-test", "head.example"],))
+
             print("\n— aprire una ricerca —")
             r = client.post("/me/ricerca", headers={"Authorization": f"Bearer {sessione}"},
                             json={"family": "Non Esiste", "country": "it"})

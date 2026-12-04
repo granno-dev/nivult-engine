@@ -3200,6 +3200,7 @@ def create_app() -> FastAPI:
             # Casuale per richiesta: una cache a monte la congelerebbe.
             headers={"Cache-Control": "no-store"})
 
+    @app.head("/logo/{chiave}", include_in_schema=False)
     @app.get("/logo/{chiave}")
     def logo(chiave: str, conn=Depends(connessione)):
         """Il logo di un'azienda, dal nostro archivio.
@@ -3323,6 +3324,7 @@ def create_app() -> FastAPI:
         return Response(content=bytes(dati), media_type=mime or "image/png",
                         headers=intestazioni)
 
+    @app.head("/favicon/{dominio}", include_in_schema=False)
     @app.get("/favicon/{dominio}")
     def favicon_dominio(dominio: str, conn=Depends(connessione)):
         """Il favicon di un dominio, scaricato una volta da Google e servito
