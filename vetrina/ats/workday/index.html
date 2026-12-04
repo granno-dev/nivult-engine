@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Workday Jobs API &amp; Dataset (100K+ Live Postings) | Nivult</title>
-<meta name="description" content="102,305 live Workday job postings from 651 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
+<title>Workday Jobs API &amp; Dataset (105K+ Live Postings) | Nivult</title>
+<meta name="description" content="108,226 live Workday job postings from 810 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <link rel="canonical" href="https://nivult.com/ats/workday/">
 <link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
-<meta property="og:title" content="Workday Jobs API &amp; Dataset (100K+ Live Postings) | Nivult">
-<meta property="og:description" content="102,305 live Workday job postings from 651 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
+<meta property="og:title" content="Workday Jobs API &amp; Dataset (105K+ Live Postings) | Nivult">
+<meta property="og:description" content="108,226 live Workday job postings from 810 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nivult.com/ats/workday/">
 <meta property="og:site_name" content="Nivult">
@@ -18,8 +18,8 @@
 <meta property="og:image:height" content="800">
 <meta property="og:image:alt" content="Nivult: hiring and company data direct from employers">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Workday Jobs API &amp; Dataset (100K+ Live Postings) | Nivult">
-<meta name="twitter:description" content="102,305 live Workday job postings from 651 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
+<meta name="twitter:title" content="Workday Jobs API &amp; Dataset (105K+ Live Postings) | Nivult">
+<meta name="twitter:description" content="108,226 live Workday job postings from 810 companies. Access the Nivult API and daily dataset, refreshed across 77+ ATS sources.">
 <meta name="twitter:image" content="https://nivult.com/spotlight/spotlight-1.png">
 <meta name="twitter:image:alt" content="Nivult: hiring and company data direct from employers">
 <script src="/vendor/tailwind.js"></script>
@@ -46,6 +46,7 @@ tailwind.config = {
 .codebox::-webkit-scrollbar-track { background: transparent; }
 .codebox::-webkit-scrollbar-thumb { background: #33415c; border-radius: 99px; }
 .k{color:#8ab8ff}.s{color:#7ee8c3}.n{color:#ffc078}
+summary::-webkit-details-marker { display:none; }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none !important; } }
 </style>
 <script type="application/ld+json">
@@ -78,7 +79,7 @@ tailwind.config = {
   {
    "@type": "Dataset",
    "name": "Workday Job Postings Dataset",
-   "description": "102,305 live postings from 651 companies on Workday; latest content update 30 Nov 2026.",
+   "description": "108,226 live postings from 810 companies on Workday; latest content update 4 Dec 2026.",
    "url": "https://nivult.com/ats/workday/",
    "creator": {
     "@type": "Organization",
@@ -86,7 +87,13 @@ tailwind.config = {
     "url": "https://nivult.com"
    },
    "measurementTechnique": "Daily reading of employer career systems; a posting counts as active while it appears on the employer's own board, and is marked closed only when it leaves the source.",
-   "dateModified": "2026-11-30T05:56:47.464396+00:00",
+   "dateModified": "2026-12-04T06:05:31.880420+00:00",
+   "isPartOf": {
+    "@type": "CollectionPage",
+    "@id": "https://nivult.com/ats/",
+    "name": "Nivult ATS Jobs API & Coverage",
+    "url": "https://nivult.com/ats/"
+   },
    "distribution": [
     {
      "@type": "DataDownload",
@@ -102,13 +109,7 @@ tailwind.config = {
     "posted date",
     "closing date",
     "full description"
-   ],
-   "isPartOf": {
-    "@type": "CollectionPage",
-    "@id": "https://nivult.com/ats/",
-    "name": "Nivult ATS Jobs API & Coverage",
-    "url": "https://nivult.com/ats/"
-   }
+   ]
   },
   {
    "@type": "FAQPage",
@@ -126,7 +127,7 @@ tailwind.config = {
      "name": "How many Workday job postings are live right now?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "As of the last refresh (30 Nov 2026), our index holds 102,305 active Workday postings across 651 companies. A posting counts as active only while it appears on the employer's own board; when it leaves the source we mark it closed, we never let it age out silently."
+      "text": "As of the last refresh (4 Dec 2026), our index holds 108,226 active Workday postings across 810 companies. A posting counts as active only while it appears on the employer's own board; when it leaves the source we mark it closed, we never let it age out silently."
      }
     },
     {
@@ -193,8 +194,8 @@ tailwind.config = {
     <a href="/account" class="hidden lg:inline-block rounded-xl bg-brand-500 hover:bg-brand-600 transition px-4 py-2 text-sm font-bold text-white shadow-lg shadow-brand-500/25">Get a trial key</a>
   </div>
 </nav>
-<main id="main-content">
 
+<main id="main-content">
 <header class="pt-28 pb-12 relative overflow-hidden">
   <div class="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-gradient-to-br from-brand-400/20 to-violet-400/10 blur-[100px]"></div>
   <div class="pointer-events-none absolute -top-20 right-[-100px] h-[420px] w-[420px] rounded-full bg-gradient-to-bl from-mint-400/20 to-amber-300/10 blur-[100px]"></div>
@@ -211,15 +212,15 @@ tailwind.config = {
       Live ATS index
     </span>
     <h1 class="mt-6 text-4xl sm:text-5xl font-black leading-[1.05] tracking-tight">Workday Job Postings API &amp; Dataset</h1>
-    <p class="mt-3 text-xl font-bold text-brand-600">102,305 live postings right now</p>
+    <p class="mt-3 text-xl font-bold text-brand-600">108,226 live postings right now</p>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">The largest enterprise career system, with no public API and twenty results per page: the hardest source we maintain.</p>
     <div class="mt-8 grid grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm">
-        <b class="block text-2xl font-black tracking-tight tabular-nums text-brand-600">102,305</b>
+        <b class="block text-2xl font-black tracking-tight tabular-nums text-brand-600">108,226</b>
         <span class="text-[12.5px] text-slate-500">active postings</span>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm">
-        <b class="block text-2xl font-black tracking-tight tabular-nums text-brand-600">651</b>
+        <b class="block text-2xl font-black tracking-tight tabular-nums text-brand-600">810</b>
         <span class="text-[12.5px] text-slate-500">companies hiring</span>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm">
@@ -227,13 +228,13 @@ tailwind.config = {
         <span class="text-[12.5px] text-slate-500">with employer-declared salary</span>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm">
-        <b class="block text-2xl font-black tracking-tight tabular-nums text-mint-600">30 Nov 2026</b>
+        <b class="block text-2xl font-black tracking-tight tabular-nums text-mint-600">4 Dec 2026</b>
         <span class="text-[12.5px] text-slate-500">last refresh · daily cycle</span>
       </div>
     </div>
     <div class="mt-6 flex flex-wrap items-center gap-2">
       <span class="text-[12px] font-bold uppercase tracking-[0.12em] text-slate-400 mr-2">Top countries</span>
-      <span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">US · 40,219</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">IN · 25,865</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">CA · 3,432</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">GB · 2,629</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">SG · 1,994</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">AU · 1,738</span>
+      <span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">US · 30,688</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">IN · 27,010</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">CA · 6,135</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">PA · 2,927</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">MA · 2,337</span><span class="rounded-lg bg-brand-50 text-brand-700 px-3 py-1.5 text-[12.5px] font-bold">GB · 1,564</span>
     </div>
   </div>
 </header>
@@ -263,6 +264,7 @@ curl -X POST &quot;https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{si
       Reading Workday yourself buys you one source and a maintenance burden. The Nivult index already reads Workday within 77+ employer and public sources, every day, in one schema: seniority, workplace, language, skills and a salary signal added by our own measured models. A posting is marked closed only when it leaves the employer's page, never because it grew old.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
+      <a href="/#query-widget" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Try live query on Nivult →</a>
       <a href="/account" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get a free API key →</a>
       <a href="https://nivult.com/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
     </div>
@@ -274,12 +276,12 @@ curl -X POST &quot;https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{si
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Live right now</p>
     <h2 class="text-3xl font-black tracking-tight">Top companies hiring via Workday right now</h2>
-    <p class="mt-3 text-[15px] text-slate-500">Counted on active postings in our index, 30 Nov 2026. Only resolved, normalized company names are shown; unresolved board slugs stay out.</p>
+    <p class="mt-3 text-[15px] text-slate-500">Counted on active postings in our index, 4 Dec 2026. Only resolved, normalized company names are shown; unresolved board slugs stay out.</p>
     <div class="mt-7 rounded-2xl border border-slate-900/5 bg-white overflow-hidden shadow-sm">
       <table class="w-full text-[14.5px]">
         <thead><tr class="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500">
           <th class="px-6 py-3.5 w-12">#</th><th class="px-6 py-3.5">Company</th><th class="px-6 py-3.5 text-right">Active postings</th></tr></thead>
-        <tbody class="divide-y divide-slate-100"><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">1</td><td class="px-6 py-3 font-semibold">CVS Health</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">43,546</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">2</td><td class="px-6 py-3 font-semibold">Piramal</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">283</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">3</td><td class="px-6 py-3 font-semibold">NH Hotel Group</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">228</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">4</td><td class="px-6 py-3 font-semibold">The magnum ice cream company</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">177</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">5</td><td class="px-6 py-3 font-semibold">Insulet Corporation</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">166</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">6</td><td class="px-6 py-3 font-semibold">Goosehead Insurance</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">147</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">7</td><td class="px-6 py-3 font-semibold">pacific hospitality group</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">146</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">8</td><td class="px-6 py-3 font-semibold">Optics Balzers</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">132</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">9</td><td class="px-6 py-3 font-semibold">Unity Technologies</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">130</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">10</td><td class="px-6 py-3 font-semibold">Axis Communications</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">100</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">11</td><td class="px-6 py-3 font-semibold">roswell park comprehensive cancer center</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">98</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">12</td><td class="px-6 py-3 font-semibold">Televisa Univision</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">95</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">13</td><td class="px-6 py-3 font-semibold">Sibelco Nordic</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">93</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">14</td><td class="px-6 py-3 font-semibold">Merit Medical</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">91</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">15</td><td class="px-6 py-3 font-semibold">Neogen Corporation</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">89</td></tr></tbody>
+        <tbody class="divide-y divide-slate-100"><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">1</td><td class="px-6 py-3 font-semibold">CVS Health</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">43,546</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">2</td><td class="px-6 py-3 font-semibold">Piramal</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">328</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">3</td><td class="px-6 py-3 font-semibold">NH Hotel Group</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">233</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">4</td><td class="px-6 py-3 font-semibold">The magnum ice cream company</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">186</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">5</td><td class="px-6 py-3 font-semibold">Insulet Corporation</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">166</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">6</td><td class="px-6 py-3 font-semibold">pacific hospitality group</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">160</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">7</td><td class="px-6 py-3 font-semibold">Goosehead Insurance</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">147</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">8</td><td class="px-6 py-3 font-semibold">Optics Balzers</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">132</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">9</td><td class="px-6 py-3 font-semibold">Unity Technologies</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">130</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">10</td><td class="px-6 py-3 font-semibold">Haven Holidays</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">106</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">11</td><td class="px-6 py-3 font-semibold">Axis Communications</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">100</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">12</td><td class="px-6 py-3 font-semibold">Momentive Performance Materials</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">98</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">13</td><td class="px-6 py-3 font-semibold">roswell park comprehensive cancer center</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">98</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">14</td><td class="px-6 py-3 font-semibold">Televisa Univision</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">95</td></tr><tr class="hover:bg-slate-50/70 transition"><td class="px-6 py-3 text-slate-400 tabular-nums">15</td><td class="px-6 py-3 font-semibold">Sibelco Nordic</td><td class="px-6 py-3 text-right tabular-nums font-bold text-brand-600">93</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -290,19 +292,19 @@ curl -X POST &quot;https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{si
     <h2 class="text-3xl font-black tracking-tight">Three postings we read today</h2>
     <p class="mt-3 text-[15px] text-slate-500">The most recent live Workday postings with resolved companies and real locations. Links go to the employer's own page.</p>
     <div class="mt-7 grid md:grid-cols-3 gap-4">
-      <a href="https://saif.wd5.myworkdayjobs.com/saif/job/Oregon---US---Remote/Associate-Actuary_R1313" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
-        <b class="block text-[15.5px] font-bold leading-snug">Associate Actuary</b>
-        <span class="mt-1.5 block text-[13px] text-slate-500">saif corporation · Oregon - US - Remote · US · 2026-11-30</span>
+      <a href="https://gngroup.wd502.myworkdayjobs.com/GN-Careers/job/Praha/Indirect-Strategic-Sourcing-Manager_R31030" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
+        <b class="block text-[15.5px] font-bold leading-snug">Indirect Strategic Sourcing Manager</b>
+        <span class="mt-1.5 block text-[13px] text-slate-500">GN Store Nord · Prague · CZ · 2026-12-04</span>
         <span class="mt-3 inline-block text-[12px] font-bold text-brand-600">View at the source ↗</span>
       </a>
-      <a href="https://northlandpower.wd3.myworkdayjobs.com/externalcs/job/Careers-Norden-Germany/Service-Technician_R-26144" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
-        <b class="block text-[15.5px] font-bold leading-snug">Service Technician</b>
-        <span class="mt-1.5 block text-[13px] text-slate-500">northland power inc. · Careers: Norden · DE · 2026-11-30</span>
+      <a href="https://firstpremier.wd503.myworkdayjobs.com/premier_careers/job/Sioux-Falls-SD/PREMIER-Software-Development-Internship_R-557-1" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
+        <b class="block text-[15.5px] font-bold leading-snug">PREMIER Software Development Internship</b>
+        <span class="mt-1.5 block text-[13px] text-slate-500">first premier bank/premier bankcard · Sioux Falls · US · 2026-12-04</span>
         <span class="mt-3 inline-block text-[12px] font-bold text-brand-600">View at the source ↗</span>
       </a>
-      <a href="https://newbelgium.wd108.myworkdayjobs.com/nbbcareers/job/Comstock-Michigan/Controls-Technician_JR100558" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
-        <b class="block text-[15.5px] font-bold leading-snug">Controls Technician</b>
-        <span class="mt-1.5 block text-[13px] text-slate-500">new belgium brewing · Comstock · US · 2026-11-30</span>
+      <a href="https://realtyincome.wd108.myworkdayjobs.com/realty_income_careers/job/San-Diego-California/SVP--People-Success_R-100359" rel="noopener nofollow" class="lift block rounded-2xl border border-slate-900/5 bg-white p-6 hover:border-brand-500/40 hover:shadow-xl transition">
+        <b class="block text-[15.5px] font-bold leading-snug">SVP, People Success</b>
+        <span class="mt-1.5 block text-[13px] text-slate-500">Realty Income Corporation · San Diego · US · 2026-12-03</span>
         <span class="mt-3 inline-block text-[12px] font-bold text-brand-600">View at the source ↗</span>
       </a>
     </div>
@@ -328,25 +330,25 @@ curl -X POST &quot;https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{si
     <span class="ml-2 font-mono text-[11.5px] text-slate-500">API record · selected fields from a real posting</span>
   </div>
   <pre class="codebox p-5 overflow-auto text-[12.5px] leading-relaxed font-mono text-slate-200">{
- <span class="k">"title"</span>: <span class="s">"Associate Actuary"</span>,
- <span class="k">"company"</span>: <span class="s">"saif corporation"</span>,
- <span class="k">"company_slug"</span>: <span class="s">"saif"</span>,
+ <span class="k">"title"</span>: <span class="s">"Indirect Strategic Sourcing Manager"</span>,
+ <span class="k">"company"</span>: <span class="s">"GN Store Nord"</span>,
+ <span class="k">"company_slug"</span>: <span class="s">"gngroup"</span>,
  <span class="k">"ats"</span>: <span class="s">"workday"</span>,
- <span class="k">"country"</span>: <span class="s">"US"</span>,
- <span class="k">"city"</span>: <span class="s">"Oregon - US - Remote"</span>,
- <span class="k">"location"</span>: <span class="s">"Oregon - US - Remote"</span>,
- <span class="k">"url"</span>: <span class="s">"https://saif.wd5.myworkdayjobs.com/saif/job/Oregon---US---Remote/Associate-Actuary_R1313"</span>,
- <span class="k">"posted_at"</span>: <span class="s">"2026-11-30T05:41:04.474494+00:00"</span>,
- <span class="k">"first_seen"</span>: <span class="s">"2026-11-30T05:41:04.474494+00:00"</span>,
- <span class="k">"last_seen"</span>: <span class="s">"2026-11-30T05:41:04.474494+00:00"</span>,
- <span class="k">"id"</span>: <span class="s">"601835a0-34b0-429e-8ae1-fcbff3c3d64f"</span>,
- <span class="k">"external_id"</span>: <span class="s">"R1313"</span>
+ <span class="k">"country"</span>: <span class="s">"CZ"</span>,
+ <span class="k">"city"</span>: <span class="s">"Prague"</span>,
+ <span class="k">"location"</span>: <span class="s">"Praha"</span>,
+ <span class="k">"url"</span>: <span class="s">"https://gngroup.wd502.myworkdayjobs.com/GN-Careers/job/Praha/Indirect-Strategic-Sourcing-Manager_R31030"</span>,
+ <span class="k">"posted_at"</span>: <span class="s">"2026-12-04T02:43:14.120192+00:00"</span>,
+ <span class="k">"first_seen"</span>: <span class="s">"2026-12-04T02:43:14.120192+00:00"</span>,
+ <span class="k">"last_seen"</span>: <span class="s">"2026-12-04T02:43:14.120192+00:00"</span>,
+ <span class="k">"id"</span>: <span class="s">"0303ae9a-6245-4596-b7f4-31a8558934c1"</span>,
+ <span class="k">"external_id"</span>: <span class="s">"R31030"</span>
 }</pre>
 </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white overflow-hidden shadow-sm">
         <p class="px-5 pt-5 font-bold text-slate-900">Field fill rate for Workday</p>
         <p class="px-5 pt-1 pb-3 text-[12px] text-slate-500">Measured for this ATS on the latest deduplicated daily export.</p>
-        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100"><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">description</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">96.8%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">location</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">66.6%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">country</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">84.3%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">salary_observed</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">2.3%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">date_posted</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">100.0%</td></tr></tbody></table>
+        <table class="w-full text-[13px]"><tbody class="divide-y divide-slate-100"><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">description</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">96.7%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">location</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">67.2%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">country</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">84.3%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">salary_observed</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">2.3%</td></tr><tr><td class="px-5 py-3 font-mono text-[12px] text-slate-600">date_posted</td><td class="px-5 py-3 text-right font-bold tabular-nums text-brand-600">100.0%</td></tr></tbody></table>
       </div>
     </div>
   </div>
@@ -362,7 +364,7 @@ curl -X POST &quot;https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{si
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
         <h3 class="font-bold text-[16px] tracking-tight">How many Workday job postings are live right now?</h3>
-        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">As of the last refresh (30 Nov 2026), our index holds 102,305 active Workday postings across 651 companies. A posting counts as active only while it appears on the employer&#x27;s own board; when it leaves the source we mark it closed, we never let it age out silently.</p>
+        <p class="mt-2.5 text-[14.5px] text-slate-600 leading-relaxed">As of the last refresh (4 Dec 2026), our index holds 108,226 active Workday postings across 810 companies. A posting counts as active only while it appears on the employer&#x27;s own board; when it leaves the source we mark it closed, we never let it age out silently.</p>
       </div>
       <div class="rounded-2xl border border-slate-900/5 bg-white p-7">
         <h3 class="font-bold text-[16px] tracking-tight">How do I get all Workday jobs in one feed?</h3>
