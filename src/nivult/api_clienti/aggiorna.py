@@ -488,8 +488,15 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
     data_export = data_offerte or data_aziende
     if not mancanti and (not _file_valido(f_offerte) or not _file_valido(f_aziende)):
         raise FileNotFoundError("file referenziati dal manifest assenti o vuoti")
+    volume_temp = "/mnt/HC_Volume_106941692"
+    temp_radice = os.environ.get(
+        "DUCKDB_TEMP_DIR",
+        os.path.join(volume_temp, "duckdb-tmp")
+        if os.path.ismount(volume_temp) else cartella_dest)
+    os.makedirs(temp_radice, exist_ok=True)
     try:
-        with tempfile.TemporaryDirectory(prefix=".duckdb-build-", dir=cartella_dest) as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="build-", dir=temp_radice) as temp_dir:
+            log.info("DuckDB temp_directory: %s", temp_dir)
             con = duckdb.connect(tmp)
             _configura(con, temp_dir)
             _crea_tabelle(con)

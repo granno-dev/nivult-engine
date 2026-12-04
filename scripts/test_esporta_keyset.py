@@ -77,6 +77,9 @@ def test_attive_sample_uses_autocommit_and_sql_limit(monkeypatch, tmp_path):
         def __exit__(self, *_args):
             return None
 
+        def execute(self, sql):
+            seen["set"] = sql
+
     def connect(_dsn, **kwargs):
         seen["connect"] = kwargs
         return _Connection()
@@ -100,5 +103,45 @@ def test_attive_sample_uses_autocommit_and_sql_limit(monkeypatch, tmp_path):
 
     assert esporta.attive("postgresql://test", campione=500) == 500
     assert seen["connect"]["autocommit"] is True
+    assert seen["set"] == "SET enable_mergejoin = off"
     assert seen["blocchi"]["massimo"] == 2000
     assert seen["blocchi"]["chiave"] == "j.id"
+
+
+def test_full_export_omits_delta_hash_join_but_delta_keeps_it():
+    assert "ats_delta_hash" not in esporta._ATTIVE_SELECT
+    assert "NULL AS content_hash" in esporta._ATTIVE_SELECT
+    assert "ats_delta_hash h ON h.job_id = j.id" in esporta._ATTIVE_SELECT_DELTA
+    assert "h.content_hash" in esporta._ATTIVE_SELECT_DELTA
+
+
+def test_export_lock_skips_overlapping_run_and_preserves_lockfile(monkeypatch, tmp_path):
+    lock = tmp_path / "export.lock"
+    monkeypatch.setattr(esporta, "LOCK_PATH", str(lock))
+    monkeypatch.setattr(esporta, "attive", lambda *_args: 1 / 0)
+    with lock.open("w") as primo:
+        esporta.fcntl.flock(primo, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
+        assert esporta.main(["--attive"]) == 0
+    assert lock.exists()
+
+
+def test_export_lock_is_held_for_whole_run_and_released_after(monkeypatch, tmp_path):
+    lock = tmp_path / "export.lock"
+    monkeypatch.setattr(esporta, "LOCK_PATH", str(lock))
+
+    def coppia(*_args):
+        with lock.open() as altro:
+            try:
+                esporta.fcntl.flock(
+                    altro, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("lock non esclusivo durante l'export")
+        return 0, 0
+
+    monkeypatch.setattr(esporta, "esporta_coppia", coppia)
+    assert esporta.main(["--attive", "--aziende"]) == 0
+    with lock.open() as altro:
+        esporta.fcntl.flock(altro, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
+    assert lock.exists()

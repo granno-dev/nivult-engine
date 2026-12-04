@@ -20,6 +20,7 @@ lo xmin di autovacuum. File .jsonl.gz datati + link "-ultimo" stabile.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import gzip
 import json
 import logging
@@ -65,6 +66,7 @@ from nivult.ats.testo import pulito
 log = logging.getLogger("nivult.ats.esporta")
 
 CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
+LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
 RUN_ID = uuid.uuid4().hex[:12]
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
@@ -87,11 +89,10 @@ _ATTIVE_SELECT = f"""
            d.postal_code, d.latitude, d.longitude, d.geo_da,
            d.applicants_count, d.is_easy_apply,
            fo.job_sources, j.content_updated_at,
-           {SOURCE_TYPE_SQL} AS source_type, co.site_domain, h.content_hash
+           {SOURCE_TYPE_SQL} AS source_type, co.site_domain, NULL AS content_hash
       FROM ats_jobs j
       LEFT JOIN ats_companies co
              ON co.platform_id = j.platform_id AND co.slug = j.slug
-      LEFT JOIN ats_delta_hash h ON h.job_id = j.id
       LEFT JOIN job_classifications x ON x.job_id = j.id
       LEFT JOIN tecnologie_v1 t ON t.job_id = j.id
       LEFT JOIN sintesi_finali sf ON sf.job_id = j.id
@@ -110,6 +111,12 @@ _ATTIVE_SELECT = f"""
               AND k.id <> j.id) fo ON true
 """
 
+_ATTIVE_SELECT_DELTA = _ATTIVE_SELECT.replace(
+    "      LEFT JOIN ats_companies co\n",
+    "      LEFT JOIN ats_delta_hash h ON h.job_id = j.id\n"
+    "      LEFT JOIN ats_companies co\n",
+).replace("NULL AS content_hash", "h.content_hash")
+
 
 def _ultimo_file(cartella: str, prefisso: str) -> str | None:
     candidati = [os.path.join(cartella, nome) for nome in os.listdir(cartella)
@@ -123,7 +130,18 @@ def _apri(nome: str):
     os.makedirs(CARTELLA, exist_ok=True)
     oggi = f"{dt.date.today().isoformat()}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
-    return percorso, gzip.open(percorso + ".tmp", "wt", encoding="utf-8")
+    return percorso, gzip.open(
+        percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
+
+
+def _acquisisci_lock() -> int | None:
+    fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def _chiudi(percorso: str, f, righe: int) -> None:
@@ -324,9 +342,11 @@ def attive(dsn: str, campione: int | None = None) -> int:
                                 "state", "geo", "job_sources",
                                 "department", "salary_text")}
     indice = indice_nuovo()
+    inizio = time.monotonic()
+    ultimo_avanzamento = inizio
 
     def scrivi(riga: dict) -> None:
-        nonlocal n, vet_nuove
+        nonlocal n, vet_nuove, ultimo_avanzamento
         if riga.get("country"):
             vet_paesi.add(riga["country"])
         if riga.get("ats"):
@@ -342,6 +362,15 @@ def attive(dsn: str, campione: int | None = None) -> int:
         f.write(_riga(**riga))
         aggiorna_indice(indice, riga)
         n += 1
+        if not campione and n % 2000 == 0:
+            adesso = time.monotonic()
+            if adesso - ultimo_avanzamento >= 60:
+                secondi = adesso - inizio
+                mb = os.path.getsize(percorso + ".tmp") / 1e6
+                log.info("attive avanzamento: %d righe, %.0f righe/s, "
+                         "%.1f MB (%.1f MB/min)", n, n / secondi, mb,
+                         60 * mb / secondi)
+                ultimo_avanzamento = adesso
         copertura["salary_observed"] += bool(riga["has_salary"])
         copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
         copertura["description"] += bool(riga.get("description"))
@@ -360,6 +389,7 @@ def attive(dsn: str, campione: int | None = None) -> int:
             copertura[chiave] += bool(riga.get(campo))
 
     with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("SET enable_mergejoin = off")
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
         where = """j.expired_at IS NULL
@@ -753,7 +783,8 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         output = (
             nullcontext(_NullOutput())
             if dry_run
-            else gzip.open(percorso + ".tmp", "wt", encoding="utf-8")  # noqa: SIM115
+            else gzip.open(percorso + ".tmp", "wt", encoding="utf-8",  # noqa: SIM115
+                           compresslevel=1)
         )
         f = output.__enter__()
         da = _leggi_cursore(conn, da)
@@ -765,7 +796,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             raise RuntimeError(f"Delta fermo: chiusure massive {dettaglio}")
 
         chiave = "j.created_at"
-        select = _ATTIVE_SELECT.replace(
+        select = _ATTIVE_SELECT_DELTA.replace(
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
@@ -784,7 +815,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                     _salva_hash(conn, hash_batch)
 
         chiave = "j.content_updated_at"
-        select = _ATTIVE_SELECT.replace(
+        select = _ATTIVE_SELECT_DELTA.replace(
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
@@ -873,21 +904,30 @@ def main(argv: list[str] | None = None) -> int:
                     help="per --attive/--aziende: solo N righe, in un file "
                          "«-campione» a parte (collaudo o assaggio)")
     args = ap.parse_args(argv)
-    dsn = os.environ.get(
-        "ATS_DATABASE_URL",
-        "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
-    if args.attive and args.aziende:
-        print("attive e aziende:", esporta_coppia(dsn, args.campione))
-    else:
-        if args.attive:
-            print("attive:", attive(dsn, args.campione))
-        if args.aziende:
-            print("aziende:", aziende(dsn, args.campione))
-    if args.scadute:
-        print("scadute:", scadute(dsn, args.giorni))
-    if args.flusso:
-        print("flusso:", flusso(dsn, dry_run=args.dry_run))
-    return 0
+    serve_lock = args.attive or args.aziende or args.scadute
+    lock_fd = _acquisisci_lock() if serve_lock else None
+    if serve_lock and lock_fd is None:
+        log.info("export già in corso: questo lancio si ferma (%s)", LOCK_PATH)
+        return 0
+    try:
+        dsn = os.environ.get(
+            "ATS_DATABASE_URL",
+            "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
+        if args.attive and args.aziende:
+            print("attive e aziende:", esporta_coppia(dsn, args.campione))
+        else:
+            if args.attive:
+                print("attive:", attive(dsn, args.campione))
+            if args.aziende:
+                print("aziende:", aziende(dsn, args.campione))
+        if args.scadute:
+            print("scadute:", scadute(dsn, args.giorni))
+        if args.flusso:
+            print("flusso:", flusso(dsn, dry_run=args.dry_run))
+        return 0
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
 
 
 if __name__ == "__main__":
