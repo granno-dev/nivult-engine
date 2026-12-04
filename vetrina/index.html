@@ -296,13 +296,11 @@ body.menu-open { overflow: hidden; }
 .hero-feed-card .tick-track > :nth-child(n+4) { display: none; }
 #pill-booking { right: 20px; bottom: 20px; min-height: 48px; padding: .75rem 1rem; }
 body.menu-open #pill-booking { visibility: hidden; }
-footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
 
 @media (min-width: 901px) {
   #site-nav .desktop-nav, #site-nav .desktop-actions { display: flex; }
   #site-nav .mobile-actions, #mobile-menu { display: none !important; }
   #pill-booking { padding: .875rem 1.5rem; }
-  footer .relative.max-w-7xl { padding-bottom: 7rem; }
 }
 @media (max-width: 1100px) and (min-width: 769px) {
   .pricing-grid, .plan-addons-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -345,6 +343,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   #pill-booking { width: 50px; height: 50px; min-width: 50px; min-height: 50px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); justify-content: center; padding: 0; border-radius: 999px; }
   #pill-booking .pill-label { display: none; }
   #pill-booking svg { width: 20px; height: 20px; }
+  footer .relative.max-w-7xl { padding-bottom: calc(3rem + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 640px) {
   .provenance-table, .provenance-table tbody, .provenance-table tr, .provenance-table td { display: block; width: 100%; }
@@ -419,7 +418,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     <div>
       <span class="inline-flex items-center gap-2.5 rounded-full border border-slate-900/10 bg-white/70 backdrop-blur px-4 py-1.5 text-[12px] sm:text-[13px] font-semibold text-slate-600 shadow-sm">
         <span class="live-dot h-2 w-2 shrink-0 rounded-full bg-mint-500"></span>
-        Live index · <b class="text-mint-600" data-stat="offerte">6.4M+</b>&nbsp;active job postings
+        Live index · <b class="text-mint-600" data-stat="offerte">6.6M+</b>&nbsp;active job postings
       </span>
       <h1 class="hero-title mt-7 text-5xl lg:text-[3.7rem] font-extrabold leading-[1.03] tracking-tight">
         Hiring and company data <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">you can audit.</span>
@@ -530,13 +529,13 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-brand-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 text-white text-lg shadow-lg shadow-brand-500/25">◈</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-violet-500 bg-clip-text text-transparent tabular-nums" data-stat="offerte">6.4M+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-violet-500 bg-clip-text text-transparent tabular-nums" data-stat="offerte">6.6M+</b>
         <span class="mt-1.5 block text-sm text-slate-500">active job postings</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-mint-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-mint-500 via-brand-500 to-violet-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-mint-500 to-brand-500 text-white text-lg shadow-lg shadow-mint-500/25">⬢</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-mint-600 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="aziende">72,000+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-mint-600 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="aziende">73,000+</b>
         <span class="mt-1.5 block text-sm text-slate-500">companies hiring now</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-violet-500/10">
@@ -807,7 +806,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600 mb-3">Field coverage</p>
     <h2 class="text-4xl font-extrabold tracking-tight">Field coverage, published daily</h2>
     <p class="mt-4 text-lg text-slate-600">Non-empty rates for every field, including sparse ones.</p>
-    <p id="coverage-meta" class="mt-3 text-[13px] font-medium text-slate-500">Snapshot 2026-11-30 · percentages show non-empty fields in company and job posting records.</p>
+    <p id="coverage-meta" class="mt-3 text-[13px] font-medium text-slate-500">Snapshot 2026-12-04 · percentages show non-empty fields in company and job posting records.</p>
     </div>
     <div class="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12px] font-semibold text-slate-600" aria-label="Coverage ranges">
       <span class="flex items-center gap-2"><i class="h-2.5 w-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b6ef6,#0fbf9a)"></i>High (70–100%)</span>
@@ -826,7 +825,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per company</h3>
-            <p class="text-[11.5px] font-semibold text-mint-600">72,760 company records in this snapshot</p>
+            <p class="text-[11.5px] font-semibold text-mint-600">73,714 company records in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -840,7 +839,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per posting</h3>
-            <p class="text-[11.5px] font-semibold text-brand-600">6,453,175 job postings in this snapshot</p>
+            <p class="text-[11.5px] font-semibold text-brand-600">6,635,509 job postings in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -1130,7 +1129,7 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
       <div class="relative">
         <span class="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-white/5 backdrop-blur px-4 py-1.5 text-[13px] font-semibold text-slate-300">
           <span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span>
-          <span><b class="text-mint-400 tabular-nums">6.4M+</b> active job postings</span>
+          <span><b class="text-mint-400 tabular-nums">6.6M+</b> active job postings</span>
         </span>
         <h2 class="mt-6 text-4xl sm:text-5xl font-extrabold tracking-tight text-white">Test Nivult on your own queries.</h2>
         <p class="mt-5 text-lg text-slate-400 max-w-xl mx-auto leading-relaxed">Download 500 real records without an account, or get a free 500-credit API key and run your first query in minutes.</p>
@@ -1153,46 +1152,60 @@ footer .relative.max-w-7xl { padding-bottom: calc(6rem + env(safe-area-inset-bot
   <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
   <div class="pointer-events-none absolute -top-32 -right-24 h-[380px] w-[380px] rounded-full bg-brand-500/10 blur-[100px]"></div>
   <div class="pointer-events-none absolute -bottom-40 -left-24 h-[380px] w-[380px] rounded-full bg-mint-500/10 blur-[100px]"></div>
-  <div class="relative max-w-7xl mx-auto px-6 py-16">
-    <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
-      <div>
-        <img src="brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
-        <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">Job postings and company data with daily updates, published field coverage, and sources for selected fields.</p>
+  <div class="relative max-w-7xl mx-auto px-6 py-12 lg:py-14">
+    <div class="grid gap-10 lg:grid-cols-[1.5fr_1fr_1fr_1fr_1fr]">
+      <div class="lg:pr-8">
+        <img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
+        <p class="mt-5 max-w-xs text-sm leading-relaxed text-slate-400">Auditable job postings and company data with daily updates, published field coverage, and source provenance.</p>
+        <p class="mt-4 text-xs text-slate-400">B2B data only · No candidate profiles · GDPR-aligned</p>
       </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Product</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="#data" class="hover:text-white transition">Datasets</a></li>
-          <li><a href="#changes" class="hover:text-white transition">Delta feed</a></li>
-          <li><a href="#coverage" class="hover:text-white transition">Field coverage</a></li>
-          <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
-          <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
-          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
-          <li><a href="#api" class="hover:text-white transition">API</a></li>
-          <li><a href="/openapi.json" class="hover:text-white transition">OpenAPI 3.1 JSON</a></li>
-          <li><a href="#pricing" class="hover:text-white transition">Pricing</a></li>
-        </ul>
-      </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Legal</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="/terms" class="hover:text-white transition">Terms of service</a></li>
-          <li><a href="/privacy" class="hover:text-white transition">Privacy policy</a></li>
-          <li><a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="hover:text-white transition">DPA on request</a></li>
-        </ul>
-      </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Company</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="mailto:hello@nivult.com" class="hover:text-white transition">hello@nivult.com</a></li>
-          <li><a href="/booking" class="hover:text-white transition">Book a call</a></li>
-          <li><a href="/account" class="hover:text-white transition">Your account</a></li>
-        </ul>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-8 lg:contents">
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Product</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/#data" class="hover:text-white transition">Datasets</a></li>
+            <li><a href="/#changes" class="hover:text-white transition">Delta feed</a></li>
+            <li><a href="/#coverage" class="hover:text-white transition">Field coverage</a></li>
+            <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Solutions</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
+            <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
+            <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
+            <li><a href="/#use-cases" class="hover:text-white transition">Use cases</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Developers</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/docs/" class="hover:text-white transition">API documentation</a></li>
+            <li><a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="hover:text-white transition">Free sample (JSONL)</a></li>
+            <li><a href="https://apify.com/nivult/global-job-postings" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Apify</a></li>
+            <li><a href="https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">RapidAPI</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Company</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/account" class="hover:text-white transition">Your account</a></li>
+            <li><a href="/booking" class="hover:text-white transition">Book a call</a></li>
+            <li><a href="/#faq" class="hover:text-white transition">FAQ</a></li>
+            <li><a href="mailto:hello@nivult.com" class="hover:text-white transition">hello@nivult.com</a></li>
+          </ul>
+        </div>
       </div>
     </div>
-    <div class="mt-14 pt-7 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-500">
-      <span>© 2026 Nivult — hiring and company intelligence</span>
-      <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span><span class="font-semibold text-slate-300">Live index</span><span class="text-slate-500">· updated daily</span></span>
+    <div class="border-t border-white/10 mt-12 pt-6 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-slate-400">
+        <span>© 2026 Nivult</span>
+        <a href="/terms" class="hover:text-white transition">Terms of service</a>
+        <a href="/privacy" class="hover:text-white transition">Privacy policy</a>
+        <a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="hover:text-white transition">DPA on request</a>
+      </div>
+      <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5 text-[13px] font-semibold text-slate-300"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span>Live index · updated daily</span>
     </div>
   </div>
 </footer>
@@ -1575,21 +1588,21 @@ skills:"Skills",benefits:"Benefits",technologies:"Technologies (rolling fill)",
 salary_text:"Salary, as written",department:"Department",shift_schedule:"Shift schedule",
 work_hours:"Working hours",salary_observed:"Salary, declared by the employer",summary:"Summary",
 valid_through:"Application deadline",job_sources:"Corroborating sources"};
-const copFallback=[["category",97.5],["description",96.4],["language",92.4],["country",89.5],
-["employment_type",80.9],["management_level",97.2],["skills",69.8],["salary_estimate",57.3],
-["seniority",53.1],["remote",51.3],["state",63.7],["geo",54.4],["benefits",40.8],
-["valid_through",42.1],["technologies",28.3],["salary_observed",23.7],["salary_text",22.2],
-["department",10.8],["shift_schedule",12.1],["work_hours",12.5],["job_sources",1.9],["summary",1.0]].sort((a,b)=>b[1]-a[1]);
+const copFallback=[["category",97.5],["description",96.5],["language",92.4],["country",88.5],
+["employment_type",80.5],["management_level",97.7],["skills",69.6],["salary_estimate",51.1],
+["seniority",52.5],["remote",50.7],["state",71.7],["geo",61.4],["benefits",41.3],
+["valid_through",41.9],["technologies",11.8],["salary_observed",23.4],["salary_text",22.5],
+["department",11.1],["shift_schedule",12.3],["work_hours",12.7],["job_sources",2.0],["summary",0.9]].sort((a,b)=>b[1]-a[1]);
 const NOMI_COP_AZ={country:"Country",domain:"Domain",website:"Website",
 industry:"Industry (with source)",size_range:"Size band",employees:"Headcount",
 legal_name:"Legal name",legal_form:"Legal form",registration_id:"Registration number",
 founded:"Founded",headquarters:"Headquarters",description:"Description",
 technologies:"Technology stack",top_skills:"Top skills",locations:"Locations",
 external_urls:"External profiles",lei:"LEI",languages:"Languages",keywords:"Keywords"};
-const copAzFallback=[["headquarters",95.2],["locations",94.5],["languages",94.4],
-["technologies",67.0],["country",96.7],["top_skills",79.7],["industry",67.2],["website",64.2],
-["size_range",53.7],["description",44.9],["founded",43.3],["employees",14.4],
-["legal_name",8.7],["registration_id",8.7],["legal_form",8.5],["external_urls",6.2],["lei",0.4]].sort((a,b)=>b[1]-a[1]);
+const copAzFallback=[["headquarters",94.7],["locations",93.9],["languages",94.9],
+["technologies",45.4],["country",96.5],["domain",82.1],["top_skills",80.6],["industry",67.7],["website",71.1],
+["size_range",53.5],["description",46.4],["founded",43.3],["employees",14.6],
+["legal_name",9.2],["registration_id",9.2],["legal_form",9.0],["external_urls",6.2],["lei",0.4]].sort((a,b)=>b[1]-a[1]);
 const tb=document.getElementById('tab-copertura');
 const tbAz=document.getElementById('tab-copertura-az');
 function fasciaColore(v){

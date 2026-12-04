@@ -207,12 +207,17 @@ class LandingSourceTest(unittest.TestCase):
                 "https://apify.com/nivult/global-job-postings",
                 "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
                 'href="/account"', 'href="/terms"', 'href="/privacy"', 'href="/ats/"',
-                'href="/openapi.json"', 'href="/docs/"',
-                "Read API docs →", "OpenAPI 3.1 JSON"):
+                'href="/docs/"', "Read API docs →"):
             self.assertIn(marker, HTML)
         self.assertIn("REST API, JSONL exports, delta feed and cursor pagination.", HTML)
         self.assertIn("Live index snapshot · updated daily", HTML)
-        self.assertEqual(HTML.count('target="_blank" rel="noopener noreferrer"'), 3)
+        self.assertEqual(HTML.count('target="_blank" rel="noopener noreferrer"'), 5)
+        footer = HTML[HTML.index("<footer"):]
+        self.assertNotIn('href="/openapi.json"', footer)
+        self.assertNotIn("OpenAPI 3.1 JSON", footer)
+        for heading in ("Product", "Solutions", "Developers", "Company"):
+            self.assertIn(heading, footer)
+        self.assertEqual(footer.count('<ul class="mt-5 space-y-3 text-sm text-slate-400">'), 4)
         terms = (ROOT / "vetrina" / "terms.html").read_text()
         self.assertIn("Selected company firmographics may include data from People Data Labs", terms)
         self.assertIn("CC BY 4.0", terms)
@@ -248,8 +253,8 @@ class LandingSourceTest(unittest.TestCase):
         self.assertEqual(HTML.count("company lookups"), 4)
         for marker in (
                 "High (70–100%)", "Partial (30–69%)", "Sparse (&lt;30%)",
-                "Snapshot 2026-11-30", "72,760 company records in this snapshot",
-                "6,453,175 job postings in this snapshot", "+18 more in API docs →",
+                "Snapshot 2026-12-04", "73,714 company records in this snapshot",
+                "6,635,509 job postings in this snapshot", "+18 more in API docs →",
                 'id="curl-example"', 'id="plan-comparison"',
                 'id="pricing" class="py-20 border-t border-slate-900/5 scroll-mt-24"',
                 "Applies to supported ATS boards; custom HTML career sites are scoped separately.",
@@ -441,9 +446,11 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertNotIn("—", stat_values)
                         self.assertIn("ATS & public sources", page.locator(".stat-num").nth(3).locator("xpath=..").inner_text())
                         coverage_meta = page.locator("#coverage-meta").inner_text()
-                        self.assertIn("Snapshot 2026-11-30", coverage_meta)
-                        self.assertIn("72,760 company records in this snapshot", page_text)
-                        self.assertIn("6,453,175 job postings in this snapshot", page_text)
+                        self.assertIn("Snapshot 2026-12-04", coverage_meta)
+                        self.assertIn("73,714 company records in this snapshot", page_text)
+                        self.assertIn("6,635,509 job postings in this snapshot", page_text)
+                        self.assertIn("6.6M+", stat_values)
+                        self.assertIn("73,000+", stat_values)
                         for selector in ("#tab-copertura", "#tab-copertura-az"):
                             table = page.locator(selector)
                             headers = table.locator('td[colspan="3"]').evaluate_all("els => els.map(el => el.innerText)")
