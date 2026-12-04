@@ -200,6 +200,9 @@ def test_guardrail_ingresso_titolo_e_citta():
     assert altro.city is None
     vuoto = AtsJob("greenhouse", "acme", "3", " ", "https://example.test/j/3")
     assert not runner._normalizza_ingresso(vuoto)
+    assert runner._citta_o_none("6th of October City") is None
+    assert runner._citta_o_none("100 Mile House") is None
+    assert runner._citta_o_none("Milano") == "Milano"
 
 
 def test_guardrail_record_salario_date_titolo_e_company_url():

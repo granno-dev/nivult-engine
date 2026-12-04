@@ -500,12 +500,16 @@ def _quarantena_crollo(conn, az: dict, trovate: int) -> bool:
 UPSERT_BATCH_SIZE = 300
 
 
+def _citta_o_none(city) -> str | None:
+    if not isinstance(city, str):
+        return None
+    city = city.strip()
+    return None if len(city) > 50 or any(c.isdigit() for c in city) else city or None
+
+
 def _normalizza_ingresso(j) -> bool:
     j.title = j.title.strip() if isinstance(j.title, str) else ""
-    if isinstance(j.city, str):
-        j.city = j.city.strip()
-        if len(j.city) > 50 or any(c.isdigit() for c in j.city):
-            j.city = None
+    j.city = _citta_o_none(j.city)
     return bool(j.title)
 
 
@@ -518,6 +522,7 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
     from .normalizzazione import geografia_pubblica
 
     geo = geografia_pubblica(j.location, j.country, None, j.city)
+    geo["city"] = _citta_o_none(geo.get("city"))
     resolver = resolver_globale()
     geo_version = resolver.version if resolver is not None else "pending"
     geo_status = geo["geo_status"] if resolver is not None else "unresolved"
