@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import psycopg
 
 from .skills_catalog import normalizza, pulisci_vocabolario
-from .tech_matcher import CATALOGO, PROIEZIONE_PUBBLICA, ascii_fold
+from .tech_matcher import CATALOGO, ascii_fold
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,15 +47,15 @@ def statica() -> Projection:
 
 
 def carica_proiezione(conn) -> Projection:
-    technologies = dict(statica().technologies)
-    for slug, name, alias in conn.execute("""
+    published = list(conn.execute("""
         SELECT c.public_slug, c.canonical_name, COALESCE(a.alias, c.canonical_name)
         FROM technology_catalog c
         LEFT JOIN technology_aliases a ON a.technology_id=c.technology_id
         WHERE c.status='published'
-    """):
-        if (slug, name) in PROIEZIONE_PUBBLICA:
-            technologies[ascii_fold(alias)] = (slug, name)
+    """))
+    technologies = {} if published else dict(statica().technologies)
+    for slug, name, alias in published:
+        technologies[ascii_fold(alias)] = (slug, name)
     skills = {}
     for skill_id, name, alias, normalized in conn.execute("""
         SELECT c.skill_id, c.canonical_name, COALESCE(a.alias, c.canonical_name),

@@ -5,6 +5,7 @@ import datetime as dt
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -13,9 +14,12 @@ from pathlib import Path
 from .pii import contains_pii as contiene_pii
 
 PLACEHOLDER = {"n/a", "null", "unknown", "confidential", "undefined", "none", "-", "--", "[redacted]"}
-HTML_RX = re.compile(r"<(?:div|p|br|span)\b|&(?:nbsp|amp|#)[A-Za-z0-9#]*;?", re.I)
+HTML_RX = re.compile(r"<(?:div|p|br|span)\b|&(?:nbsp|amp|#)[A-Za-z0-9#]*;?", re.IGNORECASE)
 MOJIBAKE_RX = re.compile("Ã©|Ã¨|Ãª|Ã«|Ã¢|Ã§|Ã±|Ã³|Ã¶|Ã¼|Ãº|Ãš|Ã‰|Ãˆ|Ã‡|â€|�")
-EU = frozenset("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split())
+EU = frozenset([
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU",
+    "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+])
 
 
 class InvariantError(ValueError):
@@ -26,8 +30,8 @@ def _data(valore):
     if not valore:
         return None
     try:
-        d = dt.datetime.fromisoformat(str(valore).replace("Z", "+00:00"))
-        return d.replace(tzinfo=dt.timezone.utc) if d.tzinfo is None else d.astimezone(dt.timezone.utc)
+        d = dt.datetime.fromisoformat(str(valore))
+        return d.replace(tzinfo=dt.UTC) if d.tzinfo is None else d.astimezone(dt.UTC)
     except ValueError:
         return None
 
@@ -55,7 +59,7 @@ def aggiorna_indice(indice: dict, riga: dict) -> None:
     if riga.get("language"):
         a["languages"].add(riga["language"])
     posted = _data(riga.get("posted_at"))
-    if posted and posted >= dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30):
+    if posted and posted >= dt.datetime.now(dt.UTC) - dt.timedelta(days=30):
         a["jobs_posted_30d"] += 1
     for name, value in (("first_seen", min), ("last_seen", max)):
         if posted and (a[name] is None or value(a[name], posted) == posted):
@@ -78,7 +82,7 @@ def aggiorna_indice(indice: dict, riga: dict) -> None:
 def _maggiore(contatori: dict, default=None):
     if not contatori:
         return default
-    return sorted(contatori, key=lambda x: (-contatori[x], x))[0]
+    return min(contatori, key=lambda x: (-contatori[x], x))
 
 
 def azienda_da_indice(a: dict) -> dict:
@@ -125,8 +129,12 @@ def _righe_jsonl(percorso: str):
                 raise InvariantError(f"JSONL non valido {percorso}:{n}") from exc
 
 
-def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = False) -> dict[str, int]:
+def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = False,
+                    technology_source: str = "tecnologie_v1",
+                    published_canonical=None) -> dict[str, int | str]:
     import duckdb
+    if technology_source not in {"job_technologies", "tecnologie_v1"}:
+        raise InvariantError(f"technology_source non valida: {technology_source}")
     if campione:
         for n, r in _righe_jsonl(jobs_path):
             valida_job_sample(r, n)
@@ -151,6 +159,16 @@ def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = Fal
                         'technologies':'STRUCT(technology VARCHAR,active_jobs BIGINT,jobs BIGINT,first_verified_at VARCHAR,last_verified_at VARCHAR)[]'
                     },union_by_name=true)""", [companies_path])
             conteggi = {}
+            if technology_source == "job_technologies":
+                if published_canonical is None:
+                    raise InvariantError("catalogo published mancante per invariante JT")
+                conteggi["unknown_catalog_technologies"] = con.execute(
+                    "SELECT count(*) FROM ("
+                    "SELECT DISTINCT trim(t) AS technology FROM jobs,UNNEST(technologies) u(t) "
+                    "WHERE trim(t)<>'') v WHERE NOT list_contains(?, technology)",
+                    [sorted(published_canonical)]).fetchone()[0]
+            else:
+                conteggi["unknown_catalog_technologies"] = "skipped"
             conteggi["orphan_jobs"] = con.execute(
                 "SELECT count(*) FROM jobs j LEFT JOIN companies c "
                 "ON c.ats=j.ats AND c.company_slug=j.company_slug "
@@ -187,9 +205,10 @@ def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = Fal
                 conteggi["sample_cardinality_mismatch"] = con.execute(
                     "SELECT abs((SELECT count(distinct(ats,company_slug)) FROM jobs) "
                     "- (SELECT count(*) FROM companies))").fetchone()[0]
-            if any(conteggi.values()):
+            if any(isinstance(v, int) and v for v in conteggi.values()):
                 raise InvariantError(dict(conteggi))
-            return {k: v for k, v in conteggi.items() if v}
+            return {k: v for k, v in conteggi.items()
+                    if v or k == "unknown_catalog_technologies"}
         finally:
             con.close()
 
@@ -270,7 +289,7 @@ def stratifica(righe, totale: int = 500) -> list[dict]:
         opzioni = [s for s in conteggi if _regione(s[1]) == regione]
         if not opzioni:
             continue
-        strato = sorted(opzioni, key=lambda s: (-conteggi[s], s))[0]
+        strato = min(opzioni, key=lambda s: (-conteggi[s], s))
         alloc[strato] += 1
         ats_n[strato[0]] += 1
         country_n[strato[1]] += 1
@@ -282,7 +301,7 @@ def stratifica(righe, totale: int = 500) -> list[dict]:
                        and region_n[_regione(s[1])] < region_cap]
         if not ammissibili:
             break
-        strato = sorted(ammissibili, key=lambda s: (conteggi[s] / (alloc[s] + 1), s), reverse=True)[0]
+        strato = max(ammissibili, key=lambda s: (conteggi[s] / (alloc[s] + 1), s))
         alloc[strato] += 1
         ats_n[strato[0]] += 1
         country_n[strato[1]] += 1
@@ -297,13 +316,74 @@ def stratifica(righe, totale: int = 500) -> list[dict]:
     return risultato[:totale]
 
 
+_COVERAGE_GUARD = (
+    ("coverage", "technologies"), ("coverage", "country"),
+    ("coverage", "salary_estimate"), ("coverage", "remote"),
+    ("coverage", "seniority"), ("coverage_aziende", "domain"),
+    ("coverage_aziende", "website"),
+)
+
+
+def _coverage_numero(manifest: dict, gruppo: str, campo: str) -> float:
+    valori = manifest.get(gruppo)
+    if not isinstance(valori, dict) or campo not in valori:
+        raise InvariantError(f"coverage guardrail: manca {gruppo}.{campo}")
+    valore = valori[campo]
+    if isinstance(valore, bool) or not isinstance(valore, (int, float)) \
+            or not math.isfinite(valore):
+        raise InvariantError(f"coverage guardrail: {gruppo}.{campo} non numerico")
+    return float(valore)
+
+
+def _guardrail_coverage(destinazione: str, manifest_name: str,
+                        corrente: dict) -> tuple[dict | None, dict]:
+    for gruppo, campo in _COVERAGE_GUARD:
+        _coverage_numero(corrente, gruppo, campo)
+    nome = os.path.join(destinazione, manifest_name)
+    try:
+        with open(nome, encoding="utf-8") as f:
+            precedente = json.load(f)
+    except FileNotFoundError:
+        return None, {"status": "baseline", "reason": "nessun manifest ready precedente"}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InvariantError(f"coverage guardrail: snapshot precedente malformato: {exc}") from exc
+    if not isinstance(precedente, dict):
+        raise InvariantError("coverage guardrail: snapshot precedente non è un oggetto JSON")
+    if precedente.get("state") != "ready":
+        return None, {"status": "baseline", "reason": "manifest precedente non ready"}
+    cali = []
+    for gruppo, campo in _COVERAGE_GUARD:
+        prima = _coverage_numero(precedente, gruppo, campo)
+        adesso = _coverage_numero(corrente, gruppo, campo)
+        if prima - adesso > 4.0:
+            cali.append({"field": f"{gruppo}.{campo}", "previous": prima,
+                         "current": adesso, "drop_pp": round(prima - adesso, 3)})
+    if cali:
+        raise InvariantError(f"coverage guardrail: calo oltre 4.0pp: {cali}")
+    return precedente, {"status": "passed", "previous_date": precedente.get("date")}
+
+
+def _salva_manifest_precedente(destinazione: str, precedente: dict) -> None:
+    percorso = os.path.join(destinazione, "manifest-precedente.json")
+    tmp = percorso + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(precedente, f, ensure_ascii=False, indent=1, default=str)
+    os.replace(tmp, percorso)
+
+
 def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_name: str,
                          companies_name: str, manifest_name: str) -> dict:
     jobs_path = os.path.join(staging, jobs_name)
     companies_path = os.path.join(staging, companies_name)
-    invarianti = verifica_export(jobs_path, companies_path,
-                                 campione=manifest_name == "manifest-campione.json")
+    technology_source = manifest.get("technology_source", "tecnologie_v1")
+    invarianti = verifica_export(
+        jobs_path, companies_path, campione=manifest_name == "manifest-campione.json",
+        technology_source=technology_source,
+        published_canonical=manifest.get("_technology_catalog"))
     os.makedirs(destinazione, exist_ok=True)
+    precedente, guardrail = _guardrail_coverage(destinazione, manifest_name, manifest)
+    if precedente is not None and manifest_name == "manifest-ultimo.json":
+        _salva_manifest_precedente(destinazione, precedente)
     spostati = []
     try:
         for nome in (jobs_name, companies_name):
@@ -313,9 +393,9 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
             destinazione_file = os.path.join(destinazione, nome)
             os.replace(sorgente, destinazione_file)
             spostati.append(destinazione_file)
-        pronto = dict(manifest)
+        pronto = {k: v for k, v in manifest.items() if k != "_technology_catalog"}
         pronto.update({"state": "ready", "files": {"jobs": jobs_name, "companies": companies_name},
-                       "invariants": invarianti})
+                       "invariants": invarianti, "coverage_guardrail": guardrail})
         tmp_manifest = os.path.join(destinazione, manifest_name + ".tmp")
         with open(tmp_manifest, "w", encoding="utf-8") as f:
             json.dump(pronto, f, ensure_ascii=False, indent=1, default=str)

@@ -521,8 +521,10 @@ class OpenApiTest(unittest.TestCase):
             self.assertIn(marker, docs)
         for name in ("standalone.js", "style.css", "LICENSE-scalar.txt"):
             self.assertGreater((docs_dir / name).stat().st_size, 0)
-        for code in re.findall(r"<script(?P<attrs>[^>]*)>(?P<code>.*?)</script>", docs, re.DOTALL):
-            result = subprocess.run(["node", "--check", "-"], input=code[1], text=True, capture_output=True, check=False)
+        for attrs, code in re.findall(r"<script(?P<attrs>[^>]*)>(?P<code>.*?)</script>", docs, re.DOTALL):
+            if "application/ld+json" in attrs.lower():
+                continue
+            result = subprocess.run(["node", "--check", "-"], input=code, text=True, capture_output=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_openapi_tags_and_legacy_deprecations(self):

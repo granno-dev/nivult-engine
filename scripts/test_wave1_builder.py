@@ -48,6 +48,8 @@ def write_generation(cartella, jobs, companies, date="2026-11-28"):
     manifest = {
         "state": "ready", "date": date, "rows": len(jobs), "companies_rows": len(companies),
         "coverage": {"description": 100.0}, "coverage_aziende": {"country": 100.0},
+        "technology_source": "job_technologies", "technology_fallback": False,
+        "technology_fallback_reason": None,
         "files": {"jobs": jobs_name, "companies": companies_name},
     }
     (cartella / "manifest-ultimo.json").write_text(json.dumps(manifest))
@@ -62,6 +64,9 @@ def test_builder_end_to_end_and_invariants(tmp_path):
     meta = costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
     assert meta["stato"] == "ok"
     assert meta["offerte"] == 2 and meta["aziende"] == 2
+    assert meta["technology_source"] == "job_technologies"
+    assert meta["technology_fallback"] is False
+    assert meta["technology_fallback_reason"] == ""
     con = duckdb.connect(str(db), read_only=True)
     try:
         assert _controlla_invarianti(con) == {

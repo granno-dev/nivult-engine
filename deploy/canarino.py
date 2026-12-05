@@ -17,6 +17,7 @@ canarino muto):
   - backup di stanotte completato
   - pre-scorer, retrieval E5 v3 e scrittore sull'N5: salute e inferenza sintetica
   - errori gravi nei soli log delle ultime 24 ore (soglia, non singola riga)
+  - technographics: freschezza/copertura JT, fill-rate manifest e coerenza DuckDB
 """
 from __future__ import annotations
 
@@ -29,12 +30,14 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
 import psycopg
+
+from nivult.ats import tech_observability
 
 API_NIVULT = "http://127.0.0.1:8000"
 API_MAVULT = "http://127.0.0.1:8001"
@@ -76,7 +79,7 @@ def _json_get(url: str, timeout: float = 10):
         raise RuntimeError(f"HTTP {r.status_code}")
     try:
         return r, r.json()
-    except Exception:
+    except Exception:  # noqa: BLE001
         raise RuntimeError("JSON non valido") from None
 
 
@@ -87,7 +90,7 @@ def check_api() -> None:
             _, dati = _json_get(base + "/")
             if dati.get("stato") != "ok" or dati.get("servizio") != servizio:
                 allarme(f"api {nome}: radice con contratto inatteso")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             allarme(f"api {nome} /: {exc}")
 
         for percorso in ("/vocabolari", "/cluster"):
@@ -97,7 +100,7 @@ def check_api() -> None:
                     raise RuntimeError("vocabolari senza famiglie")
                 if percorso == "/cluster" and not isinstance(dati, list):
                     raise RuntimeError("cluster non e' una lista")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 allarme(f"api {nome} {percorso}: {exc}")
 
         try:
@@ -105,7 +108,7 @@ def check_api() -> None:
             if r.status_code != 401:
                 allarme(f"api {nome} /me/digest: atteso 401 senza sessione, "
                         f"ricevuto {r.status_code}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             allarme(f"api {nome} /me/digest: {exc}")
 
 
@@ -118,12 +121,12 @@ def check_mavult_b2b() -> None:
             r = httpx.get(API_MAVULT + percorso, timeout=10)
             if r.status_code != 404:
                 allarme(f"B2B Mavult {percorso}: atteso 404, ricevuto {r.status_code}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             allarme(f"B2B Mavult {percorso}: {exc}")
 
 
 def check_campione(adesso: datetime | None = None) -> None:
-    adesso = adesso or datetime.now(timezone.utc)
+    adesso = adesso or datetime.now(UTC)
     for tipo in ("offerte", "aziende"):
         nome = f"campione {tipo}"
         try:
@@ -140,8 +143,8 @@ def check_campione(adesso: datetime | None = None) -> None:
                     raise ValueError("vuoto")
                 for riga in righe:
                     if not isinstance(json.loads(riga), dict):
-                        raise ValueError("riga non oggetto")
-            except Exception:
+                        raise TypeError("riga non oggetto")
+            except Exception:  # noqa: BLE001
                 allarme(f"{nome}: non e' un gzip JSONL valido e non vuoto")
                 continue
 
@@ -151,20 +154,20 @@ def check_campione(adesso: datetime | None = None) -> None:
                 continue
             modificato = parsedate_to_datetime(intestazione)
             if modificato.tzinfo is None:
-                modificato = modificato.replace(tzinfo=timezone.utc)
-            eta = adesso - modificato.astimezone(timezone.utc)
+                modificato = modificato.replace(tzinfo=UTC)
+            eta = adesso - modificato.astimezone(UTC)
             if eta > timedelta(hours=30) or eta < timedelta(minutes=-5):
                 allarme(f"{nome}: file non fresco ({intestazione})")
             else:
                 nota(f"{nome}: {len(righe)} righe JSONL, gzip fresco")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             allarme(f"{nome}: {exc}")
 
 
 def check_servizi() -> None:
     for unita in ("nivult-api", "mavult-api", "nivult-scrape-cpx52", "cloudflared"):
         r = subprocess.run(["systemctl", "is-active", unita],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, check=False)
         if r.stdout.strip() != "active":
             allarme(f"servizio {unita}: {r.stdout.strip() or r.stderr.strip()}")
 
@@ -187,7 +190,7 @@ def check_risorse() -> None:
 
 
 def check_digest(env_niv: dict, env_mav: dict) -> None:
-    adesso = datetime.now(timezone.utc)
+    adesso = datetime.now(UTC)
     for nome, url in (("nivult", env_niv["DATABASE_URL"]),
                       ("mavult", env_mav["DATABASE_URL"])):
         with psycopg.connect(url) as c, c.cursor() as cur:
@@ -245,7 +248,7 @@ def check_backup() -> None:
     parti = stato.read_text().split("\t")
     quando = datetime.fromisoformat(parti[1].strip()) if len(parti) > 1 else None
     if parti[0].strip() != "ok" or not quando or \
-            quando < datetime.now(timezone.utc) - timedelta(hours=30):
+            quando < datetime.now(UTC) - timedelta(hours=30):
         allarme(f"backup non fresco o fallito ({parti})")
 
 
@@ -270,7 +273,7 @@ def check_prescore(env_mav: dict | None = None) -> None:
             allarme("pre-scorer N5: inferenza con scores invalido")
         else:
             nota("pre-scorer N5: salute e inferenza ok")
-    except Exception:
+    except Exception:  # noqa: BLE001
         allarme("pre-scorer N5: salute o inferenza irraggiungibile/invalida")
 
 
@@ -298,7 +301,7 @@ def check_retrieval_v3() -> None:
             allarme("retrieval E5 v3: non distingue un ruolo pertinente da uno estraneo")
         else:
             nota("retrieval E5 v3: salute e inferenza ok")
-    except Exception:
+    except Exception:  # noqa: BLE001
         allarme("retrieval E5 v3: salute o inferenza irraggiungibile/invalida")
 
 
@@ -334,7 +337,7 @@ def check_scrittore() -> None:
         if not isinstance(contenuto, str) or json.loads(contenuto).get("ok") is not True:
             raise ValueError("risposta non valida")
         nota("scrittore N5: salute e inferenza ok")
-    except Exception:
+    except Exception:  # noqa: BLE001
         allarme("scrittore N5: salute o inferenza irraggiungibile/invalida")
 
 
@@ -349,12 +352,12 @@ def _data_log(riga: str) -> datetime | None:
         quando = datetime.fromisoformat(grezzo)
     except ValueError:
         return None
-    return quando.replace(tzinfo=timezone.utc) if quando.tzinfo is None else quando
+    return quando.replace(tzinfo=UTC) if quando.tzinfo is None else quando
 
 
 def check_log_errori(adesso: datetime | None = None,
                      percorsi=LOG_FILES) -> None:
-    ieri = (adesso or datetime.now(timezone.utc)) - timedelta(hours=24)
+    ieri = (adesso or datetime.now(UTC)) - timedelta(hours=24)
     for log in percorsi:
         p = Path(log)
         if not p.exists():
@@ -368,7 +371,7 @@ def check_log_errori(adesso: datetime | None = None,
             for riga in f:
                 quando = _data_log(riga)
                 if quando is not None:
-                    quando_riga = quando.astimezone(timezone.utc)
+                    quando_riga = quando.astimezone(UTC)
                 bassa = riga.lower()
                 avviso_rete = re.search(r"(?:^|\s)warning\s", bassa) and "errore di rete" in bassa
                 livello = re.search(r"(?:^|\s)(?:error|critical)\b", bassa)
@@ -402,6 +405,42 @@ def check_log_errori(adesso: datetime | None = None,
             nota(f"{p.name}: {non_datati} errori senza data esclusi dalla finestra")
 
 
+def _dsn_ats(env_niv: dict) -> str:
+    dsn = env_niv.get("ATS_DATABASE_URL") or os.environ.get("ATS_DATABASE_URL")
+    if dsn:
+        return dsn
+    password = env_niv.get("POSTGRES_PASSWORD")
+    if not password:
+        raise RuntimeError("mancano ATS_DATABASE_URL e POSTGRES_PASSWORD")
+    return f"postgresql://nivult:{password}@127.0.0.1:5432/nivult_ats"
+
+
+def check_technographics(env_niv: dict) -> None:
+    export_dir = (env_niv.get("NIVULT_EXPORT_DIR")
+                  or os.environ.get("NIVULT_EXPORT_DIR")
+                  or tech_observability.EXPORT_DIR)
+    duckdb_path = env_niv.get("API_CLIENTI_DB") or os.environ.get("API_CLIENTI_DB")
+    controlli = (
+        ("PostgreSQL", lambda: tech_observability.controlla_postgres(_dsn_ats(env_niv))),
+        ("manifest", lambda: tech_observability.controlla_manifest(export_dir)),
+        ("coerenza sorgente", lambda: tech_observability.controlla_coerenza(
+            _dsn_ats(env_niv),
+            manifest_path=Path(export_dir) / "manifest-ultimo.json",
+            duckdb_path=duckdb_path,
+        )),
+    )
+    for nome, controllo in controlli:
+        try:
+            esito = controllo()
+        except Exception as exc:  # noqa: BLE001
+            allarme(f"technographics {nome}: il controllo stesso e' fallito ({exc})")
+            continue
+        for testo in esito.allarmi:
+            allarme(testo)
+        for testo in esito.note:
+            nota(testo)
+
+
 def telegram(token: str, chat_id: str, testo: str) -> None:
     r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage",
                    json={"chat_id": chat_id, "text": testo,
@@ -433,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     prova("retrieval v3", check_retrieval_v3)
     prova("scrittore", check_scrittore)
     prova("log", check_log_errori)
+    prova("technographics", lambda: check_technographics(env_niv))
 
     if args.no_notify:
         for riga in ALLARMI:
@@ -454,8 +494,8 @@ def main(argv: list[str] | None = None) -> int:
             testo += "\n\n<i>" + " · ".join(NOTE) + "</i>"
     else:
         testo = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, backup, pre-scorer, risorse.\n\n" +
-                 "\n".join(f"• {n}" for n in NOTE))
+                 "API, B2B, campioni, servizi, digest, backup, pre-scorer, risorse, "
+                 "technographics.\n\n" + "\n".join(f"• {n}" for n in NOTE))
 
     token = env_niv.get("TELEGRAM_BOT_TOKEN", "")
     if not token:
@@ -475,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001 — l'eccezione HTTP contiene l'URL col token
         print("Canarino: invio notifica Telegram fallito", file=sys.stderr)
         return 1
-    return 0
+    return 1 if ALLARMI else 0
 
 
 if __name__ == "__main__":

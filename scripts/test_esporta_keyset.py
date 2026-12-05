@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from nivult.ats import esporta
 
 
@@ -91,8 +93,10 @@ def test_attive_sample_uses_autocommit_and_sql_limit(monkeypatch, tmp_path):
     monkeypatch.setattr(esporta.psycopg, "connect", connect)
     monkeypatch.setattr(esporta, "_blocchi_keyset", blocchi)
     monkeypatch.setattr(esporta, "_benchmark", lambda _conn: {})
+    monkeypatch.setattr(esporta, "sorgente_tecnologie", lambda _conn:
+                        esporta.SorgenteTecnologie("tecnologie_v1", "schema JT assente"))
     monkeypatch.setattr(esporta, "carica_proiezione_sicura", lambda _conn: None)
-    monkeypatch.setattr(esporta, "_riga_attiva", lambda *_args: {
+    monkeypatch.setattr(esporta, "_riga_attiva", lambda *_args, **_kwargs: {
         "country": "IT", "ats": "greenhouse", "first_seen": None,
         "has_salary": False, "description": "", "salary_text": None,
     })
@@ -106,6 +110,10 @@ def test_attive_sample_uses_autocommit_and_sql_limit(monkeypatch, tmp_path):
     assert seen["set"] == "SET enable_mergejoin = off"
     assert seen["blocchi"]["massimo"] == 2000
     assert seen["blocchi"]["chiave"] == "j.id"
+    manifest = json.loads((tmp_path / "manifest-campione.json").read_text())
+    assert manifest["technology_source"] == "tecnologie_v1"
+    assert manifest["technology_fallback"] is True
+    assert manifest["technology_fallback_reason"] == "schema JT assente"
 
 
 def test_full_export_omits_delta_hash_join_but_delta_keeps_it():

@@ -32,6 +32,7 @@
 #   04:30  retention dei dati personali — dopo il backup delle 03:00, cosi'
 #          se un termine e' sbagliato i dati sono ancora nel dump della
 #          notte, e prima del ponte delle 05:00
+#   04:30  tech_sync incrementale — 05:30 CET, prima dell'export delle 05:45 UTC
 #   23:00  jsonld --scopri — le aziende SENZA ATS che pubblicano il
 #          JobPosting sul proprio sito (70.760 mai provate al 13/09/2026,
 #          il modulo esisteva ma nessuno lo pianificava). Alle 23 perche'
@@ -96,6 +97,9 @@ RIGHE=$(cat <<'EOF'
 30 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.wikidata_ditte --limite 1500 >> /var/log/nivult-esporta.log 2>&1
 35 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.benchmark_salari >> /var/log/nivult-esporta.log 2>&1
 40 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.segnali --aggiorna --segnali >> /var/log/nivult-esporta.log 2>&1
+# Technographics: 05:30 CET = 04:30 UTC, prima dell'export delle 06:45 CET.
+# Il lock dedicato evita sync sovrapposti; CPU e memoria restano sotto-limite.
+30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply >> /var/log/nivult-tech-sync.log 2>&1
 45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1
 # il campione gratuito per la vetrina B2B (28/09/2026): riga a parte perche'
 # --campione SOSTITUISCE il file — nella riga dell'export intero lo ridurrebbe

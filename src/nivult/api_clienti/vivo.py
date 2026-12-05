@@ -31,7 +31,12 @@ import psycopg
 import psycopg_pool
 from psycopg.rows import dict_row
 
-from nivult.ats.esporta import _skills_pulite
+from nivult.ats.esporta import (
+    SorgenteTecnologie,
+    _skills_pulite,
+    select_tecnologie,
+    sorgente_tecnologie,
+)
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
@@ -78,11 +83,22 @@ _BENCH_TTL_SECONDI = max(
     0.0, float(os.environ.get("API_BENCH_TTL_SECONDI", "300")))
 _proiezione_cache = None
 _proiezione_controllo = 0.0
+_sorgente_cache: SorgenteTecnologie | None = None
 
 
 def configura_pool(pool: psycopg_pool.ConnectionPool | None) -> None:
-    global _pool
+    global _pool, _sorgente_cache
     _pool = pool
+    _sorgente_cache = None
+
+
+def _sorgente(statement_timeout_ms: int | None = None) -> SorgenteTecnologie:
+    global _sorgente_cache
+    with _lock:
+        if _sorgente_cache is None:
+            with _conn(statement_timeout_ms) as conn:
+                _sorgente_cache = sorgente_tecnologie(conn)
+        return _sorgente_cache
 
 
 def _proiezione(statement_timeout_ms: int | None = None):
@@ -229,7 +245,19 @@ def _dominio(valore: str) -> str:
     return normalizza_dominio(valore) or ""
 
 
-def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
+def _ricerca_tecnologie(technology_source: str) -> str:
+    if technology_source == "job_technologies":
+        return ("EXISTS (SELECT 1 FROM job_technologies tq "
+                "JOIN technology_catalog cq ON cq.technology_id = tq.technology_id "
+                "WHERE tq.job_id = j.id AND cq.status = 'published' "
+                "AND (cq.canonical_name ILIKE %(q_testo)s ESCAPE '\\' "
+                "OR cq.public_slug ILIKE %(q_testo)s ESCAPE '\\'))")
+    return ("EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id "
+            "AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\')")
+
+
+def _dove(filtri: dict, portale: bool = False, *,
+          technology_source: str = "tecnologie_v1") -> tuple[str, dict]:
     """Filtri OpenSearch equivalenti; ogni valore resta parametrizzato."""
     dove = ["j.expired_at IS NULL",
             "(j.posted_at IS NULL OR j.posted_at <= now())",
@@ -354,15 +382,13 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
             dove.append("(coalesce(j.title, '') ILIKE %(q_testo)s ESCAPE '\\'"
                         " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
                         " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
-                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
+                        " OR " + _ricerca_tecnologie(technology_source) + ")")
             par["q_testo"] = _like(str(filtri["q"]))
         else:
             dove.append(f"({_SEARCH_DOC} @@ plainto_tsquery('simple', %(q)s)"
                         " OR (" + COMPANY_SQL + ") ILIKE %(q_testo)s ESCAPE '\\'"
                         " OR coalesce(co.site_domain, '') ILIKE %(q_testo)s ESCAPE '\\'"
-                        " OR EXISTS (SELECT 1 FROM tecnologie_v1 tq WHERE tq.job_id = j.id"
-                        " AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\'))")
+                        " OR " + _ricerca_tecnologie(technology_source) + ")")
             par["q_testo"] = _like(str(filtri["q"]))
         par["q"] = str(filtri["q"])
     if filtri.get("title"):
@@ -382,7 +408,18 @@ def _dove(filtri: dict, portale: bool = False) -> tuple[str, dict]:
             dove.append("(" + " OR ".join(alternative) + ")")
     if filtri.get("technology"):
         valori = _token(filtri["technology"], str.lower)
-        _keyword_sql(dove, par, "technology", "tr.tecnologia", valori and ",".join(valori))
+        if technology_source == "job_technologies":
+            dove.append(
+                "EXISTS (SELECT 1 FROM job_technologies tf "
+                "JOIN technology_catalog cf ON cf.technology_id = tf.technology_id "
+                "WHERE tf.job_id = j.id AND cf.status = 'published' "
+                "AND (lower(cf.public_slug) = ANY(%(technology)s) "
+                "OR lower(cf.canonical_name) = ANY(%(technology)s)))"
+                if valori else "FALSE")
+            par["technology"] = valori
+        else:
+            _keyword_sql(dove, par, "technology", "tr.tecnologia",
+                         valori and ",".join(valori))
     if filtri.get("dal"):
         dove.append("j.posted_at >= %(dal)s::timestamptz")
         par["dal"] = _norm_ts(filtri["dal"])
@@ -494,6 +531,9 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
     geo = {"latitude": lat, "longitude": lon, "source": geo_da} if lat is not None else None
     proiezione = (_proiezione(statement_timeout_ms) if statement_timeout_ms is not None
                   else _proiezione())
+    tecnologie_export = (list(j["tecnologie"] or [])
+                         if j.get("technology_source") == "job_technologies"
+                         else filtra_tecnologie(j["tecnologie"], proiezione))
     riga = {
         "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
@@ -522,7 +562,7 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
         "salary_period": j["salary_period"], "salary_source": j["salary_da"],
         "salary_text": pulito(j["salary_text"]),
         "posted_at_estimated": True if j["posted_at_estimated"] else None,
-        "technologies": filtra_tecnologie(j["tecnologie"], proiezione),
+        "technologies": tecnologie_export,
         "summary": pulito(j["sintesi"]), "summary_source": j["sintesi_da"],
         "management_level": j["management_level"],
         "is_decision_maker": True if j["is_decision_maker"] else None,
@@ -540,7 +580,7 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
     return campi_esportati(riga)
 
 
-_COLONNE = f"""
+_COLONNE_BASE = f"""
     j.id, j.title, j.platform_id, j.slug,
     {COMPANY_SQL} AS company,
     {SOURCE_TYPE_SQL} AS source_type,
@@ -561,9 +601,23 @@ _COLONNE = f"""
   LEFT JOIN ats_companies co ON co.platform_id = j.platform_id
                             AND co.slug = j.slug
   LEFT JOIN job_classifications x ON x.job_id = j.id
-  LEFT JOIN tecnologie_v1 t ON t.job_id = j.id
+      LEFT JOIN tecnologie_v1 t ON t.job_id = j.id
   LEFT JOIN sintesi_finali sf ON sf.job_id = j.id
   LEFT JOIN offerte_dettagli d ON d.job_id = j.id"""
+
+
+def _colonne(sorgente: SorgenteTecnologie) -> str:
+    colonne = select_tecnologie(_COLONNE_BASE, sorgente)
+    return colonne.replace(
+        "    j.content_updated_at\n  FROM",
+        f"    j.content_updated_at, '{sorgente.nome}' AS technology_source\n  FROM")
+
+
+def __getattr__(nome: str):
+    """Risoluzione lazy condivisa anche con il producer OpenSearch."""
+    if nome == "_COLONNE":
+        return _colonne(_sorgente())
+    raise AttributeError(nome)
 
 
 def _fonti_per_righe(ids: list[str], statement_timeout_ms: int | None = None) -> dict[str, list]:
@@ -597,11 +651,12 @@ def offerte(filtri: dict, cursore: str | None,
     limite = max(1, min(int(limite or 50), 500))
     statement_timeout_ms = (3000 if filtri.get("remote_scope")
                             or filtri.get("_demo_wave3") else None)
-    con_tecnologia = bool(filtri.get("technology"))
+    source = _sorgente(statement_timeout_ms)
+    con_tecnologia = bool(filtri.get("technology")) and not source.job_technologies
     data_pubblicazione = "tr.posted_at" if con_tecnologia else "j.posted_at"
-    sorgente = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
-                if con_tecnologia else "ats_jobs j")
-    dove, par = _dove(filtri, portale)
+    from_jobs = ("tecnologie_ricerca tr JOIN ats_jobs j ON j.id = tr.job_id"
+                 if con_tecnologia else "ats_jobs j")
+    dove, par = _dove(filtri, portale, technology_source=source.nome)
     if cursore:
         ts, pid = _leggi_cursore(cursore)
         par["pid"] = pid
@@ -613,8 +668,7 @@ def offerte(filtri: dict, cursore: str | None,
                      f"  OR ({data_pubblicazione} = %(pts)s::timestamptz"
                      "      AND j.id > %(pid)s::uuid))")
             par["pts"] = _norm_ts(ts)
-    # Con una tecnologia si parte dall'indice normalizzato gia' ordinato:
-    # niente espansione JSONB e niente ordinamento di tutti i candidati.
+    # Il vecchio indice normalizzato serve solo il ramo legacy; JT usa EXISTS.
     serve_azienda = portale or filtri.get("_demo_wave3") or any(
         filtri.get(campo) is not None for campo in (
             "source_type", "company", "company_domain", "q"))
@@ -622,7 +676,7 @@ def offerte(filtri: dict, cursore: str | None,
                     "AND co.slug = j.slug" if serve_azienda else "")
     distinta = "DISTINCT " if con_tecnologia else ""
     selezione = f"""SELECT {distinta}j.id, {data_pubblicazione} AS posted_at
-                      FROM {sorgente}
+                      FROM {from_jobs}
                       LEFT JOIN job_classifications x ON x.job_id = j.id
                       {join_azienda}
                      WHERE {dove}"""
@@ -645,7 +699,7 @@ def offerte(filtri: dict, cursore: str | None,
     ids = [str(c["id"]) for c in chiavi]
     with _conn(statement_timeout_ms) as conn:
         righe = conn.execute(
-            f"SELECT {_COLONNE} WHERE j.id = ANY(%(ids)s::uuid[])",
+            f"SELECT {_colonne(source)} WHERE j.id = ANY(%(ids)s::uuid[])",
             {"ids": ids}).fetchall()
     fonti = _fonti_per_righe(ids, statement_timeout_ms)
     for r in righe:
@@ -725,10 +779,11 @@ def demo_technology_adoption(technologies: list[str]) -> list[dict]:
 
 def rivela_offerta(offerta_id: str) -> dict | None:
     """Il dettaglio, per chiave primaria: millisecondi, non 50 secondi."""
+    source = _sorgente()
     try:
         with _conn() as conn:
             riga = conn.execute(
-                f"SELECT {_COLONNE} WHERE j.id = %(id)s::uuid",
+                f"SELECT {_colonne(source)} WHERE j.id = %(id)s::uuid",
                 {"id": offerta_id}).fetchone()
     except Exception:                                # noqa: BLE001
         return None                                  # id malformato = 404

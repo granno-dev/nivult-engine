@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 _ASCII_TRANSLATE = {codice: codice + 32 for codice in range(ord("A"), ord("Z") + 1)}
-_CASE_SENSITIVE = frozenset({"R", "C", "Go", "SAS", "SAP"})
+_CASE_SENSITIVE = frozenset({"R", "C", "Go", "SAS", "SAP", "iOS", "React", "Tableau", "Slack"})
 _CONTEXT_RADIUS = 96
 
 
@@ -32,25 +32,27 @@ class Technology:
 
 CATALOGO = (
     Technology("r", "R", ("RStudio",), rule="r"),
-    Technology("c", "C"),
+    Technology("c", "C", rule="c"),
     Technology("cpp", "C++"),
     Technology("csharp", "C#"),
     Technology("dotnet", ".NET", ("ASP.NET", ".NET Core")),
     Technology("go", "Go", ("Golang",), rule="go"),
     Technology("java", "Java", rule="java"),
     Technology("javascript", "JavaScript", ("JS",)),
-    Technology("nodejs", "Node.js", ("Node", "NodeJS")),
+    Technology("nodejs", "Node.js", ("Node", "NodeJS"), rule="node"),
     Technology("typescript", "TypeScript"),
-    Technology("python", "Python"),
+    Technology("python", "Python", rule="python"),
     Technology("rust", "Rust", rule="rust"),
     Technology("spark", "Spark", ("Apache Spark", "PySpark"), rule="spark"),
-    Technology("chef", "Chef", ("Chef Infra",), rule="chef"),
+    Technology(
+        "chef", "Chef", ("Chef Infra", "Chef Habitat", "Opscode Chef"), rule="chef",
+    ),
     Technology("sas", "SAS"),
     Technology("sap", "SAP", ("SAP S/4HANA",)),
     Technology("oracle", "Oracle", ("Oracle Database", "Oracle Cloud"), rule="oracle"),
     Technology("snowflake", "Snowflake", ("Snowflake Data Cloud",), rule="snowflake"),
     Technology("salesforce", "Salesforce"),
-    Technology("workday", "Workday"),
+    Technology("workday", "Workday", rule="workday"),
     Technology("phoenix", "Phoenix", ("Apache Phoenix",), rule="phoenix"),
     Technology("cypress", "Cypress", ("Cypress.io",), rule="cypress"),
     Technology(
@@ -60,10 +62,10 @@ CATALOGO = (
     Technology("delphi", "Delphi", ("Embarcadero Delphi",), rule="delphi"),
     Technology("alpine", "Alpine", ("Alpine Linux", "Alpine.js"), rule="alpine"),
     Technology("php", "PHP"),
-    Technology("ruby", "Ruby"),
-    Technology("scala", "Scala"),
+    Technology("ruby", "Ruby", rule="ruby"),
+    Technology("scala", "Scala", rule="scala"),
     Technology("kotlin", "Kotlin"),
-    Technology("swift", "Swift"),
+    Technology("swift", "Swift", rule="swift"),
     Technology("sql", "SQL"),
     Technology("postgresql", "PostgreSQL", ("Postgres",)),
     Technology("mysql", "MySQL"),
@@ -71,60 +73,66 @@ CATALOGO = (
     Technology("redis", "Redis"),
     Technology("kafka", "Kafka"),
     Technology("aws", "AWS"),
-    Technology("azure", "Azure"),
-    Technology("docker", "Docker"),
+    Technology("azure", "Azure", ("Microsoft Azure",), rule="azure"),
+    Technology("docker", "Docker", rule="docker"),
     Technology("kubernetes", "Kubernetes", ("K8s",)),
     Technology("terraform", "Terraform"),
     Technology("linux", "Linux"),
-    Technology("react", "React"),
-    Technology("angular", "Angular"),
-    Technology("vue", "Vue"),
+    Technology("react", "React", ("React.js",), rule="react"),
+    Technology("angular", "Angular", rule="angular"),
+    Technology("vue", "Vue", ("Vue.js",), rule="vue"),
     Technology("django", "Django"),
-    Technology("flask", "Flask"),
-    Technology("spring", "Spring", ("Spring Boot",)),
+    Technology("flask", "Flask", rule="flask"),
+    Technology(
+        "spring", "Spring",
+        ("Spring Boot", "Spring Framework", "Spring MVC", "Spring Cloud", "Spring Security"),
+        rule="spring",
+    ),
     Technology("hadoop", "Hadoop"),
-    Technology("elixir", "Elixir"),
+    Technology("elixir", "Elixir", rule="elixir"),
     Technology("dbt", "dbt"),
-    Technology("airflow", "Airflow"),
+    Technology("airflow", "Airflow", ("Apache Airflow",), rule="airflow"),
     Technology("ansible", "Ansible"),
-    Technology("puppet", "Puppet"),
-    Technology("playwright", "Playwright"),
-    Technology("selenium", "Selenium"),
+    Technology("puppet", "Puppet", rule="puppet"),
+    Technology("playwright", "Playwright", rule="playwright"),
+    Technology("selenium", "Selenium", rule="selenium"),
     Technology("gcp", "GCP", ("Google Cloud", "Google Cloud Platform")),
-    Technology("git", "Git"),
+    Technology("git", "Git", rule="git"),
     Technology("github", "GitHub"),
     Technology("gitlab", "GitLab"),
     Technology("jenkins", "Jenkins"),
     Technology("circleci", "CircleCI"),
     Technology("github-actions", "GitHub Actions"),
     Technology("argocd", "ArgoCD", ("Argo CD",)),
-    Technology("helm", "Helm"),
-    Technology("prometheus", "Prometheus"),
+    Technology("helm", "Helm", rule="helm"),
+    Technology("prometheus", "Prometheus", rule="prometheus"),
     Technology("grafana", "Grafana"),
     Technology("datadog", "Datadog"),
     Technology("cloudflare", "Cloudflare"),
     Technology("nginx", "Nginx"),
-    Technology("apache", "Apache", ("Apache HTTP Server",)),
-    Technology("bash", "Bash"),
+    Technology("apache", "Apache", ("Apache HTTP Server",), rule="apache"),
+    Technology("bash", "Bash", rule="bash"),
     Technology("powershell", "PowerShell"),
     Technology("vmware", "VMware"),
     Technology("openshift", "OpenShift"),
     Technology("istio", "Istio"),
-    Technology("packer", "Packer"),
-    Technology("vault", "Vault", ("HashiCorp Vault",)),
+    Technology("packer", "Packer", ("HashiCorp Packer",), rule="packer"),
+    Technology("vault", "Vault", ("HashiCorp Vault",), rule="vault"),
     Technology("databricks", "Databricks"),
     Technology("power-bi", "Power BI", ("Microsoft Power BI",)),
-    Technology("tableau", "Tableau"),
-    Technology("looker", "Looker"),
+    Technology("tableau", "Tableau", rule="tableau"),
+    Technology("looker", "Looker", rule="looker"),
     Technology("bigquery", "BigQuery", ("Google BigQuery",)),
-    Technology("redshift", "Redshift", ("Amazon Redshift", "AWS Redshift")),
+    Technology(
+        "redshift", "Redshift", ("Amazon Redshift", "AWS Redshift"), rule="redshift",
+    ),
     Technology("clickhouse", "ClickHouse"),
     Technology("elasticsearch", "Elasticsearch"),
     Technology("opensearch", "OpenSearch"),
-    Technology("presto", "Presto"),
+    Technology("presto", "Presto", rule="presto"),
     Technology("trino", "Trino"),
     Technology("fivetran", "Fivetran"),
-    Technology("superset", "Superset", ("Apache Superset",)),
+    Technology("superset", "Superset", ("Apache Superset",), rule="superset"),
     Technology("qlik", "Qlik", ("Qlik Sense", "QlikView")),
     Technology("alteryx", "Alteryx"),
     Technology("pytorch", "PyTorch"),
@@ -133,21 +141,21 @@ CATALOGO = (
     Technology("langchain", "LangChain"),
     Technology("openai", "OpenAI"),
     Technology("chatgpt", "ChatGPT"),
-    Technology("claude", "Claude", ("Claude AI",)),
+    Technology("claude", "Claude", ("Claude AI",), rule="claude"),
     Technology(
-        "copilot", "Copilot", ("Microsoft Copilot", "GitHub Copilot"),
+        "copilot", "Copilot", ("Microsoft Copilot", "GitHub Copilot"), rule="copilot",
     ),
     Technology("servicenow", "ServiceNow"),
     Technology("hubspot", "HubSpot"),
     Technology("jira", "Jira"),
-    Technology("confluence", "Confluence"),
+    Technology("confluence", "Confluence", rule="confluence"),
     Technology("sharepoint", "SharePoint", ("Microsoft SharePoint",)),
     Technology(
         "microsoft-365", "Microsoft 365", ("Office 365", "M365", "MS 365"),
     ),
-    Technology("excel", "Excel", ("Microsoft Excel",)),
-    Technology("teams", "Teams", ("Microsoft Teams",)),
-    Technology("slack", "Slack"),
+    Technology("excel", "Excel", ("Microsoft Excel", "MS Excel"), rule="excel"),
+    Technology("teams", "Teams", ("Microsoft Teams", "MS Teams"), rule="teams"),
+    Technology("slack", "Slack", rule="slack"),
     Technology(
         "dynamics-365", "Dynamics 365",
         ("Microsoft Dynamics", "Microsoft Dynamics 365", "MS Dynamics"),
@@ -159,7 +167,7 @@ CATALOGO = (
     Technology("drupal", "Drupal"),
     Technology("adobe-experience-manager", "Adobe Experience Manager", ("AEM",)),
     Technology("zendesk", "Zendesk"),
-    Technology("intercom", "Intercom"),
+    Technology("intercom", "Intercom", rule="intercom"),
     Technology("marketo", "Marketo", ("Adobe Marketo", "Marketo Engage")),
     Technology("pardot", "Pardot", ("Salesforce Pardot",)),
     Technology("okta", "Okta"),
@@ -168,7 +176,7 @@ CATALOGO = (
     Technology("palo-alto-networks", "Palo Alto Networks"),
     Technology("fortinet", "Fortinet", ("FortiGate",)),
     Technology("cisco", "Cisco"),
-    Technology("stripe", "Stripe"),
+    Technology("stripe", "Stripe", rule="stripe"),
     Technology("twilio", "Twilio"),
     Technology("figma", "Figma"),
     Technology("autocad", "AutoCAD"),
@@ -178,27 +186,49 @@ CATALOGO = (
     Technology("labview", "LabVIEW"),
     Technology("html", "HTML", ("HTML5",)),
     Technology("css", "CSS", ("CSS3",)),
-    Technology("sass", "Sass", ("SCSS",)),
-    Technology("tailwind-css", "Tailwind CSS", ("Tailwind",)),
+    Technology("sass", "Sass", ("SCSS",), rule="sass"),
+    Technology("tailwind-css", "Tailwind CSS", ("Tailwind",), rule="tailwind"),
     Technology("nextjs", "Next.js", ("NextJS",)),
     Technology("nuxt", "Nuxt", ("Nuxt.js", "NuxtJS")),
     Technology("nestjs", "NestJS", ("Nest.js",)),
     Technology("fastapi", "FastAPI"),
-    Technology("express", "Express", ("Express.js", "ExpressJS")),
+    Technology("express", "Express", ("Express.js", "ExpressJS"), rule="express"),
     Technology("graphql", "GraphQL"),
     Technology("grpc", "gRPC"),
-    Technology("android", "Android"),
-    Technology("ios", "iOS"),
-    Technology("flutter", "Flutter"),
+    Technology("android", "Android", rule="android"),
+    Technology("ios", "iOS", rule="ios"),
+    Technology("flutter", "Flutter", rule="flutter"),
     Technology("react-native", "React Native"),
     Technology(
         "sql-server", "SQL Server", ("MSSQL", "Microsoft SQL Server"),
     ),
     Technology("sqlite", "SQLite"),
-    Technology("cassandra", "Cassandra", ("Apache Cassandra",)),
+    Technology("cassandra", "Cassandra", ("Apache Cassandra",), rule="cassandra"),
     Technology("dynamodb", "DynamoDB", ("Amazon DynamoDB", "AWS DynamoDB")),
     Technology("neo4j", "Neo4j"),
     Technology("rabbitmq", "RabbitMQ"),
+    Technology(
+        "microsoft-office", "Microsoft Office",
+        ("MS Office", "MS-Office", "Microsoft Office Suite"),
+    ),
+    Technology("microsoft-word", "Microsoft Word", ("MS Word", "Word"), rule="word"),
+    Technology("powerpoint", "PowerPoint", ("Microsoft PowerPoint",)),
+    Technology("microsoft-outlook", "Microsoft Outlook", ("Outlook",), rule="outlook"),
+    Technology("windows-server", "Windows Server"),
+    Technology("microsoft-windows", "Microsoft Windows"),
+    Technology("active-directory", "Active Directory"),
+    Technology("azure-devops", "Azure DevOps"),
+    Technology("google-workspace", "Google Workspace"),
+    Technology("google-sheets", "Google Sheets"),
+    Technology("google-analytics", "Google Analytics"),
+    Technology("adobe-photoshop", "Adobe Photoshop", ("Photoshop",)),
+    Technology("adobe-illustrator", "Adobe Illustrator", ("Illustrator",)),
+    Technology("canva", "Canva"),
+    Technology("claude-code", "Claude Code"),
+    Technology(
+        "zoom", "Zoom", ("Zoom Meetings", "Zoom Rooms", "Zoom Workplace"), rule="zoom",
+    ),
+    Technology("cursor", "Cursor", ("Cursor AI", "Cursor IDE"), rule="cursor"),
 )
 
 
@@ -290,6 +320,51 @@ _LANGUAGE = (
 _DATA = r"data|database|sql|cloud|warehouse|analytics|etl|elt|pipeline|big data"
 
 _NEGATIVE = {
+    "c": _compile(
+        r"\bc['’]est\b|\bc\s*-\s*(?:level|suite|executive)\b|\bd\s*\.\s*c\b|"
+        r"\b(?:p|pp)\s*&\s*c\b|\bc\s*\.\s*n\s*\.\s*a\b|\bvitamin\s+c\b|"
+        r"\bc\s*-\s*section\b|\b(?:grade|option|plan|choice)\s+c\b|"
+        r"\bc\s+(?:major|minor|drive)\b"
+    ),
+    "teams": _compile(
+        r"\b(?:facility|facilities|maintenance|cross-functional|project|sales|support|"
+        r"engineering|clinical|medical|security|leadership|management|sports?|"
+        r"operations?|development)\s+teams\b|\b(?:our|the|these|those|both)\s+teams\b|"
+        r"\bteams\s+(?:of|work|working|collaborate|across|around|throughout)\b"
+    ),
+    "spring": _compile(
+        r"\bspring\s+(?:cleaning|break|collection|season|water|mattress|coil|"
+        r"in\s+your\s+step|and\s+summer|/summer|tide|onion)\b|"
+        r"\b(?:in|during|last|next|early|late)\s+spring\b|\bspring!\b"
+    ),
+    "chef": _compile(
+        r"\bchef\s+de\s+[a-zà-ÿ]+\b|\bchef\s+d['’][a-zà-ÿ]+\b|"
+        r"\b(?:sous|executive|head|line|pastry|sushi|commis|private|personal|"
+        r"restaurant|kitchen|culinary|baker|cook)\s+chef\b|"
+        r"\bchef\s+(?:cuisinier|cuoco|kitchen|restaurant|culinary|baker|cook)\b|"
+        r"\b(?:der|die|das|unser|unsere|unserer)\s+chef\b"
+    ),
+    "excel": _compile(
+        r"\b(?:to|will|would|can|could|must|should|shall)\s+excel\b|"
+        r"\bexcel\s+(?:at|in|beyond|above)\b"
+    ),
+    "word": _compile(
+        r"\bword\s+(?:choice|count|of\s+mouth|for\s+word|games?)\b|"
+        r"\b(?:last|final|kind|spoken|written)\s+word\b|\bin\s+other\s+words\b"
+    ),
+    "outlook": _compile(
+        r"\b(?:economic|economical|market|job|career|business|positive|negative|"
+        r"optimistic|pessimistic|financial|future|industry)\s+outlook\b|"
+        r"\boutlook\s+(?:for|on|remains|looks)\b"
+    ),
+    "zoom": _compile(
+        r"\bzoom\s+(?:in|out|lens|lenses|camera|photography|fatigue)\b|"
+        r"\b(?:camera|optical|digital)\s+zoom\b"
+    ),
+    "cursor": _compile(
+        r"\b(?:mouse|database|db|sql|blinking|text)\s+cursor\b|"
+        r"\bcursor\s+(?:position|movement|visibility|blinking)\b"
+    ),
     "spark": _compile(
         r"\bspark\s+(?:joy|creativity|curiosity|interest|excitement|conversation|"
         r"inspiration|imagination|innovation|change|growth|learning|passion)\b"
@@ -297,12 +372,8 @@ _NEGATIVE = {
     "rust": _compile(
         r"\brust\s+(?:prevention|preventative|protection|removal|remover|treatment|"
         r"inhibitor|inhibitors|corrosion|resistance|resistant|repair|paint|coating|"
-        r"stains?|damage|proof|proofing)\b|\b(?:anti|prevent|remove|treat)(?:ing|s)?[ -]rust\b"
-    ),
-    "chef": _compile(
-        r"\b(?:chef\s+de\s+(?:partie|cuisine)|sous\s+chef|executive\s+chef|head\s+chef|"
-        r"pastry\s+chef|commis\s+chef|chef\s+(?:cuisinier|cuoco|di\s+cucina)|"
-        r"chef\s+(?:kitchen|restaurant|culinary|baker|cook))\b"
+        r"stains?|damage|proof|proofing|on\s+metal)\b|"
+        r"\b(?:anti|prevent|remove|treat)(?:ing|s)?[ -]rust\b"
     ),
     "go": _compile(
         r"\bgo\s+(?:to|beyond|further|forward|home|live|market|green|wild|"
@@ -310,14 +381,16 @@ _NEGATIVE = {
         r"\bgo[-\s]+live\b|\bgo[-\s]+to[-\s]+market\b|"
         r"\bgo-to\b|\blet(?:'s| us)\s+go\b"
     ),
-    "r": _compile(r"\br\s*(?:&|and)\s*d\b"),
+    "r": _compile(r"\br\s*(?:&|and)\s*d\b|\btype\s+r\b|\br\s*-\s*\d+\b"),
     "java": _compile(
         r"\bjava\s*,\s*(?:indonesia|central java|east java|west java)\b|"
-        r"\b(?:island|isola)\s+(?:of\s+)?java\b|\bjava\s+(?:island|isola|sea|mare)\b"
+        r"\b(?:island|isola)\s+(?:of\s+)?java\b|\bjava\s+(?:island|isola|sea|mare)\b|"
+        r"\b(?:cup\s+of|coffee)\s+java\b"
     ),
     "oracle": _compile(
         r"\boracle\s*,\s*(?:az|arizona)\b|\boracle\s+(?:park|stadium|town|city)\b|"
-        r"\boracle\s+of\s+delphi\b"
+        r"\boracle\s+(?:of|at)\s+delphi\b|\b(?:consult|consulted|consulting)\s+"
+        r"(?:an|the)\s+oracle\b"
     ),
     "snowflake": _compile(
         r"\b(?:a|the|each|single|little|real|actual)\s+snowflake\b|"
@@ -326,7 +399,8 @@ _NEGATIVE = {
     ),
     "phoenix": _compile(
         r"\bphoenix\s*,\s*(?:az|arizona)\b|\bphoenix\s+(?:office|location|site|"
-        r"headquarters|hq|downtown|airport|suns|arizona)\b|\b(?:downtown|city\s+of)\s+phoenix\b"
+        r"headquarters|hq|downtown|airport|suns|arizona|rebirth|mythology)\b|"
+        r"\b(?:downtown|city\s+of)\s+phoenix\b"
     ),
     "cypress": _compile(
         r"\bcypress\s*,\s*(?:ca|california|tx|texas|fl|florida)\b|"
@@ -340,7 +414,8 @@ _NEGATIVE = {
     ),
     "delphi": _compile(
         r"\bdelphi\s*,\s*greece\b|\bdelphi\s+(?:greece|archaeological|archaeology|"
-        r"temple|oracle|ruins|museum|site)\b|\b(?:temple|oracle|ruins)\s+of\s+delphi\b"
+        r"temple|oracle|ruins|museum|site|method|technique)\b|"
+        r"\b(?:temple|oracle|ruins)\s+of\s+delphi\b"
     ),
     "alpine": _compile(
         r"\balpine\s*,\s*(?:ca|california|ut|utah|tx|texas|nj|new jersey)\b|"
@@ -348,9 +423,101 @@ _NEGATIVE = {
         r"landscape|meadow|meadows|forest|forests|office|location)\b|"
         r"\b(?:french|swiss|italian|austrian)\s+alpine\b"
     ),
+    "node": _compile(r"\b(?:network|graph|tree|cluster|failed|failing)\s+node\b|\bnode\s+(?:failure|failures)\b"),
+    "python": _compile(r"\b(?:ball|burmese|reticulated)\s+python\b|\bpython\s+(?:snake|regius|reptile)\b"),
+    "workday": _compile(r"\b(?:typical|normal|each|every|during\s+the|throughout\s+the)\s+workday\b|\bworkday\s+(?:morning|hours)\b"),
+    "ruby": _compile(r"\b(?:ruby\s+(?:gemstone|jewel|jewellery|jewelry|red)|ruby\s+tuesday)\b"),
+    "scala": _compile(r"\bscala\s+(?:salariale|mobile|musicale|di|del|della|a)\b|\bteatro\s+alla\s+scala\b"),
+    "swift": _compile(r"\bswift\s+(?:action|response|reply|reaction|bird)\b|\b(?:taylor\s+swift|suzuki\s+swift)\b"),
+    "azure": _compile(r"\bazure\s+(?:sky|skies|blue|colour|color)\b"),
+    "docker": _compile(r"\b(?:docker|dock\s+worker)\s+(?:at|on)\s+the\s+(?:dock|docks|port)\b"),
+    "react": _compile(r"\breact\s+(?:to|with|against|emotionally|chemically|fast|quickly)\b"),
+    "angular": _compile(r"\bangular\s+(?:momentum|velocity|shape|face|acceleration)\b"),
+    "vue": _compile(r"\b(?:vue\s+(?:sur|de|depuis|d'ensemble|aérienne|panoramique)|point\s+de\s+vue|belle\s+vue|à\s+vue)\b"),
+    "flask": _compile(r"\b(?:hip|vacuum|laboratory|lab|thermos)\s+flask\b|\bflask\s+of\b"),
+    "elixir": _compile(r"\belixir\s+(?:of\s+life|of\s+youth|potion|medicine)\b|\b(?:magic|magical)\s+elixir\b"),
+    "airflow": _compile(r"\bairflow\s+(?:in\s+the\s+room|ventilation|cooling|hvac|air\s+conditioning)\b|\b(?:hvac|ventilation|cooling)\s+airflow\b"),
+    "puppet": _compile(r"\bpuppet\s+(?:show|theatre|theater|government|regime)\b|\b(?:hand|sock)\s+puppet\b"),
+    "playwright": _compile(r"\bplaywright\s+(?:theatre|theater|drama|play|plays|festival)\b|\b(?:theatre|theater)\s+playwright\b"),
+    "selenium": _compile(r"\bselenium\s+(?:element|supplement|supplements|deficiency|toxicity)\b"),
+    "git": _compile(r"\b(?:old|silly|stupid)\s+git\b"),
+    "helm": _compile(r"\b(?:at|take|takes|taking)\s+the\s+helm\b|\bhelm\s+(?:helmet|casco)\b"),
+    "prometheus": _compile(r"\bprometheus\s+(?:myth|mythology|titan|fire|movie|film)\b"),
+    "apache": _compile(r"\bapache\s+(?:helicopter|helicopters|tribe|people|ah-64)\b"),
+    "bash": _compile(r"\b(?:birthday|summer|party|big)\s+bash\b|\bbash\s+(?:on|someone|somebody)\b"),
+    "packer": _compile(r"\bpacker\s+(?:warehouse|food|meat|packing)\b|\b(?:warehouse|food|meat)\s+packer\b"),
+    "vault": _compile(r"\b(?:bank|burial|pole)\s+vault\b|\bvault\s+(?:ceiling|gymnastics)\b"),
+    "looker": _compile(r"\b(?:good|great|real)\s+looker\b"),
+    "redshift": _compile(r"\b(?:redshift\s+(?:cosmology|doppler|spectrum|galaxy|galaxies)|gravitational\s+redshift)\b"),
+    "presto": _compile(r"\b(?:a|ci\s+vediamo|arrivederci)\s+presto\b|\bpresto\s+(?:music|tempo|magic)\b"),
+    "superset": _compile(r"\bsuperset\s+(?:workout|exercise|exercises|gym|math|mathematics)\b"),
+    "claude": _compile(r"\bclaude\s+(?:monet|debussy|levy|lelouch|françois|francois)\b"),
+    "copilot": _compile(r"\b(?:airline|aircraft|flight|aviation)\s+copilot\b|\bcopilot\s+(?:aircraft|flight|first\s+officer)\b"),
+    "confluence": _compile(r"\bconfluence\s+(?:of\s+(?:rivers|ideas|events|factors))\b"),
+    "slack": _compile(r"\b(?:cut\s+(?:some|me)\s+slack|slack\s+off|economic\s+slack|slack\s+rope)\b"),
+    "intercom": _compile(r"\bintercom\s+(?:system|doorbell|building|apartment)\b|\b(?:door|building)\s+intercom\b"),
+    "stripe": _compile(r"\bstripe\s+(?:shirt|fabric|pattern|design|uniform)\b|\b(?:shirt|fabric)\s+stripe\b"),
+    "sass": _compile(r"\b(?:sass\s+back|back\s+sass|sass\s+mouth)\b"),
+    "tailwind": _compile(r"\btailwind\s+(?:aviation|cycling|flight|wind)\b|\b(?:strong|favourable|favorable)\s+tailwind\b"),
+    "express": _compile(r"\bexpress\s+(?:yourself|consent|train|delivery|courier|shipping)\b|\b(?:train|courier|delivery)\s+express\b"),
+    "android": _compile(r"\bandroid\s+(?:robot|science\s+fiction|sci-fi)\b"),
+    "ios": _compile(r"\bios\s+(?:greece|greek|island|ferry)\b"),
+    "flutter": _compile(r"\bflutter\s+(?:in\s+the\s+wind|wings|heart|heartbeat|eyelashes)\b"),
+    "cassandra": _compile(r"\bcassandra\s+(?:mythology|prophetess|greek)\b"),
+    "tableau": _compile(r"\btableau\s+(?:de\s+(?:bord|chasse|suivi|service)|noir|blanc|peinture)\b|\b(?:peindre|peint)\s+(?:un|le)\s+tableau\b"),
 }
 
 _POSITIVE = {
+    "c": _compile(
+        r"\b(?:ansi|embedded|objective)\s+c\b|\bc\s+(?:programming|language|developer|"
+        r"engineer|code|coding|development)\b|\bc\s*(?:/|,|\bor\b|\band\b)\s*"
+        r"(?:c\+\+|c#|python|java|go|rust|r)(?=\s|$|[,.;])|"
+        r"\b(?:c\+\+|c#|python|java|go|rust|r)\s*(?:/|,|\bor\b|\band\b)\s*c\b"
+    ),
+    "teams": _compile(
+        r"\bteams\s+(?:channels|meetings|meeting|chat|calls|calling|workspace|"
+        r"integration|administration|voice|telephony)\b|\b(?:microsoft\s+365|office\s+365|"
+        r"sharepoint|outlook|slack|zoom)\s*(?:,|/|\band\b|\bwith\b)\s*teams\b|"
+        r"\b(?:collaboration|communication|video\s+conferencing)\s+(?:tool|platform|software)?"
+        r"\s*(?:with|using|via)?\s*teams\b"
+    ),
+    "spring": _compile(
+        r"\bspring\s+(?:boot|framework|mvc|cloud|security|data|batch|webflux)\b|"
+        r"\b(?:java|jvm|kotlin|maven|gradle)\s+(?:developer|engineer|backend|framework|"
+        r"application|stack)?\s*(?:and|with|using|/|,)?\s*spring\b"
+    ),
+    "chef": _compile(
+        r"\bchef\s+(?:infra|habitat|automate|configuration|devops|infrastructure|"
+        r"cookbook|cookbooks|recipe|recipes|client|server|workstation)\b|"
+        r"\b(?:configuration\s+management|devops|infrastructure\s+as\s+code|iac|"
+        r"ansible|puppet|terraform)\s+(?:with|and|using|/)?\s*chef\b"
+    ),
+    "excel": _compile(
+        r"\bexcel\s+(?:spreadsheet|spreadsheets|workbook|workbooks|formula|formulas|"
+        r"vba|power\s+query|pivot|office|microsoft\s+365)\b|"
+        r"\bexcel\s*(?:,|/|\band\b)\s*(?:powerpoint|word|outlook)\b|"
+        r"\b(?:spreadsheet|spreadsheets|workbook|vba|power\s+query|microsoft\s+office|"
+        r"ms\s+office|office|powerpoint|word|outlook)\s*(?:,|/|\band\b|\bwith\b)\s*excel\b"
+    ),
+    "word": _compile(
+        r"\bword\s+(?:document|documents|docx|vba|office|"
+        r"microsoft\s+365)\b|\b(?:microsoft\s+office|ms\s+office|office|docx|"
+        r"excel|powerpoint|outlook)\s*(?:,|/|\band\b|\bwith\b)\s*word\b"
+    ),
+    "outlook": _compile(
+        r"\boutlook\s+(?:email|e-mail|calendar|exchange|mailbox|office|microsoft\s+365)\b|"
+        r"\b(?:email|e-mail|calendar|exchange|microsoft\s+office|office|excel|word|"
+        r"powerpoint)\s*(?:,|/|\band\b|\bwith\b)\s*outlook\b"
+    ),
+    "zoom": _compile(
+        r"\bzoom\s+(?:meetings|meeting|rooms|room|webinar|webinars|video|conference|"
+        r"conferencing|calls|call|sdk|api|workplace)\b|\b(?:video|video\s+conferencing|"
+        r"webinar|virtual\s+meetings?)\s+(?:with|using|via|platform)?\s*zoom\b"
+    ),
+    "cursor": _compile(
+        r"\bcursor\s+(?:ai|ide|editor|coding|code|programming|autocomplete)\b|"
+        r"\b(?:ai|ide|code\s+editor|coding\s+editor)\s+(?:with|using|tool)?\s*cursor\b"
+    ),
     "spark": _compile(
         rf"\b(?:apache\s+spark|pyspark|spark\s+(?:{_DATA}|streaming|scala|developer|"
         rf"engineer|cluster|job|jobs|application|framework)|spark\s+(?:with|and|/)\s+"
@@ -358,26 +525,27 @@ _POSITIVE = {
     ),
     "rust": _compile(
         rf"\brust\s+(?:{_LANGUAGE}|cargo|crate|crates|rustacean|memory\s+safety)\b|"
-        rf"\b(?:{_LANGUAGE})\s+(?:in|with|using)\s+rust\b|\b(?:cargo|rustacean)\s+rust\b"
-    ),
-    "chef": _compile(
-        r"\bchef\s+(?:infra|automate|configuration|devops|infrastructure|cookbook|"
-        r"cookbooks|recipe|recipes|client|server|workstation|developer|engineer)\b|"
-        r"\b(?:configuration\s+management|devops|infrastructure|ansible|puppet)\s+"
-        r"(?:with|and|using|/)?\s*chef\b"
+        rf"\b(?:{_LANGUAGE})\s+(?:in|with|using)\s+rust\b|\b(?:cargo|rustacean)\s+rust\b|"
+        r"\brust\s*(?:,|/|\bor\b|\band\b)\s*(?:go|python|c\+\+|c#|java)\b|"
+        r"\b(?:go|python|c\+\+|c#|java)\s*(?:,|/|\bor\b|\band\b)\s*rust\b"
     ),
     "go": _compile(
         rf"\bgo\s+(?:{_LANGUAGE}|goroutine|goroutines|module|modules)\b|"
         rf"\b(?:{_LANGUAGE})\s+(?:in|with|using)\s+go\b|"
         r"\b(?:knowledge|experience|proficiency|conoscenza|esperienza)\s+"
-        r"(?:of|in|with|di|con)\s+go\b|\bgolang\b"
+        r"(?:of|in|with|di|con)\s+go\b|\bgolang\b|"
+        r"\bgo\s*(?:,|/|\bor\b|\band\b)\s*(?:rust|python|c\+\+|c#|java|r)\b|"
+        r"\b(?:rust|python|c\+\+|c#|java|r)\s*(?:,|/|\bor\b|\band\b)\s*go\b"
     ),
     "r": _compile(
         rf"\br\s+(?:{_LANGUAGE}|{_DATA}|statistics|statistical|tidyverse|shiny|ggplot)\b|"
         rf"\b(?:{_LANGUAGE}|statistics|statistical)\s+(?:in|with|using)\s+r\b|"
         r"\b(?:knowledge|experience|proficiency|conoscenza|esperienza)\s+"
-        r"(?:of|in|with|di|con)\s+r\b|\brstudio\b"
+        r"(?:of|in|with|di|con)\s+r\b|\brstudio\b|"
+        r"\br\s*(?:,|/|\bor\b|\band\b)\s*(?:python|sql|scala|go|rust)\b|"
+        r"\b(?:python|sql|scala|go|rust)\s*(?:,|/|\bor\b|\band\b)\s*r\b"
     ),
+    "java": _compile(r"\bjava\b"),
     "oracle": _compile(
         rf"\boracle\s+(?:{_DATA}|developer|engineer|database|dba|erp|e-business|"
         r"fusion|financials|cloud|sql|pl/sql)\b"
@@ -409,13 +577,61 @@ _POSITIVE = {
         r"\b(?:alpine\s+(?:linux|js|javascript|docker|container|containers|image|"
         r"images|developer|engineer|framework)|alpine\.js|docker\s+alpine)\b"
     ),
+    "node": _compile(r"\bnode\s+(?:javascript|js|npm|backend|runtime|developer|engineer|framework)\b|\b(?:javascript|npm|backend|runtime)\s+(?:with|using|and)?\s*node\b"),
+    "python": _compile(r"\bpython\b"),
+    "workday": _compile(
+        r"\bworkday\s+(?:hcm|financials?|studio|extend|tenant|integrations?|"
+        r"consultant|developer|reporting|security|platform|releases?|orchestrate|"
+        r"pro|domain|implementation)\b|\b(?:implementation|integrations?|"
+        r"deployment|migration)\s+(?:of|for|with|on)?\s*workday\b"
+    ),
+    "ruby": _compile(r"\bruby\s+(?:on\s+rails|rails|gem|gems|rspec|jruby|programming|developer|engineer)\b"),
+    "scala": _compile(r"\bscala\s+(?:programming|developer|engineer|jvm|sbt|akka|spark)\b|\b(?:jvm|sbt|akka|spark)\s+(?:with|and|using)?\s*scala\b"),
+    "swift": _compile(r"\bswift\s+(?:ios|xcode|uikit|swiftui|objective-c|developer|programming|mobile)\b|\b(?:ios|xcode|uikit|swiftui|objective-c)\s+(?:with|and|using)?\s*swift\b"),
+    "azure": _compile(r"\bazure\b"),
+    "docker": _compile(r"\bdocker\b"),
+    "react": _compile(r"\breact\b"),
+    "angular": _compile(r"\bangular\s+(?:framework|cli|typescript|components?|developer|frontend|front-end)\b"),
+    "vue": _compile(r"\bvue\s+(?:js|3|2|nuxt|vite|composition\s+api|developer|frontend)\b|\b(?:nuxt|vite|frontend|javascript)\s+(?:with|and|using)?\s*vue\b"),
+    "flask": _compile(r"\bflask\s+(?:python|jinja|wsgi|api|framework|developer)\b|\bpython\s+(?:with|and|using)?\s*flask\b"),
+    "elixir": _compile(r"\belixir\s+(?:erlang|phoenix|otp|beam|mix|programming|developer)\b"),
+    "airflow": _compile(r"\bairflow\s+(?:dag|dags|scheduler|workflow|workflows|orchestration|data)\b|\bapache\s+airflow\b"),
+    "puppet": _compile(r"\bpuppet\s+(?:configuration|manifest|manifests|module|modules|facter|devops|server)\b"),
+    "playwright": _compile(r"\bplaywright\s+(?:test|tests|testing|browser|browsers|e2e|end-to-end|automation)\b"),
+    "selenium": _compile(r"\bselenium\s+(?:webdriver|test|tests|testing|browser|automation|grid)\b"),
+    "git": _compile(r"\bgit\b"),
+    "helm": _compile(r"\bhelm\s+(?:chart|charts|kubernetes|release|releases|values\.yaml)\b"),
+    "prometheus": _compile(r"\bprometheus\s+(?:monitoring|metrics|alertmanager|grafana|exporter)\b"),
+    "apache": _compile(r"\bapache\s+(?:http|httpd|web\s+server|http\s+server)\b"),
+    "bash": _compile(r"\bbash\s+(?:shell|script|scripts|scripting|terminal|zsh|linux)\b"),
+    "packer": _compile(r"\bpacker\s+(?:image|images|template|templates|builder|builders|hcl|hashicorp)\b|\bhashicorp\s+packer\b"),
+    "vault": _compile(r"\bvault\s+(?:secrets?|kv|token|tokens|policy|policies|hashicorp)\b|\bhashicorp\s+vault\b"),
+    "looker": _compile(r"\blooker\s+(?:lookml|explore|explores|dashboard|dashboards|google\s+cloud|data|bi)\b"),
+    "redshift": _compile(r"\bredshift\s+(?:cluster|clusters|sql|data\s+warehouse|database|spectrum)\b|\b(?:amazon|aws)\s+redshift\b"),
+    "presto": _compile(r"\bpresto\s+(?:sql|trino|query|queries|connector|connectors|database)\b"),
+    "superset": _compile(r"\bsuperset\s+(?:dashboard|dashboards|bi|sql|data|analytics)\b|\bapache\s+superset\b"),
+    "claude": _compile(r"\bclaude\s+(?:ai|anthropic|llm|model|models|api|code)\b|\banthropic\s+claude\b"),
+    "copilot": _compile(r"\bcopilot\s+(?:ai|coding|llm|github|microsoft|studio)\b|\b(?:github|microsoft)\s+copilot\b"),
+    "confluence": _compile(r"\bconfluence\s+(?:atlassian|wiki|pages|spaces|jira|cloud|data\s+center)\b|\batlassian\s+confluence\b"),
+    "slack": _compile(r"\bslack\b"),
+    "intercom": _compile(r"\bintercom\s+(?:crm|customer|messaging|chat|support|api|integration)\b"),
+    "stripe": _compile(r"\bstripe\b"),
+    "sass": _compile(r"\bsass\s+(?:css|stylesheet|stylesheets|mixin|mixins|scss)\b|\bscss\b"),
+    "tailwind": _compile(r"\btailwind\s+(?:css|utility|classes|config|frontend)\b"),
+    "express": _compile(r"\bexpress\s+(?:js|node|node\.js|middleware|api|framework)\b|\bnode(?:\.js)?\s+(?:with|and|using)?\s*express\b"),
+    "android": _compile(r"\bandroid\s+(?:sdk|kotlin|gradle|mobile|app|apps|developer|studio)\b"),
+    "ios": _compile(r"\bios\s+(?:iphone|xcode|swift|mobile|app|apps|developer|sdk)\b|\b(?:iphone|xcode|swift)\s+(?:with|and|using)?\s*ios\b"),
+    "flutter": _compile(r"\bflutter\s+(?:dart|widget|widgets|mobile|developer|app|apps)\b"),
+    "cassandra": _compile(r"\bcassandra\s+(?:nosql|cql|database|cluster|clusters)\b|\bapache\s+cassandra\b"),
+    "tableau": _compile(r"\btableau\b"),
 }
 
 _STRONG_ALIASES = {
     "go": frozenset({"golang"}),
     "r": frozenset({"rstudio"}),
+    "nodejs": frozenset({"node.js", "nodejs"}),
     "spark": frozenset({"apache spark", "pyspark"}),
-    "chef": frozenset({"chef infra"}),
+    "chef": frozenset({"chef infra", "chef habitat", "opscode chef"}),
     "oracle": frozenset({"oracle database", "oracle cloud"}),
     "snowflake": frozenset({"snowflake data cloud"}),
     "phoenix": frozenset({"apache phoenix"}),
@@ -423,6 +639,26 @@ _STRONG_ALIASES = {
     "aurora": frozenset({"amazon aurora", "aws aurora", "aurora postgresql"}),
     "delphi": frozenset({"embarcadero delphi"}),
     "alpine": frozenset({"alpine linux", "alpine.js"}),
+    "airflow": frozenset({"apache airflow"}),
+    "apache": frozenset({"apache http server"}),
+    "packer": frozenset({"hashicorp packer"}),
+    "vault": frozenset({"hashicorp vault"}),
+    "redshift": frozenset({"amazon redshift", "aws redshift"}),
+    "superset": frozenset({"apache superset"}),
+    "claude": frozenset({"claude ai"}),
+    "copilot": frozenset({"microsoft copilot", "github copilot"}),
+    "excel": frozenset({"microsoft excel", "ms excel"}),
+    "teams": frozenset({"microsoft teams", "ms teams"}),
+    "microsoft-word": frozenset({"microsoft word", "ms word"}),
+    "microsoft-outlook": frozenset({"microsoft outlook"}),
+    "sass": frozenset({"scss"}),
+    "express": frozenset({"express.js", "expressjs"}),
+    "cassandra": frozenset({"apache cassandra"}),
+    "zoom": frozenset({"zoom meetings", "zoom rooms", "zoom workplace"}),
+    "cursor": frozenset({"cursor ai", "cursor ide"}),
+    "tailwind-css": frozenset({"tailwind css"}),
+    "react": frozenset({"react.js"}),
+    "vue": frozenset({"vue.js"}),
 }
 
 
@@ -431,28 +667,6 @@ def _at(pattern: re.Pattern[str], finestra: str, start: int, end: int) -> bool:
         match.start() <= end and match.end() - 1 >= start
         for match in pattern.finditer(finestra)
     )
-
-
-def _nearby_neighbors(
-        candidati: list[_Candidate], anchors: list[_Candidate]) -> set[int]:
-    risultato: set[int] = set()
-    ordered = sorted(enumerate(candidati), key=lambda item: (item[1].start, item[1].end))
-    anchors = sorted(anchors, key=lambda item: (item.start, item.end))
-    left = 0
-    for indice, candidato in ordered:
-        minimo = candidato.start - _CONTEXT_RADIUS
-        massimo = candidato.end + _CONTEXT_RADIUS
-        while left < len(anchors) and anchors[left].end < minimo:
-            left += 1
-        pos = left
-        while pos < len(anchors) and anchors[pos].start <= massimo:
-            altro = anchors[pos]
-            if (altro is not candidato and altro.slug != candidato.slug
-                    and altro.start <= massimo and altro.end >= minimo):
-                risultato.add(indice)
-                break
-            pos += 1
-    return risultato
 
 
 def _strong(candidato: _Candidate) -> bool:
@@ -534,9 +748,7 @@ class TechMatcher:
                     candidati.append(candidato)
         return candidati
 
-    def _accept(
-            self, candidato: _Candidate, testo: str, piegato: str, *,
-            vicino: bool, coppia: bool) -> bool:
+    def _accept(self, candidato: _Candidate, testo: str, piegato: str) -> bool:
         if candidato.rule is None:
             return True
         lo = max(0, candidato.start - _CONTEXT_RADIUS)
@@ -546,11 +758,7 @@ class TechMatcher:
         negativo = _NEGATIVE.get(candidato.rule)
         if negativo is not None and _at(negativo, finestra, start, end):
             return False
-        if _strong(candidato) or vicino:
-            return True
-        if coppia and candidato.slug in {"go", "rust"}:
-            return True
-        if candidato.rule in {"java", "oracle"}:
+        if _strong(candidato):
             return True
         positivo = _POSITIVE.get(candidato.rule)
         return positivo is not None and _at(positivo, finestra, start, end)
@@ -562,18 +770,9 @@ class TechMatcher:
         candidati = self._candidates(testo, piegato)
         if not candidati:
             return ()
-        anchors = [
-            candidato for candidato in candidati
-            if candidato.rule is None or _strong(candidato)
-        ]
-        vicini = _nearby_neighbors(candidati, anchors)
-        coppie = _nearby_neighbors(
-            candidati, [c for c in candidati if c.slug in {"go", "rust"}])
         accettati = []
-        for indice, candidato in enumerate(candidati):
-            if self._accept(
-                    candidato, testo, piegato,
-                    vicino=indice in vicini, coppia=indice in coppie):
+        for candidato in candidati:
+            if self._accept(candidato, testo, piegato):
                 accettati.append(candidato)
         tenuti: list[_Candidate] = []
         for candidato in sorted(

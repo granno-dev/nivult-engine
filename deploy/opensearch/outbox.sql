@@ -149,3 +149,57 @@ FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_azienda();
 
 DROP TRIGGER IF EXISTS trg_opensearch_benchmark ON stipendi_benchmark;
 DROP FUNCTION IF EXISTS ats_jobs_search_benchmark();
+
+CREATE OR REPLACE FUNCTION job_technologies_propaga_job(p_job_id UUID)
+RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+  v_op TEXT;
+BEGIN
+  PERFORM tecnologie_ricerca_rigenera_job(p_job_id);
+  SELECT CASE WHEN expired_at IS NULL THEN 'upsert' ELSE 'delete' END
+    INTO v_op FROM ats_jobs WHERE id=p_job_id;
+  IF FOUND THEN
+    UPDATE ats_jobs SET content_updated_at=now() WHERE id=p_job_id;
+  ELSE
+    v_op := 'delete';
+  END IF;
+  PERFORM ats_jobs_search_enqueue_job(p_job_id, v_op);
+END;
+$f$;
+
+CREATE OR REPLACE FUNCTION job_technologies_ripubblica_job(p_job_id UUID)
+RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+  v_op TEXT;
+BEGIN
+  PERFORM tecnologie_ricerca_rigenera_job(p_job_id);
+  SELECT CASE WHEN expired_at IS NULL THEN 'upsert' ELSE 'delete' END
+    INTO v_op FROM ats_jobs WHERE id=p_job_id;
+  IF NOT FOUND THEN
+    v_op := 'delete';
+  END IF;
+  PERFORM ats_jobs_search_enqueue_job(p_job_id, v_op);
+END;
+$f$;
+
+CREATE OR REPLACE FUNCTION job_technologies_propaga() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+DECLARE
+  v_job_id UUID;
+BEGIN
+  IF COALESCE(current_setting('nivult.skip_content_updated', true), '') = 'on' THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.job_id IS DISTINCT FROM NEW.job_id THEN
+    PERFORM job_technologies_propaga_job(OLD.job_id);
+  END IF;
+  v_job_id := COALESCE(NEW.job_id, OLD.job_id);
+  PERFORM job_technologies_propaga_job(v_job_id);
+  RETURN COALESCE(NEW, OLD);
+END;
+$f$;
+
+DROP TRIGGER IF EXISTS trg_job_technologies_propaga ON job_technologies;
+CREATE TRIGGER trg_job_technologies_propaga
+AFTER INSERT OR DELETE OR UPDATE OF job_id, technology_id ON job_technologies
+FOR EACH ROW EXECUTE FUNCTION job_technologies_propaga();

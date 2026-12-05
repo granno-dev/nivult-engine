@@ -111,7 +111,7 @@ def prova_no_notify() -> None:
           contextlib.redirect_stdout(io.StringIO()),
           contextlib.redirect_stderr(io.StringIO())):
         esito = canarino.main(["--no-notify"])
-    check("--no-notify esegue tutti i controlli", controlli.call_count == 11)
+    check("--no-notify esegue tutti i controlli", controlli.call_count == 12)
     check("--no-notify sano restituisce zero", esito == 0 and invio.call_count == 0)
 
 
@@ -129,6 +129,16 @@ def prova_fallimento_notifica() -> None:
     check("notifica fallita restituisce errore", esito == 1 and invio.call_count == 1)
     check("errore notifica non rivela il token", "token-riservato-test" not in stderr.getvalue())
 
+    with (mock.patch.object(canarino, "env_di", return_value=env),
+          mock.patch.object(canarino, "prova", side_effect=_allarme),
+          mock.patch.object(canarino.psycopg, "connect", return_value=ConnessioneFinta()),
+          mock.patch.object(canarino, "telegram") as invio,
+          contextlib.redirect_stdout(io.StringIO()),
+          contextlib.redirect_stderr(io.StringIO())):
+        esito = canarino.main([])
+    check("allarmi notificati restituiscono comunque errore",
+          esito == 1 and invio.call_count == 1)
+
 
 def prova_cron() -> None:
     testo = (ROOT / "deploy" / "cron.sh").read_text()
@@ -136,6 +146,9 @@ def prova_cron() -> None:
     lavori = [r for r in blocco.splitlines() if r and not r.startswith("#")]
     canarini = [r for r in lavori if "deploy/canarino.py" in r]
     builder = [r for r in lavori if "nivult.api_clienti.aggiorna" in r]
+    tech = [r for r in lavori if "nivult.ats.tech_sync" in r]
+    export = [r for r in lavori
+              if "nivult.ats.esporta --attive --aziende --scadute" in r]
     check("cron non contiene duplicati", len(lavori) == len(set(lavori)))
     check("un solo canarino schedulato", len(canarini) == 1)
     check("un solo builder DuckDB schedulato", len(builder) == 1)
@@ -143,10 +156,47 @@ def prova_cron() -> None:
           bool(builder) and "AGG_THREADS=1 AGG_MEMORIA=4GB" in builder[0])
     check("builder cron serializzato col recupero manuale",
           bool(builder) and "flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock" in builder[0])
+    check("un solo tech_sync incrementale schedulato",
+          len(tech) == 1 and "--mode incremental --apply" in tech[0])
+    check("tech_sync alle 04:30 UTC prima dell'export",
+          bool(tech and export) and tech[0].startswith("30 4 * * * ")
+          and lavori.index(tech[0]) < lavori.index(export[0]))
+    check("tech_sync sotto limiti, lock e log dedicati",
+          bool(tech) and "deploy/sotto-limite.sh" in tech[0]
+          and "flock -w 300 /var/run/nivult-tech-sync.lock" in tech[0]
+          and ">> /var/log/nivult-tech-sync.log 2>&1" in tech[0])
+    check("tech_sync ottiene il DSN come gli altri lavori ATS",
+          bool(tech) and 'PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env' in tech[0]
+          and 'ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats"'
+          in tech[0])
     check("quote CPU con percentuale escaped nel crontab",
           all("%" not in r.replace("\\%", "") for r in lavori))
     check("cron conserva le righe di altri prodotti",
           "altrui=$(grep -v '/opt/nivult/'" in testo)
+
+
+def prova_technographics() -> None:
+    esito = canarino.tech_observability.Esito
+    env = {"ATS_DATABASE_URL": "postgresql://ats-sintetico",
+           "NIVULT_EXPORT_DIR": "/tmp/export-sintetico",
+           "API_CLIENTI_DB": "/tmp/clienti-sintetico.duckdb"}
+    with (mock.patch.object(canarino.tech_observability, "controlla_postgres",
+                            side_effect=RuntimeError("guasto sintetico")) as postgres,
+          mock.patch.object(canarino.tech_observability, "controlla_manifest",
+                            return_value=esito(note=("manifest sintetico ok",))) as manifest,
+          mock.patch.object(canarino.tech_observability, "controlla_coerenza",
+                            return_value=esito(allarmi=("fallback sintetico",))) as coerenza):
+        canarino.ALLARMI.clear()
+        canarino.NOTE.clear()
+        canarino.check_technographics(env)
+    check("technographics isola gli errori dei suoi adapter",
+          postgres.call_count == 1 and manifest.call_count == 1 and coerenza.call_count == 1)
+    check("technographics propaga allarmi e note",
+          len(canarino.ALLARMI) == 2 and "fallback sintetico" in canarino.ALLARMI
+          and canarino.NOTE == ["manifest sintetico ok"])
+    check("technographics passa i percorsi senza aprire risorse nel test",
+          manifest.call_args.args == ("/tmp/export-sintetico",)
+          and coerenza.call_args.kwargs["duckdb_path"] == "/tmp/clienti-sintetico.duckdb")
 
 
 def prova_campione() -> None:
@@ -200,8 +250,8 @@ def prova_log_errori() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "digest.log"
         avvisi = ("2026-10-26T07:10:01+00:00 === digest ===\n" +
-                  "\n".join(["WARNING scrittore-locale: errore di rete "
-                              "(tentativo 4): [Errno 111] Connection refused"] * 25))
+                  "\n".join([("WARNING scrittore-locale: errore di rete "
+                               "(tentativo 4): [Errno 111] Connection refused")] * 25))
         p.write_text(avvisi)
         canarino.ALLARMI.clear()
         canarino.NOTE.clear()
@@ -313,6 +363,7 @@ def main() -> int:
     prova_no_notify()
     prova_fallimento_notifica()
     prova_cron()
+    prova_technographics()
     prova_campione()
     prova_log_errori()
     prova_scrittore()

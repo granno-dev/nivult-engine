@@ -116,9 +116,12 @@ def _prepara_lotto(matcher: TechMatcher, slug: str, righe) -> dict:
     return {"match_ids": match_ids, "values": valori, "completed": completati}
 
 
-def _scrive_lotto(conn, technology_id: int, prepared: dict) -> list:
+def _scrive_lotto(
+        conn, technology_id: int, prepared: dict, *, alias: str, after: str,
+        persist_cursor: bool = True) -> list:
     completati = prepared["completed"]
     valori = prepared["values"]
+    match_ids = set(prepared["match_ids"])
     with conn.cursor() as cur:
         cur.execute("SELECT set_config('nivult.skip_content_updated', 'on', true)")
         cur.execute("SELECT set_config('nivult.skip_enrichment_invalidation', 'on', true)")
@@ -135,12 +138,27 @@ def _scrive_lotto(conn, technology_id: int, prepared: dict) -> list:
                   first_posted_at=LEAST(job_technologies.first_posted_at, EXCLUDED.first_posted_at),
                   last_posted_at=GREATEST(job_technologies.last_posted_at, EXCLUDED.last_posted_at)
                 WHERE ROW(job_technologies.first_posted_at, job_technologies.last_posted_at)
-                  IS DISTINCT FROM ROW(EXCLUDED.first_posted_at, EXCLUDED.last_posted_at)
+                  IS DISTINCT FROM ROW(
+                    LEAST(job_technologies.first_posted_at, EXCLUDED.first_posted_at),
+                    GREATEST(job_technologies.last_posted_at, EXCLUDED.last_posted_at))
             """, [(job_id, technology_id, first, last) for job_id, first, last in valori])
         cur.executemany("""
-            UPDATE technology_backfill SET status='done', matched_at=COALESCE(matched_at, now())
-            WHERE technology_id=%s AND job_id=%s AND status<>'done'
-        """, [(technology_id, job_id) for job_id in completati])
+            UPDATE technology_backfill
+            SET status='done',
+                matched_at=CASE WHEN %s THEN COALESCE(matched_at, now()) ELSE NULL END
+            WHERE technology_id=%s AND job_id=%s
+        """, [
+            (job_id in match_ids, technology_id, job_id)
+            for job_id in completati
+        ])
+        if persist_cursor:
+            cur.execute("""
+                INSERT INTO technology_backfill_cursor
+                  (technology_id, alias, after_job_id, updated_at)
+                VALUES (%s, %s, %s, now())
+                ON CONFLICT (technology_id, alias) DO UPDATE SET
+                  after_job_id=EXCLUDED.after_job_id, updated_at=now()
+            """, (technology_id, alias, after))
     return prepared["match_ids"]
 
 
@@ -211,10 +229,17 @@ def esegui(
             long_xact_seconds=300, disk_path=disk_path, vacuum=vacuum)
         if apply:
             guardia.check()
+        cursor_supported = conn.execute(
+            "SELECT to_regclass('public.technology_backfill_cursor')",
+        ).fetchone()["to_regclass"] is not None
         matched_ids = set()
         for alias in _alias(conn, technology_id):
             alias_fts = alias if fts_eligible(alias) else None
-            after = None
+            cursore = conn.execute("""
+                SELECT after_job_id FROM technology_backfill_cursor
+                WHERE technology_id=%s AND alias=%s
+            """, (technology_id, alias)).fetchone() if cursor_supported else None
+            after = str(cursore["after_job_id"]) if cursore else None
             lotti = 0
             while True:
                 righe = _lotti(conn, technology_id, alias_fts, after, batch_size)
@@ -226,7 +251,9 @@ def esegui(
                 if apply:
                     matched_ids.update(write_with_retry(
                         conn,
-                        lambda prepared=prepared: _scrive_lotto(conn, technology_id, prepared),
+                        lambda prepared=prepared, alias=alias, after=after: _scrive_lotto(
+                            conn, technology_id, prepared, alias=alias, after=after,
+                            persist_cursor=cursor_supported),
                         stats,
                     ))
                 else:
@@ -243,6 +270,10 @@ def esegui(
         if not apply:
             return stats
         _pulizia_gin(conn)
+        stats["matched"] = conn.execute(
+            "SELECT count(*) FROM job_technologies WHERE technology_id=%s",
+            (technology_id,),
+        ).fetchone()["count"]
         golden = _golden(matcher, slug, stats["matched"])
         conn.execute("""
             INSERT INTO technology_publication_gate (technology_id, passed, report)
@@ -253,6 +284,10 @@ def esegui(
             stats["golden"] = golden.to_dict()
             return stats
         conn.execute("SELECT technology_publish(%s)", (technology_id,))
+        from .tech_sync import _drena_pubblicazioni
+        stats.update(_drena_pubblicazioni(
+            conn, batch_size=batch_size, sleep_ms=sleep_ms,
+            check_every=check_every, guardia=guardia, stats=stats))
         stats["published"] = True
         stats["golden"] = golden.to_dict()
         stats["remaining"] = residui(conn, technology_id)

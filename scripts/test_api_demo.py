@@ -413,7 +413,7 @@ def test_technology_tags_are_canonical_deduplicated_and_b2b_first():
     row = demo.company_dto({"company": "Acme", "technologies": [
         "MS Office", "MS-Office", "Microsoft Office", "Excel", "SAP", "Snowflake", "Python",
     ]}, None)
-    assert row["technologies"] == ["SAP", "Snowflake", "Python", "Excel"]
+    assert row["technologies"] == ["SAP", "Snowflake", "Python", "Microsoft Office", "Excel"]
     assert demo._technologies(["Excel", "SAP S/4HANA"]) == ["SAP", "Excel"]
     assert demo._technologies(["Reggio Emilia", "CRM", "ERP", "Python"]) == ["Python"]
     self_tag = demo.company_dto({
@@ -701,6 +701,9 @@ def test_remote_scope_and_text_search_use_guarded_query(monkeypatch):
         def fetchall(self):
             return []
 
+        def fetchone(self):
+            return None, None
+
     class Connection:
         def execute(self, sql, params=None):
             statements.append((sql, params))
@@ -714,8 +717,9 @@ def test_remote_scope_and_text_search_use_guarded_query(monkeypatch):
     monkeypatch.setattr(vivo, "_conn", connection)
     rows, cursor = vivo.offerte({"q": "engineer", "remote_scope": "country"}, None, 5)
     assert rows == [] and cursor is None
-    assert timeouts == [3000]
-    assert "j.remote_scope = ANY(%(remote_scope)s)" in statements[0][0]
+    assert timeouts == [3000, 3000]
+    assert any(
+        "j.remote_scope = ANY(%(remote_scope)s)" in sql for sql, _params in statements)
 
 
 def test_pool_connection_applies_local_statement_timeout(monkeypatch):

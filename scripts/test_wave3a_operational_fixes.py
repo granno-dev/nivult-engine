@@ -94,13 +94,17 @@ def test_flusso_usa_autocommit_e_cutoff_db_per_tutti_i_flussi(monkeypatch, tmp_p
 
     monkeypatch.setattr(esporta.psycopg, "connect", connect)
     monkeypatch.setattr(esporta, "_leggi_cursore", lambda _c, fallback: fallback)
+    monkeypatch.setattr(esporta, "sorgente_tecnologie", lambda _conn:
+                        esporta.SorgenteTecnologie("tecnologie_v1", "schema JT assente"))
     monkeypatch.setattr(esporta, "_benchmark", lambda _c: {})
     monkeypatch.setattr(esporta, "carica_proiezione_sicura", lambda _c: None)
     monkeypatch.setattr(esporta, "_chiusure_massive_delta", lambda *_args: [])
     finestre = []
+    selects = []
 
     def blocchi(_conn, _select, _where, params, **_kwargs):
         finestre.append(params)
+        selects.append(_select)
         return iter(())
 
     monkeypatch.setattr(esporta, "_blocchi_delta_keyset", blocchi)
@@ -108,7 +112,11 @@ def test_flusso_usa_autocommit_e_cutoff_db_per_tutti_i_flussi(monkeypatch, tmp_p
 
     assert catturato == {"autocommit": True}
     assert stats["nuove"] == stats["aggiornate"] == stats["chiuse"] == 0
+    assert stats["technology_source"] == "tecnologie_v1"
+    assert stats["technology_fallback"] is True
+    assert stats["technology_fallback_reason"] == "schema JT assente"
     assert len(finestre) == 3
+    assert all("LEFT JOIN tecnologie_v1 t" in select for select in selects[:2])
     cutoff = dt.datetime(2026, 12, 3, 8, tzinfo=dt.UTC)
     assert all(params[1] == cutoff for params in finestre)
 

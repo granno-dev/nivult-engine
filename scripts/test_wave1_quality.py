@@ -41,6 +41,17 @@ def write_jsonl(path, rows):
             f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
 
 
+def manifest_completo(date="2026-11-28", rows=1, **override):
+    manifest = {
+        "state": "ready", "date": date, "rows": rows, "companies_rows": rows,
+        "coverage": {field: 100.0 for field in (
+            "technologies", "country", "salary_estimate", "remote", "seniority")},
+        "coverage_aziende": {"domain": 100.0, "website": 100.0},
+    }
+    manifest.update(override)
+    return manifest
+
+
 def test_canonical_index_enforces_zero_orphans_missing_ghost_and_no_top25(tmp_path):
     jobs = [job(1, ats="francetravail", slug="jobboerse", company="Real Employer",
                 tech=[f"Tech{i}" for i in range(30)]),
@@ -50,7 +61,8 @@ def test_canonical_index_enforces_zero_orphans_missing_ghost_and_no_top25(tmp_pa
     write_jsonl(tmp_path / "companies.jsonl.gz", companies)
     assert len(companies[0]["technologies"]) == 30
     assert verifica_export(str(tmp_path / "jobs.jsonl.gz"),
-                           str(tmp_path / "companies.jsonl.gz")) == {}
+                           str(tmp_path / "companies.jsonl.gz")) == {
+                               "unknown_catalog_technologies": "skipped"}
 
 
 def test_orphans_missing_and_ghost_pairs_fail(tmp_path):
@@ -143,7 +155,7 @@ def test_text_cleaner_redacts_contacts_not_numeric_business_data():
 def test_publication_is_atomic_on_validation_failure(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
-    old_manifest = {"state": "ready", "rows": 999}
+    old_manifest = manifest_completo("2026-11-27", 999)
     (root / "manifest-ultimo.json").write_text(json.dumps(old_manifest))
     jobs = [job(1)]
     companies = company_from_jobs(jobs)
@@ -151,14 +163,16 @@ def test_publication_is_atomic_on_validation_failure(tmp_path):
     staging.mkdir()
     write_jsonl(staging / "jobs-2026-11-28.jsonl.gz", jobs)
     write_jsonl(staging / "companies-2026-11-28.jsonl.gz", companies)
-    manifest = {"date": "2026-11-28", "rows": 1, "companies_rows": 1}
+    manifest = manifest_completo()
     ready = pubblica_generazione(str(staging), str(root), manifest,
                                  "jobs-2026-11-28.jsonl.gz", "companies-2026-11-28.jsonl.gz",
                                  "manifest-ultimo.json")
     assert ready["state"] == "ready"
-    assert ready["invariants"] == {}
+    assert ready["invariants"] == {"unknown_catalog_technologies": "skipped"}
+    assert ready["coverage_guardrail"]["status"] == "passed"
     assert ready["files"]["jobs"] == "jobs-2026-11-28.jsonl.gz"
     assert json.loads((root / "manifest-ultimo.json").read_text())["rows"] == 1
+    assert json.loads((root / "manifest-precedente.json").read_text()) == old_manifest
     bad_staging = tmp_path / "bad-staging"
     bad_staging.mkdir()
     write_jsonl(bad_staging / "jobs-2026-11-29.jsonl.gz", jobs)
@@ -168,6 +182,99 @@ def test_publication_is_atomic_on_validation_failure(tmp_path):
                              "jobs-2026-11-29.jsonl.gz", "companies-2026-11-29.jsonl.gz",
                              "manifest-ultimo.json")
     assert json.loads((root / "manifest-ultimo.json").read_text())["rows"] == 1
+
+
+def _staging(tmp_path, name, jobs):
+    staging = tmp_path / name
+    staging.mkdir()
+    write_jsonl(staging / "jobs.jsonl.gz", jobs)
+    write_jsonl(staging / "companies.jsonl.gz", company_from_jobs(jobs))
+    return staging
+
+
+def test_primo_ready_dichiara_baseline_esplicita(tmp_path):
+    root = tmp_path / "root"
+    staging = _staging(tmp_path, "staging", [job(1)])
+    corrente = manifest_completo(
+        technology_source="job_technologies", technology_fallback=False,
+        technology_fallback_reason=None, _technology_catalog=["Python"])
+    ready = pubblica_generazione(
+        str(staging), str(root), corrente, "jobs.jsonl.gz",
+        "companies.jsonl.gz", "manifest-ultimo.json")
+    assert ready["coverage_guardrail"] == {
+        "status": "baseline", "reason": "nessun manifest ready precedente"}
+    assert ready["technology_source"] == "job_technologies"
+    assert ready["invariants"]["unknown_catalog_technologies"] == 0
+    assert "_technology_catalog" not in ready
+    assert not (root / "manifest-precedente.json").exists()
+
+
+@pytest.mark.parametrize("calo", [4.0, 4.1])
+def test_guardrail_calo_quattro_passa_oltre_blocca_prima_pubblicazione(tmp_path, calo):
+    root = tmp_path / "root"
+    root.mkdir()
+    old = manifest_completo("2026-11-27", 999)
+    (root / "manifest-ultimo.json").write_text(json.dumps(old))
+    corrente = manifest_completo()
+    corrente["coverage"]["technologies"] = 100.0 - calo
+    staging = _staging(tmp_path, f"staging-{calo}", [job(1)])
+    args = (str(staging), str(root), corrente, "jobs.jsonl.gz",
+            "companies.jsonl.gz", "manifest-ultimo.json")
+    if calo == 4.0:
+        ready = pubblica_generazione(*args)
+        assert ready["coverage_guardrail"]["status"] == "passed"
+        assert json.loads((root / "manifest-precedente.json").read_text()) == old
+    else:
+        with pytest.raises(InvariantError, match="oltre 4.0pp"):
+            pubblica_generazione(*args)
+        assert json.loads((root / "manifest-ultimo.json").read_text()) == old
+        assert not (root / "jobs.jsonl.gz").exists()
+        assert not (root / "manifest-precedente.json").exists()
+
+
+@pytest.mark.parametrize("precedente", [
+    "{", json.dumps(manifest_completo(coverage={"technologies": 100.0})),
+    json.dumps(manifest_completo(coverage_aziende={"domain": "100", "website": 100.0})),
+])
+def test_snapshot_malformato_o_misure_incomplete_bloccano(tmp_path, precedente):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "manifest-ultimo.json").write_text(precedente)
+    staging = _staging(tmp_path, "staging", [job(1)])
+    with pytest.raises(InvariantError, match="coverage guardrail"):
+        pubblica_generazione(
+            str(staging), str(root), manifest_completo(), "jobs.jsonl.gz",
+            "companies.jsonl.gz", "manifest-ultimo.json")
+    assert not (root / "jobs.jsonl.gz").exists()
+
+
+def test_manifest_corrente_incompleto_non_diventa_baseline(tmp_path):
+    staging = _staging(tmp_path, "staging", [job(1)])
+    with pytest.raises(InvariantError, match="manca coverage.country"):
+        pubblica_generazione(
+            str(staging), str(tmp_path / "root"),
+            manifest_completo(coverage={"technologies": 100.0}),
+            "jobs.jsonl.gz", "companies.jsonl.gz", "manifest-ultimo.json")
+
+
+def test_invariante_jt_unknown_catalog_zero_o_bloccante(tmp_path):
+    jobs = [job(1, tech=["GCP", ".NET"])]
+    write_jsonl(tmp_path / "jobs.jsonl.gz", jobs)
+    write_jsonl(tmp_path / "companies.jsonl.gz", company_from_jobs(jobs))
+    assert verifica_export(
+        str(tmp_path / "jobs.jsonl.gz"), str(tmp_path / "companies.jsonl.gz"),
+        technology_source="job_technologies", published_canonical={"GCP", ".NET"}) == {
+            "unknown_catalog_technologies": 0}
+    with pytest.raises(InvariantError) as exc:
+        verifica_export(
+            str(tmp_path / "jobs.jsonl.gz"), str(tmp_path / "companies.jsonl.gz"),
+            technology_source="job_technologies", published_canonical={"GCP"})
+    assert exc.value.args[0]["unknown_catalog_technologies"] == 1
+
+
+def test_aziende_ereditano_canonici_jt_dall_indice_dei_job():
+    companies = company_from_jobs([job(1, tech=["GCP", "Solo DB"])])
+    assert [t["technology"] for t in companies[0]["technologies"]] == ["GCP", "Solo DB"]
 
 
 def test_latest_file_lookup_never_mixes_full_and_sample(tmp_path):
@@ -186,7 +293,8 @@ def test_publication_rolls_back_files_and_links_if_manifest_commit_fails(tmp_pat
     root.mkdir()
     old_jobs = root / "offerte-attive-2026-11-01-old.jsonl.gz"
     old_jobs.write_text("old")
-    (root / "manifest-ultimo.json").write_text('{"state":"ready","rows":999}')
+    (root / "manifest-ultimo.json").write_text(
+        json.dumps(manifest_completo("2026-11-27", 999)))
     (root / "offerte-attive-ultimo.jsonl.gz").symlink_to(old_jobs.name)
     jobs = [job(1)]
     staging = tmp_path / "staging"
@@ -202,7 +310,7 @@ def test_publication_rolls_back_files_and_links_if_manifest_commit_fails(tmp_pat
 
     monkeypatch.setattr(os, "replace", fail_manifest)
     with pytest.raises(OSError, match="simulated manifest failure"):
-        pubblica_generazione(str(staging), str(root), {"rows": 1, "companies_rows": 1},
+        pubblica_generazione(str(staging), str(root), manifest_completo(),
                              "jobs-2026-11-28.jsonl.gz", "companies-2026-11-28.jsonl.gz",
                              "manifest-ultimo.json")
     assert not (root / "jobs-2026-11-28.jsonl.gz").exists()

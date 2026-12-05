@@ -88,6 +88,8 @@ def _pagine_delta_finte(monkeypatch):
             yield righe
 
     monkeypatch.setattr(esporta, "_blocchi_delta_keyset", pagine)
+    monkeypatch.setattr(esporta, "sorgente_tecnologie", lambda _conn:
+                        esporta.SorgenteTecnologie("tecnologie_v1", "schema JT assente"))
 
 
 def _row(hash_precedente=None, title="Data Engineer"):

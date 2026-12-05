@@ -100,6 +100,7 @@ def _record():
         "description": "Build   pipelines",
         "skills": ["SQL", "Python"],
         "salary_min": 1000,
+        "salary_currency": "EUR",
         "first_seen": "2026-11-01T00:00:00Z",
         "last_seen": "2026-11-27T00:00:00Z",
         "updated_at": "2026-11-27T00:00:00Z",

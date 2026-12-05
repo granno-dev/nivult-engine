@@ -30,6 +30,7 @@ import tempfile
 import time
 import uuid
 from contextlib import nullcontext
+from dataclasses import dataclass
 
 import psycopg
 
@@ -70,6 +71,68 @@ LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
 RUN_ID = uuid.uuid4().hex[:12]
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
+
+_JOIN_TECNOLOGIE_LEGACY = "      LEFT JOIN tecnologie_v1 t ON t.job_id = j.id\n"
+_JOIN_TECNOLOGIE_JT = """      LEFT JOIN LATERAL (
+           SELECT array_agg(DISTINCT c.canonical_name ORDER BY c.canonical_name) AS tecnologie
+             FROM job_technologies jt
+             JOIN technology_catalog c ON c.technology_id = jt.technology_id
+            WHERE jt.job_id = j.id AND c.status = 'published') t ON true
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class SorgenteTecnologie:
+    nome: str
+    motivo_fallback: str | None = None
+    canonici_pubblicati: frozenset[str] = frozenset()
+
+    @property
+    def job_technologies(self) -> bool:
+        return self.nome == "job_technologies"
+
+
+def sorgente_tecnologie(conn) -> SorgenteTecnologie:
+    schema = conn.execute("""
+        SELECT to_regclass('job_technologies') AS job_technologies,
+               to_regclass('technology_catalog') AS technology_catalog
+    """).fetchone()
+    if isinstance(schema, dict):
+        presenti = schema["job_technologies"] and schema["technology_catalog"]
+    else:
+        presenti = schema[0] and schema[1]
+    if not presenti:
+        motivo = "schema JT assente: servono job_technologies e technology_catalog"
+        log.warning("tecnologie: fallback globale a tecnologie_v1 (%s)", motivo)
+        return SorgenteTecnologie("tecnologie_v1", motivo)
+    stato = conn.execute("""
+        SELECT (SELECT count(*) FROM technology_catalog WHERE status = 'published') AS pubblicate,
+               (SELECT count(*) FROM job_technologies) AS collegamenti,
+               COALESCE((SELECT array_agg(c.canonical_name ORDER BY c.canonical_name)
+                           FROM technology_catalog c WHERE c.status = 'published'), '{}') AS canonici
+    """).fetchone()
+    if isinstance(stato, dict):
+        pubblicate = stato["pubblicate"]
+        collegamenti = stato["collegamenti"]
+        canonici = stato["canonici"]
+    else:
+        pubblicate, collegamenti, canonici = stato
+    if not pubblicate or not collegamenti:
+        motivo = ("technology_catalog senza voci published" if not pubblicate
+                  else "job_technologies vuota")
+        log.warning("tecnologie: fallback globale a tecnologie_v1 (%s)", motivo)
+        return SorgenteTecnologie("tecnologie_v1", motivo)
+    return SorgenteTecnologie(
+        "job_technologies", canonici_pubblicati=frozenset(canonici or []))
+
+
+def select_tecnologie(select: str, sorgente: SorgenteTecnologie) -> str:
+    join = _JOIN_TECNOLOGIE_JT if sorgente.job_technologies else _JOIN_TECNOLOGIE_LEGACY
+    trasformata = select.replace(_JOIN_TECNOLOGIE_LEGACY, join)
+    if sorgente.job_technologies and trasformata == select:
+        raise RuntimeError("select JT senza join tecnologie sostituibile")
+    return trasformata
+
 
 _ATTIVE_SELECT = f"""
     SELECT j.id, j.title, j.platform_id, j.slug,
@@ -211,7 +274,8 @@ def _benchmark(conn) -> dict:
     return bench
 
 
-def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
+def _riga_attiva(r, bench: dict, proiezione=None, *,
+                 technology_source: str = "tecnologie_v1") -> dict:
     stima = {}
     if r[13] is None and r[14] is None and r[6] and r[20]:
         valuta = valuta_benchmark(r[6], r[15])
@@ -240,6 +304,8 @@ def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
         lat, lon, geo_da = luogo["latitude"], luogo["longitude"], "geonames"
     geo = ({"latitude": lat, "longitude": lon, "source": geo_da}
            if lat is not None else None)
+    tecnologie_export = (list(tecnologie or []) if technology_source == "job_technologies"
+                         else filtra_tecnologie(tecnologie, proiezione))
     return {
         "id": str(r[0]), "title": titolo_pubblico(r[1], r[5]), "ats": r[2],
         "company_slug": r[3],
@@ -263,7 +329,7 @@ def _riga_attiva(r, bench: dict, proiezione=None) -> dict:
         "salary_period": sal_period, "salary_source": sal_da,
         "salary_text": pulito(sal_testo),
         "posted_at_estimated": True if posted_est else None,
-        "technologies": filtra_tecnologie(tecnologie, proiezione),
+        "technologies": tecnologie_export,
         "summary": pulito(sintesi), "summary_source": sintesi_da,
         "management_level": mgmt,
         "is_decision_maker": True if decisore else None,
@@ -390,6 +456,8 @@ def attive(dsn: str, campione: int | None = None) -> int:
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("SET enable_mergejoin = off")
+        sorgente = sorgente_tecnologie(conn)
+        select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
         where = """j.expired_at IS NULL
@@ -405,11 +473,12 @@ def attive(dsn: str, campione: int | None = None) -> int:
                AND ({COMPANY_SQL}) IS NOT NULL
                AND length({_DESCR}) >= 80""" if campione else ""
         blocchi = _blocchi_keyset(
-            conn, _ATTIVE_SELECT, "WHERE " + where + filtri_campione,
+            conn, select_attive, "WHERE " + where + filtri_campione,
             chiave="j.id", massimo=campione * 4 if campione else None)
         for blocco in blocchi:
             for r in blocco:
-                riga = _riga_attiva(r, bench, proiezione)
+                riga = _riga_attiva(
+                    r, bench, proiezione, technology_source=sorgente.nome)
                 if campione:
                     try:
                         valida_job_sample(riga, n)
@@ -428,8 +497,13 @@ def attive(dsn: str, campione: int | None = None) -> int:
     # seri pubblicano i fill-rate; i buchi dichiarati sono un argomento
     # di vendita, quelli scoperti dal cliente sono un rimborso.
     manifest = {"date": dt.date.today().isoformat(), "rows": n,
+                "technology_source": sorgente.nome,
+                "technology_fallback": not sorgente.job_technologies,
+                "technology_fallback_reason": sorgente.motivo_fallback,
                 "coverage": {k: round(100 * v / max(n, 1), 1)
                              for k, v in copertura.items()}}
+    if sorgente.job_technologies:
+        manifest["_technology_catalog"] = sorted(sorgente.canonici_pubblicati)
     nome_manifest = "manifest-campione" if campione else "manifest-ultimo"
     with open(f"{CARTELLA}/{nome_manifest}.json.tmp", "w") as mf:
         json.dump(manifest, mf, indent=1)
@@ -788,6 +862,13 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         )
         f = output.__enter__()
         da = _leggi_cursore(conn, da)
+        sorgente = sorgente_tecnologie(conn)
+        select_delta = select_tecnologie(_ATTIVE_SELECT_DELTA, sorgente)
+        stats.update({
+            "technology_source": sorgente.nome,
+            "technology_fallback": not sorgente.job_technologies,
+            "technology_fallback_reason": sorgente.motivo_fallback,
+        })
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
         bloccate = _chiusure_massive_delta(conn, da, cutoff_ts)
@@ -796,7 +877,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             raise RuntimeError(f"Delta fermo: chiusure massive {dettaglio}")
 
         chiave = "j.created_at"
-        select = _ATTIVE_SELECT_DELTA.replace(
+        select = select_delta.replace(
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
@@ -805,7 +886,8 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             (da, cutoff_ts), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
-                record = _riga_attiva(r, bench, proiezione)
+                record = _riga_attiva(
+                    r, bench, proiezione, technology_source=sorgente.nome)
                 f.write(_riga(event="new", **record))
                 stats["nuove"] += 1
                 if not dry_run:
@@ -815,7 +897,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                     _salva_hash(conn, hash_batch)
 
         chiave = "j.content_updated_at"
-        select = _ATTIVE_SELECT_DELTA.replace(
+        select = select_delta.replace(
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
@@ -831,7 +913,8 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             (da, cutoff_ts, da), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
-                record = _riga_attiva(r, bench, proiezione)
+                record = _riga_attiva(
+                    r, bench, proiezione, technology_source=sorgente.nome)
                 precedente = r[52] if len(r) > 52 else None
                 decisione = valuta_updated(precedente, record)
                 if decisione.motivo == "immutato":
