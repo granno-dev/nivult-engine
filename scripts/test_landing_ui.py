@@ -21,34 +21,36 @@ HTML = HTML_PATH.read_text()
 ARTIFACTS = Path(os.environ.get("NIVULT_LANDING_ARTIFACTS", "/tmp/nivult-landing-artifacts"))
 VIEWPORTS = [(375, 812), (390, 844), (768, 1024), (1024, 768), (1280, 800), (1440, 900)]
 DEMO_STATS = {
-    "offerte": 6453175,
-    "aziende": 72760,
+    "offerte": 6635509,
+    "aziende": 73714,
     "paesi": 243,
     "piattaforme": 66,
     "nuove_24h": 1777,
     "cambiamenti_24h": 90952,
     "chiuse_storico": None,
-    "export_date": "2026-11-30",
-    "jobs_rows": 6453175,
-    "companies_rows": 72760,
+    "export_date": "2026-12-04",
+    "jobs_rows": 6635509,
+    "companies_rows": 73714,
     "copertura": {
-        "salary_observed": 23.7, "salary_estimate": 57.3, "description": 96.4,
-        "language": 92.4, "category": 97.5, "country": 89.5, "skills": 69.8,
-        "employment_type": 80.9, "seniority": 53.1, "remote": 51.3,
-        "technologies": 28.3, "summary": 1.0, "benefits": 40.8,
-        "shift_schedule": 12.1, "work_hours": 12.5, "management_level": 97.2,
-        "valid_through": 42.1, "state": 63.7, "geo": 54.4, "job_sources": 1.9,
-        "department": 10.8, "salary_text": 22.2,
+        "salary_observed": 23.4, "salary_estimate": 51.1, "description": 96.5,
+        "language": 92.4, "category": 97.5, "country": 88.5, "skills": 69.6,
+        "employment_type": 80.5, "seniority": 52.5, "remote": 50.7,
+        "technologies": 11.8, "summary": 0.9, "benefits": 41.3,
+        "shift_schedule": 12.3, "work_hours": 12.7, "management_level": 97.7,
+        "valid_through": 41.9, "state": 71.7, "geo": 61.4, "job_sources": 2.0,
+        "department": 11.1, "salary_text": 22.5,
     },
     "copertura_aziende": {
-        "country": 96.7, "domain": 74.1, "website": 64.2, "industry": 67.2,
-        "size_range": 53.7, "employees": 14.4, "legal_name": 8.7,
-        "legal_form": 8.5, "registration_id": 8.7, "founded": 43.3,
-        "headquarters": 95.2, "description": 44.9, "technologies": 67.0,
-        "top_skills": 79.7, "locations": 94.5, "external_urls": 6.2,
-        "lei": 0.4, "languages": 94.4,
+        "country": 96.5, "domain": 82.1, "website": 71.1, "industry": 67.7,
+        "size_range": 53.5, "employees": 14.6, "legal_name": 9.2,
+        "legal_form": 9.0, "registration_id": 9.2, "founded": 43.3,
+        "headquarters": 94.7, "description": 46.4, "technologies": 45.4,
+        "top_skills": 80.6, "locations": 93.9, "external_urls": 6.2,
+        "lei": 0.4, "languages": 94.9,
     },
 }
+DEMO_COVERAGE = dict(DEMO_STATS["copertura"])
+DEMO_COVERAGE["aziende"] = DEMO_STATS["copertura_aziende"]
 
 
 def demo_payload(kind: str, wave3: bool = False) -> dict:
@@ -235,8 +237,9 @@ class LandingSourceTest(unittest.TestCase):
         self.assertIn("Example company record", HTML)
         self.assertIn("Example change feed · illustrative data", HTML)
         self.assertIn('data-stat="piattaforme">66</b>', HTML)
-        self.assertNotIn("aggiornaCoverageLive", HTML)
-        self.assertNotIn("/v1/demo/stats", HTML)
+        self.assertIn("aggiornaCoverageLive", HTML)
+        self.assertIn("fetch('https://api.nivult.com/v1/coverage'", HTML)
+        self.assertIn("fetch(`${API_DEMO}/stats`", HTML)
         self.assertNotIn("el.dataset.stat", HTML)
 
     def test_layout_and_data_contracts(self):
@@ -410,6 +413,8 @@ class LandingChromiumTest(unittest.TestCase):
                     try:
                         page.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
                             status=200, content_type="application/json", body=json.dumps(DEMO_STATS)))
+                        page.route("https://api.nivult.com/v1/coverage", lambda route: route.fulfill(
+                            status=200, content_type="application/json", body=json.dumps(DEMO_COVERAGE)))
                         page.route("https://api.nivult.com/v1/demo/companies?*",
                                    lambda route: fulfill_demo(route, "companies"))
                         page.route("https://api.nivult.com/v1/demo/jobs?*",
@@ -785,6 +790,64 @@ class LandingChromiumTest(unittest.TestCase):
                         (ARTIFACTS / "chromium-report.json").write_text(
                             json.dumps(self.results, indent=2, ensure_ascii=False))
                         page.close()
+            browser.close()
+
+    def test_coverage_live_hydration_and_clean_static_fallback(self):
+        from playwright.sync_api import sync_playwright
+
+        live_coverage = dict(DEMO_COVERAGE)
+        live_coverage["category"] = 88.8
+        live_coverage["aziende"] = dict(DEMO_COVERAGE["aziende"])
+        live_coverage["aziende"]["domain"] = 66.6
+        live_stats = dict(DEMO_STATS)
+        live_stats.update({
+            "export_date": "2026-12-05", "companies_rows": 123456, "jobs_rows": 7654321,
+        })
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.route("https://api.nivult.com/v1/demo/companies?*",
+                       lambda route: fulfill_demo(route, "companies"))
+            page.route("https://api.nivult.com/v1/demo/jobs?*",
+                       lambda route: fulfill_demo(route, "jobs"))
+            page.route("https://api.nivult.com/v1/coverage", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(live_coverage)))
+            page.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(live_stats)))
+            page.goto(self.base_url, wait_until="networkidle")
+            self.assertIn("Snapshot 2026-12-05", page.locator("#coverage-meta").inner_text())
+            self.assertEqual(page.locator("#coverage-company-count").inner_text(),
+                             "123,456 company records in this snapshot")
+            self.assertEqual(page.locator("#coverage-job-count").inner_text(),
+                             "7,654,321 job postings in this snapshot")
+            for selector, expected in (
+                    ("#tab-copertura", {k: v for k, v in live_coverage.items() if k != "aziende"}),
+                    ("#tab-copertura-az", live_coverage["aziende"])):
+                values = page.locator(f"{selector} tr").evaluate_all("""rows =>
+                  Object.fromEntries(rows.flatMap(row => {
+                    const field = row.querySelector('.font-mono');
+                    const bar = row.querySelector('.cov-bar');
+                    return field && bar ? [[field.textContent, Number(bar.dataset.v)]] : [];
+                  }))""")
+                self.assertEqual(values, expected)
+            page.close()
+
+            fallback = browser.new_page(viewport={"width": 1280, "height": 800})
+            fallback.route("https://api.nivult.com/v1/demo/companies?*",
+                           lambda route: fulfill_demo(route, "companies"))
+            fallback.route("https://api.nivult.com/v1/demo/jobs?*",
+                           lambda route: fulfill_demo(route, "jobs"))
+            fallback.route("https://api.nivult.com/v1/coverage", lambda route: route.fulfill(
+                status=503, content_type="application/json", body="{}"))
+            fallback.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(live_stats)))
+            fallback.goto(self.base_url, wait_until="networkidle")
+            self.assertIn("Snapshot 2026-12-04", fallback.locator("#coverage-meta").inner_text())
+            self.assertEqual(fallback.locator("#coverage-company-count").inner_text(),
+                             "73,714 company records in this snapshot")
+            category = fallback.locator("#tab-copertura tr", has_text="category")
+            self.assertEqual(category.locator(".cov-bar").get_attribute("data-v"), "97.5")
+            fallback.close()
             browser.close()
 
     def test_live_typing_json_curl_reset_and_stale_response_abort(self):

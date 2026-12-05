@@ -189,6 +189,23 @@ def test_usage_and_coverage_are_free_at_zero_balance(monkeypatch):
     assert calls["service"] == 3 and calls["charges"] == []
 
 
+def test_coverage_is_public_with_demo_rate_limit_and_no_service_write(monkeypatch):
+    monkeypatch.setattr(dati, "copertura", lambda: {"country": 98.7, "aziende": {"domain": 87.6}})
+    monkeypatch.setattr(chiavi, "registra_servizio_chiave", lambda _: (_ for _ in ()).throw(
+        AssertionError("anonymous coverage must not register API key usage")))
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
+    app = FastAPI()
+    app.include_router(v1.router)
+    v1._demo_rate_limiter.clear()
+    response = TestClient(app).get("/v1/coverage")
+    assert response.status_code == 200
+    assert response.json() == {"country": 98.7, "aziende": {"domain": 87.6}}
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-Credits-Charged"] == "0"
+    assert response.headers["X-RateLimit-Limit"] == "20"
+    v1._demo_rate_limiter.clear()
+
+
 @pytest.mark.parametrize("balance", [0, 250])
 def test_full_index_export_is_forbidden_at_any_balance(monkeypatch, tmp_path, balance):
     path = tmp_path / "offerte.jsonl.gz"

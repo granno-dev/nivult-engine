@@ -84,10 +84,10 @@ def main() -> int:
         check('<div class="hidden lg:flex items-center gap-6">' in text
               and '<details class="lg:hidden relative">' in text,
               f"{label}: breakpoint tablet non aggiornato")
-        check(text.count('width="1684" height="512"') == 2,
-              f"{label}: dimensioni logo navbar/footer mancanti")
-        check('<li><a href="/docs/" class="hover:text-white transition">API docs</a></li>' in text,
-              f"{label}: API docs footer mancante")
+        check(text.count('width="1684" height="512"') == 1,
+              f"{label}: dimensioni logo navbar mancanti")
+        check('<li><a href="/docs/" class="hover:text-white transition">API documentation</a></li>' in text,
+              f"{label}: API documentation footer mancante")
 
     files = sorted((root / "ats").glob("*/index.html"))
     check(bool(files), "nessuna pagina ATS trovata")
@@ -178,6 +178,15 @@ def main() -> int:
           and "source platforms, including ATS and public employment sources" in homepage,
           "homepage: dicitura fonti dinamica non allineata")
     check('href="/solutions/"' in homepage, "homepage: link solutions mancante")
+    expected_footer = re.search(r"<footer\b.*?</footer>", homepage, re.DOTALL)
+    check(expected_footer is not None, "homepage: footer 4x4 mancante")
+    if expected_footer:
+        for group in ("ats", "job-board", "solutions"):
+            for file in sorted((root / group).glob("**/index.html")):
+                text = file.read_text(encoding="utf-8")
+                footer = re.search(r"<footer\b.*?</footer>", text, re.DOTALL)
+                check(footer is not None and footer.group(0) == expected_footer.group(0),
+                      f"{file.relative_to(root)}: footer non allineato alla homepage")
 
     sitemap_ats = _sitemap(root / "sitemap-ats.xml")
     expected = {f"https://nivult.com/ats/{slug}/" for slug in slugs}

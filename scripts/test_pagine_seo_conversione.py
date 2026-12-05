@@ -261,8 +261,8 @@ def test_refresh_offline_preserva_contenuto_ats_ed_e_idempotente():
     assert OG_IMAGE in aggiornato
     assert 'href="/#query-widget"' in aggiornato
     assert "max-image-preview:large" in aggiornato
-    assert aggiornato.count('width="1684" height="512"') == 2
-    assert ">API docs</a>" in aggiornato
+    assert aggiornato.count('width="1684" height="512"') == 1
+    assert ">API documentation</a>" in aggiornato
     assert aggiornato.count('<main id="main-content">') == 1
     assert aggiornato.count("</main>") == 1
     assert '"@id": "https://nivult.com/ats/"' in aggiornato

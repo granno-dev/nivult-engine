@@ -825,7 +825,7 @@ body.menu-open #pill-booking { visibility: hidden; }
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per company</h3>
-            <p class="text-[11.5px] font-semibold text-mint-600">73,714 company records in this snapshot</p>
+            <p id="coverage-company-count" class="text-[11.5px] font-semibold text-mint-600">73,714 company records in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -839,7 +839,7 @@ body.menu-open #pill-booking { visibility: hidden; }
           </div>
           <div>
             <h3 class="text-[15px] font-bold tracking-tight">Per posting</h3>
-            <p class="text-[11.5px] font-semibold text-brand-600">6,635,509 job postings in this snapshot</p>
+            <p id="coverage-job-count" class="text-[11.5px] font-semibold text-brand-600">6,635,509 job postings in this snapshot</p>
           </div>
         </div>
         <div class="cov-scroll overflow-auto">
@@ -1639,6 +1639,44 @@ function animaCopertura(){covVista=true;
   document.querySelectorAll('#coverage .cov-bar').forEach(i=>{i.style.width='0';void i.offsetWidth;i.style.width=i.dataset.v+'%';});}
 new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting&&!covVista)animaCopertura();}),{threshold:.1})
   .observe(document.querySelector('#coverage'));
+
+function righeCoverageLive(data,nomi){
+  if(!data||typeof data!=='object'||Array.isArray(data))return[];
+  return Object.entries(data).flatMap(([field,value])=>{
+    const number=Number(value);
+    return Object.hasOwn(nomi,field)&&value!==null&&value!==''&&
+      Number.isFinite(number)&&number>=0&&number<=100?[[field,number]]:[];
+  });
+}
+async function aggiornaCoverageLive(){
+  try{
+    const[coverageResponse,statsResponse]=await Promise.all([
+      fetch('https://api.nivult.com/v1/coverage',{headers:{Accept:'application/json'}}),
+      fetch(`${API_DEMO}/stats`,{headers:{Accept:'application/json'}}),
+    ]);
+    if(!coverageResponse.ok||!statsResponse.ok)throw new Error('coverage unavailable');
+    const[coverage,stats]=await Promise.all([coverageResponse.json(),statsResponse.json()]);
+    const jobs=righeCoverageLive(coverage,NOMI_COP);
+    const companies=righeCoverageLive(coverage?.aziende,NOMI_COP_AZ);
+    if(!jobs.length||!companies.length||!stats||typeof stats!=='object')throw new Error('coverage invalid');
+    disegnaCopertura(jobs,tb,NOMI_COP);
+    disegnaCopertura(companies,tbAz,NOMI_COP_AZ);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(stats.export_date||'')){
+      document.getElementById('coverage-meta').textContent=`Snapshot ${stats.export_date} · percentages show non-empty fields in company and job posting records.`;
+    }
+    for(const[id,key,label]of[
+      ['coverage-company-count','companies_rows','company records'],
+      ['coverage-job-count','jobs_rows','job postings'],
+    ]){
+      const count=stats[key];
+      if(Number.isSafeInteger(count)&&count>=0){
+        document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
+      }
+    }
+    if(covVista)animaCopertura();
+  }catch(error){/* Static snapshot remains intact when live data is unavailable. */}
+}
+aggiornaCoverageLive();
 
 function setBillingInterval(interval){
   const annual=interval==='year';

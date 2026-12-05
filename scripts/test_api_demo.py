@@ -129,16 +129,20 @@ def live_demo(tmp_path, monkeypatch):
                      [json.dumps(raw), raw["company"], raw["ats"], raw["company_slug"],
                       raw["country"], "Software", raw["employees"], raw["technologies"]])
     gate_rows = [
-        ("LIDL", "lidl.cz", "US", "DE", True),
-        ("Prosidianconsulting", "prosidian.com", "US", "US", True),
-        ("Jobsforhumanity", "jobsforhumanity.com", "US", "US", True),
-        ("werken voor zeeland", "werkenvoornederland.nl", "NL", "NL", True),
-        ("Jobs for Humanity", "jobsforhumanity.org", "US", "US", True),
-        ("Cityofnewyork", "nyc.gov", "US", "US", True),
-        ("No Logo", "nologo.com", "US", "US", False),
-        ("Invalid HQ", "invalidhq.com", "US", "ZZ", True),
+        ("LIDL", "lidl.cz", "US", "DE", "/loghi/successfactors.png"),
+        ("Prosidianconsulting", "prosidian.com", "US", "US", "/loghi/successfactors.png"),
+        ("Jobsforhumanity", "jobsforhumanity.com", "US", "US", "/loghi/successfactors.png"),
+        ("werken voor zeeland", "werkenvoornederland.nl", "NL", "NL",
+         "/loghi/successfactors.png"),
+        ("Jobs for Humanity", "jobsforhumanity.org", "US", "US",
+         "/loghi/successfactors.png"),
+        ("Cityofnewyork", "nyc.gov", "US", "US", "/loghi/successfactors.png"),
+        ("No Logo", "nologo.com", "US", "US", None),
+        ("Invalid HQ", "invalidhq.com", "US", "ZZ", "/loghi/successfactors.png"),
+        ("Missing Asset", "missingasset.com", "US", "US", "/loghi/missing.png"),
+        ("Dead Logo", "deadlogo.com", "US", "US", "https://cdn.brandfetch.io/dead.png"),
     ]
-    for company, domain, country, headquarters_country, has_logo in gate_rows:
+    for company, domain, country, headquarters_country, logo in gate_rows:
         slug = company.lower().replace(" ", "-")
         raw = {
             "company": company, "company_slug": slug, "ats": "successfactors",
@@ -149,8 +153,8 @@ def live_demo(tmp_path, monkeypatch):
             "active_jobs": 9000, "jobs_posted_30d": 100,
             "technologies": ["Python", "AWS", "SAP", "Azure", "Kubernetes"],
         }
-        if has_logo:
-            raw["logo"] = "/loghi/successfactors.png"
+        if logo:
+            raw["logo"] = logo
         conn.execute("INSERT INTO aziende VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                      [json.dumps(raw), company, "successfactors", slug, country,
                       "Software", raw["employees"], raw["technologies"]])
@@ -292,6 +296,7 @@ def test_zero_click_quality_gate_excludes_incoherent_or_unpolished_companies(liv
     assert not names & {
         "LIDL", "Prosidianconsulting", "Jobsforhumanity", "werken voor zeeland",
         "Jobs for Humanity", "Cityofnewyork", "No Logo", "Invalid HQ",
+        "Missing Asset", "Dead Logo",
     }
 
 
@@ -316,7 +321,7 @@ def test_zero_click_country_requires_valid_hq_and_coherent_cctld(
     row = {
         "company": "Acme", "domain": domain,
         "headquarters_country": headquarters_country,
-        "company_name_source": "company_site", "raw_logo": "/loghi/acme.png",
+        "company_name_source": "company_site", "raw_logo": "/loghi/lever.png",
     }
     assert demo._default_company_country(row) == expected
 
@@ -338,13 +343,25 @@ def test_zero_click_requires_real_raw_logo():
     row = {
         "company": "Acme", "domain": "acme.com", "headquarters_country": "US",
         "company_name_source": "ats", "raw_logo": None,
+        "technologies": ["Python", "AWS"],
     }
     assert demo._default_company_country(row) is None
     row["raw_logo"] = "https://cdn.example/acme.png"
     assert demo._default_company_country(row) == "US"
+    selected = demo._default_company_order([row])
+    assert len(selected) == 1
+    assert demo.company_dto(selected[0], None)["logo_url"] == row["raw_logo"]
 
 
-def test_zero_click_uses_hq_and_fills_sparse_strict_pool(live_demo, monkeypatch):
+@pytest.mark.parametrize("logo", [
+    "/loghi/missing.png", "https://cdn.brandfetch.io/acme.png",
+    "https://logo.clearbit.com/acme.com", "https://logo.dev/acme.com",
+])
+def test_zero_click_rejects_missing_or_known_invalid_logo_assets(logo):
+    assert demo._default_company_logo({"raw_logo": logo}) is None
+
+
+def test_zero_click_uses_hq_without_refilling_from_rejected_rows(live_demo, monkeypatch):
     original = dati.demo_snapshot
 
     def sparse_snapshot():
@@ -359,8 +376,7 @@ def test_zero_click_uses_hq_and_fills_sparse_strict_pool(live_demo, monkeypatch)
     monkeypatch.setattr(dati, "demo_snapshot", sparse_snapshot)
     demo.clear_cache()
     rows = live_demo.get("/v1/demo/companies?limit=5").json()["data"]
-    assert len(rows) == 5
-    assert [row["company"] for row in rows[:2]] == ["Walmart", "Acme 09"]
+    assert [row["company"] for row in rows] == ["Walmart", "Acme 09"]
     assert rows[0]["country"] == "IE"
     filtered = live_demo.get("/v1/demo/companies", params={
         "q": "Walmart", "country": "US",
@@ -368,7 +384,8 @@ def test_zero_click_uses_hq_and_fills_sparse_strict_pool(live_demo, monkeypatch)
     assert filtered[0]["country"] == "US"
 
 
-def test_zero_click_falls_back_to_existing_pool_when_gate_is_empty(live_demo, monkeypatch):
+def test_zero_click_returns_empty_instead_of_fallback_when_gate_is_empty(
+        live_demo, monkeypatch):
     original = dati.demo_snapshot
 
     def no_strict_rows():
@@ -379,8 +396,10 @@ def test_zero_click_falls_back_to_existing_pool_when_gate_is_empty(live_demo, mo
 
     monkeypatch.setattr(dati, "demo_snapshot", no_strict_rows)
     demo.clear_cache()
-    rows = live_demo.get("/v1/demo/companies?limit=5").json()["data"]
-    assert len(rows) == 5
+    payload = live_demo.get("/v1/demo/companies?limit=5").json()
+    assert payload["data"] == []
+    assert payload["count_page"] == 0
+    assert payload["has_more"] is False
 
 
 @pytest.mark.parametrize(("row", "expected"), [

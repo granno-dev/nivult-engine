@@ -372,6 +372,8 @@ class OpenApiTest(unittest.TestCase):
         for path in OPENAPI["paths"]:
             if "/demo/" in path:
                 self.assertEqual(OPENAPI["paths"][path]["get"]["security"], [])
+        self.assertEqual(OPENAPI["paths"]["/v1/coverage"]["get"]["security"],
+                         [{}, {"ApiKeyAuth": []}])
 
     def test_live_index_demo_contract_is_capped_and_sanitized(self):
         limit = self.resolve("#/components/parameters/DemoLimit")["schema"]

@@ -3,7 +3,7 @@
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
     "version": "1.4.2",
-    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; authentication and rate limits still apply. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
+    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; usage requires authentication, while coverage also supports anonymous access with demo rate limits. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
   "servers": [{ "url": "https://api.nivult.com", "description": "Direct Nivult API" }],
@@ -237,7 +237,8 @@
         "summary": "Coverage for documented fields",
         "operationId": "coverage",
         "tags": ["Account & Coverage"],
-        "description": "Returns fill-rate percentages from 0 to 100 measured in the latest export. Company fields are nested under aziende, never under company:* keys. Costs 0 direct credits.",
+        "security": [{}, { "ApiKeyAuth": [] }],
+        "description": "Returns fill-rate percentages from 0 to 100 measured in the latest export. Company fields are nested under aziende, never under company:* keys. Costs 0 direct credits. Anonymous requests use public demo rate limits; authenticated requests keep their API-key rate limits.",
         "responses": {
           "200": {
             "description": "Field coverage percentages; X-Credits-Charged is 0",

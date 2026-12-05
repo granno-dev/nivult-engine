@@ -284,6 +284,9 @@ def _logo_url(value) -> str | None:
 
 
 def _demo_logo(row: dict) -> str | None:
+    default = _logo_url(row.get("default_logo_url"))
+    if default:
+        return default
     direct = _logo_url(row.get("company_logo_url") or row.get("logo") or row.get("logo_url"))
     if direct and direct.startswith("/loghi/"):
         return direct
@@ -454,6 +457,17 @@ _DEFAULT_CONCATENATED_SUFFIXES = (
     "consulting", "humanity", "technologies", "solutions", "industries", "holdings",
     "enterprises",
 )
+_DEFAULT_LOCAL_LOGOS = frozenset({
+    "/loghi/ashbyhq.png", "/loghi/bamboohr.png", "/loghi/breezy.png",
+    "/loghi/greenhouse.png", "/loghi/icims.png", "/loghi/jazzhr.png",
+    "/loghi/lever.png", "/loghi/personio.png", "/loghi/recruitee.png",
+    "/loghi/rippling.png", "/loghi/smartrecruiters.png", "/loghi/successfactors.png",
+    "/loghi/teamtailor.png", "/loghi/workable.png", "/loghi/workday.png",
+    "/loghi/zohorecruit.png",
+})
+_DEFAULT_LOGO_HOST_BLOCKLIST = frozenset({
+    "cdn.brandfetch.io", "logo.clearbit.com", "logo.dev",
+})
 
 
 def _default_company_name_ok(row: dict) -> bool:
@@ -476,11 +490,22 @@ def _default_company_name_ok(row: dict) -> bool:
     return True
 
 
+def _default_company_logo(row: dict) -> str | None:
+    logo = _logo_url(row.get("raw_logo"))
+    if not logo:
+        return None
+    if logo.startswith("/loghi/"):
+        return logo if logo in _DEFAULT_LOCAL_LOGOS else None
+    if (urlsplit(logo).hostname or "").casefold() in _DEFAULT_LOGO_HOST_BLOCKLIST:
+        return None
+    return logo
+
+
 def _default_company_country(row: dict) -> str | None:
     country = str(row.get("headquarters_country") or "").strip().upper()
     if country not in _ISO2_COUNTRIES:
         return None
-    if not _default_company_name_ok(row) or not _logo_url(row.get("raw_logo")):
+    if not _default_company_name_ok(row) or not _default_company_logo(row):
         return None
     domain = str(row.get("domain") or row.get("website") or "").strip().casefold()
     if re.search(r"(?:^|\.)(?:gov|gouv|gob|govt)(?:\.|$)", domain):
@@ -508,14 +533,12 @@ def _default_company_order(rows: list[dict]) -> list[dict]:
         str(item[0].get("ats") or ""), str(item[0].get("company_slug") or ""),
     ))
     strict = []
-    fallback = []
     for row, _, _, _ in ranked:
         country = _default_company_country(row)
-        if country is None:
-            fallback.append(row)
-        else:
-            strict.append({**row, "country": country})
-    return strict + fallback
+        logo = _default_company_logo(row)
+        if country is not None and logo is not None:
+            strict.append({**row, "country": country, "default_logo_url": logo})
+    return strict
 
 
 def _snapshot_rows() -> dict:

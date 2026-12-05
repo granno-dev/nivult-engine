@@ -98,6 +98,10 @@ def _cliente(request: Request) -> dict:
         return cliente
     chiave = request.headers.get("X-Api-Key", "").strip()
     if not chiave:
+        if (request.url.path == "/v1/coverage"
+                and not request.headers.get("X-RapidAPI-Proxy-Secret")):
+            _demo_gate(request)
+            return {"id": "anonymous", "user_id": None, "via": "demo"}
         raise HTTPException(401, "missing API key: send the X-Api-Key header")
     try:
         cliente = dict(chiavi.verifica(chiave))
@@ -415,6 +419,10 @@ def export_file(request: Request, nome: str, cliente=CLIENTE):
 @router.get("/coverage")
 def coverage(request: Request, cliente=CLIENTE):
     risposta = dati.copertura()
+    if cliente.get("via") == "demo":
+        response = _demo_response(request, risposta)
+        response.headers["X-Credits-Charged"] = "0"
+        return response
     _servizio(cliente)
     return JSONResponse(risposta, headers={} if cliente.get("via") == "rapidapi"
                         else {"X-Credits-Charged": "0"})

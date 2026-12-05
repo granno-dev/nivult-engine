@@ -325,43 +325,62 @@ summary::-webkit-details-marker { display:none; }
 </main>
 <footer class="relative overflow-hidden bg-slate-950 text-slate-400">
   <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
-  <div class="relative max-w-7xl mx-auto px-6 py-16">
-    <div class="grid gap-12 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
-      <div>
-        <img src="/brand/nivult.svg" alt="Nivult" width="1684" height="512" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
-        <p class="mt-5 text-sm leading-relaxed text-slate-400 max-w-xs">The hiring market, measured at the source. Every field carries its provenance.</p>
+  <div class="pointer-events-none absolute -top-32 -right-24 h-[380px] w-[380px] rounded-full bg-brand-500/10 blur-[100px]"></div>
+  <div class="pointer-events-none absolute -bottom-40 -left-24 h-[380px] w-[380px] rounded-full bg-mint-500/10 blur-[100px]"></div>
+  <div class="relative max-w-7xl mx-auto px-6 py-12 lg:py-14">
+    <div class="grid gap-10 lg:grid-cols-[1.5fr_1fr_1fr_1fr_1fr]">
+      <div class="lg:pr-8">
+        <img src="/brand/nivult.svg" alt="Nivult" class="h-6 w-auto" style="filter:brightness(0) invert(1)">
+        <p class="mt-5 max-w-xs text-sm leading-relaxed text-slate-400">Auditable job postings and company data with daily updates, published field coverage, and source provenance.</p>
+        <p class="mt-4 text-xs text-slate-400">B2B data only · No candidate profiles · GDPR-aligned</p>
       </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Product</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="/#data" class="hover:text-white transition">The data</a></li>
-          <li><a href="/#coverage" class="hover:text-white transition">Coverage</a></li>
-          <li><a href="/#api" class="hover:text-white transition">API</a></li>
-          <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
-          <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
-          <li><a href="/docs/" class="hover:text-white transition">API docs</a></li>
-        </ul>
-      </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Sources</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
-          <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
-        </ul>
-      </div>
-      <div>
-        <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Company</p>
-        <ul class="mt-5 space-y-3 text-sm">
-          <li><a href="mailto:hello@nivult.com" class="hover:text-white transition">hello@nivult.com</a></li>
-          <li><a href="/booking" class="hover:text-white transition">Book a call</a></li>
-          <li><a href="/account" class="hover:text-white transition">Your account</a></li>
-          <li><a href="/terms" class="hover:text-white transition">Terms</a> · <a href="/privacy" class="hover:text-white transition">Privacy</a></li>
-        </ul>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-8 lg:contents">
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Product</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/#data" class="hover:text-white transition">Datasets</a></li>
+            <li><a href="/#changes" class="hover:text-white transition">Delta feed</a></li>
+            <li><a href="/#coverage" class="hover:text-white transition">Field coverage</a></li>
+            <li><a href="/#pricing" class="hover:text-white transition">Pricing</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Solutions</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/solutions/" class="hover:text-white transition">B2B solutions</a></li>
+            <li><a href="/ats/" class="hover:text-white transition">ATS coverage</a></li>
+            <li><a href="/job-board/" class="hover:text-white transition">Job board software</a></li>
+            <li><a href="/#use-cases" class="hover:text-white transition">Use cases</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Developers</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/docs/" class="hover:text-white transition">API documentation</a></li>
+            <li><a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="hover:text-white transition">Free sample (JSONL)</a></li>
+            <li><a href="https://apify.com/nivult/global-job-postings" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Apify</a></li>
+            <li><a href="https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">RapidAPI</a></li>
+          </ul>
+        </div>
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">Company</p>
+          <ul class="mt-5 space-y-3 text-sm text-slate-400">
+            <li><a href="/account" class="hover:text-white transition">Your account</a></li>
+            <li><a href="/booking" class="hover:text-white transition">Book a call</a></li>
+            <li><a href="/#faq" class="hover:text-white transition">FAQ</a></li>
+            <li><a href="mailto:hello@nivult.com" class="hover:text-white transition">hello@nivult.com</a></li>
+          </ul>
+        </div>
       </div>
     </div>
-    <div class="mt-14 pt-7 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-500">
-      <span>© 2026 Nivult · hiring and company intelligence</span>
-      <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span><span class="font-semibold text-slate-300">Live index</span><span class="text-slate-500">· updated daily</span></span>
+    <div class="border-t border-white/10 mt-12 pt-6 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-slate-400">
+        <span>© 2026 Nivult</span>
+        <a href="/terms" class="hover:text-white transition">Terms of service</a>
+        <a href="/privacy" class="hover:text-white transition">Privacy policy</a>
+        <a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="hover:text-white transition">DPA on request</a>
+      </div>
+      <span class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1.5 text-[13px] font-semibold text-slate-300"><span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span>Live index · updated daily</span>
     </div>
   </div>
 </footer>
