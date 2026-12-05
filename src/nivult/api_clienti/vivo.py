@@ -256,9 +256,16 @@ def _ricerca_tecnologie(technology_source: str) -> str:
             "AND tq.tecnologie::text ILIKE %(q_testo)s ESCAPE '\\')")
 
 
+def _valida_ricerca_testuale(filtri: dict, portale: bool) -> None:
+    testuale = any(filtri.get(campo) for campo in ("q", "q_any", "title", "company"))
+    if testuale and not (filtri.get("_demo_wave3") or filtri.get("remote_scope")):
+        raise psycopg.OperationalError("OpenSearch is required for text search")
+
+
 def _dove(filtri: dict, portale: bool = False, *,
           technology_source: str = "tecnologie_v1") -> tuple[str, dict]:
     """Filtri OpenSearch equivalenti; ogni valore resta parametrizzato."""
+    _valida_ricerca_testuale(filtri, portale)
     dove = ["j.expired_at IS NULL",
             "(j.posted_at IS NULL OR j.posted_at <= now())",
             # un annuncio per chiave di dedup: il piu' vecchio del gruppo,
@@ -354,9 +361,6 @@ def _dove(filtri: dict, portale: bool = False, *,
     if filtri.get("salary_max") is not None:
         dove.append("j.salary_max <= %(salary_max)s")
         par["salary_max"] = float(filtri["salary_max"])
-    testuale = any(filtri.get(campo) for campo in ("q", "q_any", "title", "company"))
-    if testuale and not (filtri.get("_demo_wave3") or filtri.get("remote_scope")):
-        raise psycopg.OperationalError("OpenSearch is required for text search")
     if filtri.get("q"):
         if portale:
             titolo_sicuro = ("CASE WHEN NULLIF(btrim((" + COMPANY_SQL + ")), '') IS NULL "
@@ -651,6 +655,8 @@ def offerte(filtri: dict, cursore: str | None,
     limite = max(1, min(int(limite or 50), 500))
     statement_timeout_ms = (3000 if filtri.get("remote_scope")
                             or filtri.get("_demo_wave3") else None)
+    _valida_ricerca_testuale(filtri, portale)
+    cursore_letto = _leggi_cursore(cursore) if cursore else None
     source = _sorgente(statement_timeout_ms)
     con_tecnologia = bool(filtri.get("technology")) and not source.job_technologies
     data_pubblicazione = "tr.posted_at" if con_tecnologia else "j.posted_at"
@@ -658,7 +664,7 @@ def offerte(filtri: dict, cursore: str | None,
                  if con_tecnologia else "ats_jobs j")
     dove, par = _dove(filtri, portale, technology_source=source.nome)
     if cursore:
-        ts, pid = _leggi_cursore(cursore)
+        ts, pid = cursore_letto
         par["pid"] = pid
         if ts is None:
             dove += f" AND {data_pubblicazione} IS NULL AND j.id > %(pid)s::uuid"

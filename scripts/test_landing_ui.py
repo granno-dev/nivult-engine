@@ -665,7 +665,7 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertNotIn("greenhouse · Direct", page.locator("#risultati").inner_text())
                         self.assertIn("live-dot", page.locator("#demo-live-dot").get_attribute("class"))
                         self.assertEqual(page.locator("[data-tech-overflow]").count(), 5)
-                        self.assertEqual(page.locator("[data-tech-overflow]").first.inner_text(), "+1")
+                        self.assertEqual(page.locator("[data-tech-overflow]").first.inner_text(), "+2")
                         self.assertTrue(page.evaluate("""() => {
                           const rows = [...document.querySelectorAll('[data-demo-real-row]')];
                           return demoPayload.data.every((row, index) => {
@@ -848,6 +848,88 @@ class LandingChromiumTest(unittest.TestCase):
             category = fallback.locator("#tab-copertura tr", has_text="category")
             self.assertEqual(category.locator(".cov-bar").get_attribute("data-v"), "97.5")
             fallback.close()
+            browser.close()
+
+    def test_tech_pills_are_legible_and_aligned_at_three_widths(self):
+        from playwright.sync_api import sync_playwright
+
+        technologies = ["Docker", "Kubernetes", "TypeScript", "JavaScript", "PostgreSQL"]
+        companies = demo_payload("companies")
+        companies["data"] = [{
+            **companies["data"][0], "company": "Aldi Süd", "domain": "aldi-sued.de",
+            "ats": "successfactors", "technologies": technologies,
+        }]
+        companies["count_page"] = 1
+        jobs = demo_payload("jobs")
+        jobs["data"] = [{
+            **jobs["data"][0], "title": "Backend Engineer", "company": "Aldi Süd",
+            "company_domain": "aldi-sued.de", "ats": "successfactors",
+            "technologies": technologies,
+        }]
+        jobs["count_page"] = 1
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            for width, height in ((1440, 900), (820, 1180), (390, 844)):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page.route("https://api.nivult.com/v1/demo/stats", lambda route: route.fulfill(
+                        status=200, content_type="application/json", body=json.dumps(DEMO_STATS)))
+                    page.route("https://api.nivult.com/v1/coverage", lambda route: route.fulfill(
+                        status=200, content_type="application/json", body=json.dumps(DEMO_COVERAGE)))
+                    page.route("https://api.nivult.com/v1/demo/companies?*",
+                               lambda route: route.fulfill(status=200, content_type="application/json",
+                                                          body=json.dumps(companies)))
+                    page.route("https://api.nivult.com/v1/demo/jobs?*",
+                               lambda route: route.fulfill(status=200, content_type="application/json",
+                                                          body=json.dumps(jobs)))
+                    page.goto(self.base_url, wait_until="networkidle")
+                    geometries = {}
+                    for mode, tab in (("companies", "#tab-tec"), ("jobs", "#tab-off")):
+                        page.locator(tab).click()
+                        page.wait_for_selector("[data-demo-real-row]")
+                        pills = page.locator(".demo-tech > span:not([data-tech-overflow])")
+                        self.assertEqual(pills.all_inner_texts(), ["Docker", "Kubernetes"])
+                        overflow = page.locator("[data-tech-overflow]")
+                        self.assertEqual(overflow.inner_text(), "+3")
+                        self.assertEqual(overflow.get_attribute("title"),
+                                         "TypeScript, JavaScript, PostgreSQL")
+                        self.assertTrue(pills.evaluate_all(
+                            "els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"))
+                        layout = page.locator(".demo-row").first.evaluate("""row => {
+                          const tech = row.querySelector('.demo-tech');
+                          const activity = row.querySelector('.demo-activity');
+                          const intersects = (a, b) => {
+                            const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+                            return Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 &&
+                              Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1;
+                          };
+                          const track = tech.getBoundingClientRect();
+                          return {
+                            display: getComputedStyle(row).display,
+                            columns: getComputedStyle(row).gridTemplateColumns,
+                            techX: track.x, techWidth: track.width,
+                            overflow: document.documentElement.scrollWidth > innerWidth,
+                            pillsOutside: [...tech.children].some(el => {
+                              const r = el.getBoundingClientRect();
+                              return r.left < track.left - 1 || r.right > track.right + 1 ||
+                                r.top < track.top - 1 || r.bottom > track.bottom + 1;
+                            }),
+                            overlap: intersects(tech, activity),
+                          };
+                        }""")
+                        self.assertFalse(layout.pop("overflow"))
+                        self.assertFalse(layout.pop("pillsOutside"))
+                        self.assertFalse(layout.pop("overlap"))
+                        geometries[mode] = layout
+                    self.assertEqual(geometries["companies"]["display"],
+                                     geometries["jobs"]["display"])
+                    self.assertEqual(geometries["companies"]["columns"],
+                                     geometries["jobs"]["columns"])
+                    self.assertAlmostEqual(geometries["companies"]["techX"],
+                                           geometries["jobs"]["techX"], delta=1)
+                    self.assertAlmostEqual(geometries["companies"]["techWidth"],
+                                           geometries["jobs"]["techWidth"], delta=1)
+                    page.close()
             browser.close()
 
     def test_live_typing_json_curl_reset_and_stale_response_abort(self):

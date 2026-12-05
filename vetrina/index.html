@@ -262,7 +262,7 @@ body.menu-open { overflow: hidden; }
 .demo-row:last-child { border-bottom:0; }
 .demo-row > div { min-width:0; overflow-wrap:anywhere; }
 .demo-tech { min-width:0; overflow:hidden; flex-wrap:nowrap; justify-content:flex-start; align-items:center; padding-left:12px; border-left:1px solid #e2e8f0; }
-.demo-tech > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.demo-tech > span { flex:0 0 auto; white-space:nowrap; }
 .demo-tech > [data-tech-overflow] { flex:0 0 auto; }
 .demo-company-logo { display:grid; place-items:center; width:30px; height:30px; flex:0 0 30px; overflow:hidden; border:1px solid #e2e8f0; border-radius:9px; background:#fff; color:#475569; font-size:10px; font-weight:900; }
 .demo-company-logo > * { grid-area:1/1; }
@@ -1328,8 +1328,8 @@ function demoDate(value){
 }
 function techTags(technologies){
   const selected=selectedTech.map(t=>t.toLowerCase()),all=Array.isArray(technologies)?technologies:[];
-  const visible=all.slice(0,3).map(t=>`<span class="rounded-md px-1.5 py-0.5 text-[10px] font-bold ${selected.includes(String(t).toLowerCase())?'bg-brand-100 text-brand-700':'bg-slate-100 text-slate-500'}">${escDemo(t)}</span>`).join('');
-  const overflow=all.length>3?`<span class="rounded-md bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-400" data-tech-overflow title="${escDemo(all.slice(3).join(', '))}">+${all.length-3}</span>`:'';
+  const visible=all.slice(0,2).map(t=>`<span class="rounded-md px-1.5 py-0.5 text-[10px] font-bold ${selected.includes(String(t).toLowerCase())?'bg-brand-100 text-brand-700':'bg-slate-100 text-slate-500'}">${escDemo(t)}</span>`).join('');
+  const overflow=all.length>2?`<span class="rounded-md bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-400" data-tech-overflow title="${escDemo(all.slice(2).join(', '))}">+${all.length-2}</span>`:'';
   return visible+overflow;
 }
 const ATS_LOGOS=new Set(['arbetsformedlingen','ashby','bamboohr','breezy','bundesanstellung','catsone','francetravail','greenhouse','icims','jazzhr','lever','oracle','phenom','pinpoint','recruitee','smartrecruiters','successfactors','teamtailor','workable','workday','zohorecruit']);
