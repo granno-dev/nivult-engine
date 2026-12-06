@@ -1,0 +1,857 @@
+"""Motore shadow out-of-core: claims, Golden e report aggregati in DuckDB."""
+from __future__ import annotations
+
+import csv
+import gc
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psycopg
+
+from .company_claims import (
+    NORMALIZATION_VERSION,
+    PDL_COLUMNS,
+    SURVIVORSHIP,
+    create_domain_lookup,
+    default_verification,
+)
+from .company_resolution import (
+    Subject,
+    normalize_lei,
+    normalize_registry_key,
+    resolve_subjects,
+    subjects_from_ats_rows,
+)
+from .company_sync import sync_build_csv
+
+
+def _csv(path: str) -> str:
+    escaped = path.replace("'", "''")
+    return f"read_csv('{escaped}', header=true, all_varchar=true)"
+
+
+def _create_uuid5(con) -> None:
+    con.execute("""
+        CREATE TEMP FUNCTION nivult_uuid5(value) AS (
+          SELECT substr(h,1,8) || '-' || substr(h,9,4) || '-5' ||
+                 substr(h,14,3) || '-' ||
+            CASE substr(h,17,1)
+              WHEN '0' THEN '8' WHEN '1' THEN '9' WHEN '2' THEN 'a' WHEN '3' THEN 'b'
+              WHEN '4' THEN '8' WHEN '5' THEN '9' WHEN '6' THEN 'a' WHEN '7' THEN 'b'
+              WHEN '8' THEN '8' WHEN '9' THEN '9' WHEN 'a' THEN 'a' WHEN 'b' THEN 'b'
+              WHEN 'c' THEN '8' WHEN 'd' THEN '9' WHEN 'e' THEN 'a' ELSE 'b'
+            END || substr(h,18,3) || '-' || substr(h,21,12)
+          FROM (SELECT sha1(unhex('6f3f52f481b15e62b9b1924fb72c6370') ||
+                              CAST(value AS BLOB)) h)
+        )
+    """)
+
+
+def _create_lookups(con, paths: dict[str, str]) -> None:
+    union_domains = f"""
+        SELECT COALESCE(site_domain, logo_domain) AS raw_domain FROM {_csv(paths['ats_companies'])}
+        UNION ALL SELECT domain FROM {_csv(paths['company_domains'])}
+        UNION ALL SELECT dominio FROM {_csv(paths['aziende_pdl'])}
+        UNION ALL SELECT website FROM {_csv(paths['aziende_registro'])}
+        UNION ALL SELECT website FROM {_csv(paths['organizations'])}
+        UNION ALL SELECT dominio FROM {_csv(paths['bilanci'])}
+    """
+    create_domain_lookup(con, union_domains)
+    con.create_function(
+        "nivult_lei_valid", normalize_lei, parameters=["VARCHAR"],
+        return_type=str, null_handling="SPECIAL",
+    )
+    con.execute("""
+        CREATE TABLE lei_norm AS
+        SELECT DISTINCT raw_lei, nivult_lei_valid(raw_lei) AS lei
+          FROM (
+            SELECT lei AS raw_lei FROM src_ats_companies
+            UNION ALL SELECT lei FROM src_company_domains
+            UNION ALL SELECT registro_id FROM src_aziende_registro
+            UNION ALL SELECT lei FROM src_bilanci
+          ) AS raw WHERE raw_lei IS NOT NULL
+    """)
+    con.create_function(
+        "nivult_registry_valid", normalize_registry_key, parameters=["VARCHAR", "VARCHAR"],
+        return_type=str, null_handling="SPECIAL",
+    )
+    con.execute("""
+        CREATE TABLE registry_norm AS
+        SELECT DISTINCT country AS raw_country, registro_id AS raw_id,
+               nivult_registry_valid(country, registro_id) AS registry_key
+          FROM src_aziende_registro
+         WHERE country IS NOT NULL AND registro_id IS NOT NULL
+    """)
+    con.execute("""
+        CREATE TABLE target_domains AS
+        SELECT DISTINCT replace(d.domain_key, 'domain:', '') AS domain
+          FROM src_ats_companies a
+          JOIN domain_lookup d
+            ON d.raw_domain = COALESCE(a.site_domain, a.logo_domain)
+         WHERE d.domain_key IS NOT NULL
+    """)
+
+
+def _create_priority_rules(con) -> None:
+    con.execute("CREATE TABLE priority_rules (attribute VARCHAR, family VARCHAR, priority INTEGER)")
+    rows = [
+        (attribute, family, 1000 - index * 10)
+        for attribute, families in SURVIVORSHIP.items()
+        for index, family in enumerate(families)
+    ]
+    con.executemany("INSERT INTO priority_rules VALUES (?, ?, ?)", rows)
+
+
+def _linkedin(expression: str) -> str:
+    return f"""CASE WHEN regexp_matches(lower({expression}),
+        '^https?://(?:[a-z0-9-]+\\.)*linkedin\\.com/company/[a-z0-9][a-z0-9_-]*/?$')
+        THEN 'https://www.linkedin.com/company/' || regexp_extract(lower({expression}),
+        '^https?://(?:[a-z0-9-]+\\.)*linkedin\\.com/company/([a-z0-9][a-z0-9_-]*)/?$', 1)
+        ELSE NULL END"""
+
+
+def _write_claims(
+    con,
+    *,
+    source: str,
+    family: str,
+    from_sql: str,
+    record_expr: str,
+    entity_expr: str,
+    observed_expr: str,
+    values: list[tuple[str, str]],
+    where: str = "TRUE",
+    snapshot: str,
+) -> None:
+    values_sql = ", ".join(
+        f"('{attribute}', CAST({expression} AS VARCHAR))" for attribute, expression in values
+    )
+    verification = (
+        "registry_verified" if family in {"registry", "gleif"}
+        else default_verification(source)
+    )
+    source_expr = source if source.startswith(("s.", "'")) else f"'{source}'"
+    con.execute(f"""
+        INSERT INTO company_claims
+        WITH expanded AS (
+          SELECT {entity_expr} AS entity_key, {source_expr} AS source,
+                 CAST({record_expr} AS VARCHAR) AS source_record_id,
+                 {observed_expr} AS observed_at, v.attribute, v.raw_value
+            FROM {from_sql}
+            CROSS JOIN LATERAL (VALUES {values_sql}) AS v(attribute, raw_value)
+           WHERE {where}
+        ), normalized AS (
+          SELECT *, CAST(raw_value AS VARCHAR) AS text_value,
+                 CASE WHEN attribute='headcount' THEN try_cast(raw_value AS DOUBLE) END AS number_value,
+                 CASE WHEN attribute='founded_date' THEN
+                   CASE WHEN regexp_matches(trim(text_value), '^[0-9]{{4}}$')
+                        THEN try_cast(text_value || '-01-01' AS DATE)
+                        ELSE try_cast(text_value AS DATE) END
+                 END AS date_value,
+                 CASE WHEN attribute='headcount' THEN 'number'
+                      WHEN attribute='founded_date' THEN 'date' ELSE 'text' END AS value_type
+            FROM expanded
+           WHERE raw_value IS NOT NULL AND trim(text_value) <> ''
+        ), encoded AS (
+          SELECT *, CASE
+            WHEN value_type='number' THEN to_json(number_value)
+            WHEN value_type='date' THEN to_json(CAST(date_value AS VARCHAR))
+            ELSE to_json(text_value) END AS value_json
+            FROM normalized
+        )
+        SELECT nivult_uuid5(concat_ws(chr(31), 'claim', entity_key, attribute, source,
+                                      source_record_id,
+                                      sha256(concat('{{"type":',to_json(value_type),',"value":',value_json,'}}'))))
+               AS claim_id,
+               entity_key, attribute, value_type,
+               value_json,
+               CASE WHEN value_type='text' THEN text_value END AS value_text,
+               number_value AS value_num, date_value AS value_date,
+               NULL AS value_bool, source, source_record_id, ? AS source_snapshot,
+               'active' AS status, ? AS verification,
+               COALESCE((SELECT priority FROM priority_rules r
+                          WHERE r.attribute=encoded.attribute AND r.family=?), 0) AS priority,
+               0.0 AS confidence, 100 AS completeness,
+               try_cast(observed_at AS TIMESTAMP) AS observed_at,
+               current_timestamp AS ingested_at, ? AS normalization_version,
+               sha256(concat('{{"type":',to_json(value_type),',"value":',value_json,'}}')) AS value_hash,
+               CASE
+                 WHEN attribute='headcount' THEN json_object('scope',
+                   CASE WHEN ? IN ('registry') THEN 'legal_entity'
+                        WHEN ? IN ('ats') THEN 'self_declared' ELSE 'group' END)
+                 WHEN attribute='founded_date' AND ?='pdl' THEN json_object('precision','year')
+                 ELSE json_object() END AS evidence
+          FROM encoded
+    """, [snapshot, verification, family, NORMALIZATION_VERSION, family, family, source])
+
+
+def _create_sources(con, paths: dict[str, str], scope: str) -> None:
+    for name, path in paths.items():
+        con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
+    _create_lookups(con, paths)
+    linked_domain = "d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
+    linked_lei = "s.lei IN (SELECT lei FROM lei_norm WHERE lei IS NOT NULL)"
+    linked_scope = f"({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else "TRUE"
+    ats_from = """
+      src_ats_companies s
+      LEFT JOIN domain_lookup d ON d.raw_domain=COALESCE(s.site_domain,s.logo_domain)
+      LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+    """
+    ats_entity = "COALESCE(d.domain_key, 'lei:' || ln.lei, 'tenant:' || s.platform_id || ':' || s.slug)"
+    ats_values = [
+        ("primary_domain", "replace(d.domain_key,'domain:','')"),
+        ("trade_name", "s.company_name"), ("hq_country", "s.country"),
+        ("lei", "ln.lei"), ("linkedin_url", _linkedin("s.linkedin_url")),
+        ("logo_url", "s.logo_url"),
+    ]
+    _write_claims(con, source="ats", family="ats", from_sql=ats_from,
+                  record_expr="s.company_id", entity_expr=ats_entity,
+                  observed_expr="s.observed_at", values=ats_values, snapshot="postgres:ats_companies")
+    _write_claims(con, source="site", family="site", from_sql=ats_from,
+                  record_expr="s.company_id", entity_expr=ats_entity,
+                  observed_expr="s.observed_at", values=[
+                      ("industry", "s.industry_site"),
+                      ("headcount", "s.employees_site"),
+                      ("description", "s.site_description"),
+                  ], snapshot="postgres:ats_companies")
+    domain_from = """
+      src_company_domains s
+      LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
+      LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+    """
+    _write_claims(con, source="company_domains", family="company_domains",
+                  from_sql=domain_from, record_expr="s.domain_id",
+                  entity_expr="COALESCE(d.domain_key, 'lei:' || ln.lei, 'company-domain:' || s.domain_id)",
+                  observed_expr="COALESCE(s.checked_at,s.created_at)", values=[
+                      ("primary_domain", "replace(d.domain_key,'domain:','')"),
+                      ("trade_name", "s.company_name"), ("hq_country", "s.country"),
+                      ("lei", "ln.lei"),
+                  ], where=linked_scope, snapshot="postgres:company_domains")
+
+    pdl_from = "src_aziende_pdl s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio"
+    pdl_values = [
+        ("primary_domain", "replace(d.domain_key,'domain:','')"),
+        ("trade_name", "s.nome"), ("founded_date", "s.fondata"),
+        ("size_range", "s.fascia"), ("hq_city", "s.localita"),
+        ("hq_region", "s.regione"), ("hq_country", "COALESCE(s.paese,s.paese_nome)"),
+        ("industry", "s.settore"), ("linkedin_url", _linkedin("s.linkedin_url")),
+    ]
+    _write_claims(con, source="pdl", family="pdl", from_sql=pdl_from,
+                  record_expr="s.id", entity_expr="COALESCE(d.domain_key,'pdl:' || s.id)",
+                  observed_expr="s.observed_at", values=pdl_values,
+                  where=linked_domain if scope == "ats-linked" else "TRUE",
+                  snapshot="postgres:aziende_pdl")
+    wiki_from = "src_organizations s LEFT JOIN domain_lookup d ON d.raw_domain=s.website"
+    _write_claims(con, source="wikidata", family="wikidata", from_sql=wiki_from,
+                  record_expr="s.wikidata_qid",
+                  entity_expr="COALESCE(d.domain_key,'wikidata:' || s.wikidata_qid)",
+                  observed_expr="s.observed_at", values=[
+                      ("wikidata_qid", "CASE WHEN regexp_matches(s.wikidata_qid,'^Q[1-9][0-9]*$') THEN s.wikidata_qid END"),
+                      ("primary_domain", "replace(d.domain_key,'domain:','')"),
+                      ("trade_name", "s.name"), ("industry", "s.industry"),
+                      ("headcount", "s.employees"), ("hq_country", "s.country"),
+                      ("founded_date", "NULL"), ("linkedin_url", _linkedin("NULL")),
+                      ("logo_url", "s.logo_url"),
+                  ], where=linked_domain if scope == "ats-linked" else "TRUE",
+                  snapshot="postgres:organizations")
+
+    registry_from = """
+      src_aziende_registro s
+      LEFT JOIN domain_lookup d ON d.raw_domain=s.website
+      LEFT JOIN registry_norm rn ON rn.raw_country=s.country AND rn.raw_id=s.registro_id
+      LEFT JOIN lei_norm ln ON ln.raw_lei=s.registro_id
+    """
+    registry_where = "s.source <> 'gleif'" if scope == "all" else (
+        "s.source <> 'gleif' AND s.company_id IN (SELECT company_id FROM src_ats_companies)"
+    )
+    _write_claims(con, source="s.source", family="registry", from_sql=registry_from,
+                  record_expr="s.source || ':' || s.registro_id",
+                  entity_expr="COALESCE(d.domain_key,rn.registry_key,'registry-invalid:' || s.registro_id)",
+                  observed_expr="s.observed_at", values=[
+                      ("registry_key", "replace(rn.registry_key,'registry:','')"),
+                      ("primary_domain", "replace(d.domain_key,'domain:','')"),
+                      ("legal_name", "s.legal_name"), ("hq_country", "s.country"),
+                      ("hq_region", "s.region"), ("hq_city", "s.city"),
+                      ("founded_date", "s.founded"),
+                  ], where=registry_where, snapshot="postgres:aziende_registro")
+    gleif_where = registry_where.replace("s.source <> 'gleif'", "s.source = 'gleif'")
+    _write_claims(con, source="'gleif'", family="gleif", from_sql=registry_from,
+                  record_expr="s.registro_id",
+                  entity_expr="COALESCE(d.domain_key,'lei:' || ln.lei,'gleif:' || s.registro_id)",
+                  observed_expr="s.observed_at", values=[
+                      ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
+                      ("legal_name", "s.legal_name"), ("hq_country", "s.country"),
+                      ("hq_region", "s.region"), ("hq_city", "s.city"),
+                      ("founded_date", "s.founded"),
+                  ], where=gleif_where, snapshot="postgres:gleif")
+    bilanci_from = """
+      src_bilanci s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio
+      LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+    """
+    _write_claims(con, source="esef", family="esef", from_sql=bilanci_from,
+                  record_expr="COALESCE(s.fxo_id,s.lei)",
+                  entity_expr="COALESCE(d.domain_key,'lei:' || ln.lei,'esef:' || s.fxo_id)",
+                  observed_expr="s.observed_at", values=[
+                      ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
+                      ("legal_name", "s.nome"), ("hq_country", "s.paese"),
+                      ("headcount", "s.dipendenti"),
+                  ], where=linked_scope, snapshot="postgres:bilanci")
+
+
+def _create_parquet_claims(con, path: str, scope: str) -> None:
+    available = {
+        row[0] for row in con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?) LIMIT 0", [path]
+        ).fetchall()
+    }
+    columns = [column for column in PDL_COLUMNS if column in available]
+    if "paese" not in columns and "paese_nome" not in columns:
+        columns.append("paese_nome")
+    where = "dominio IN (SELECT domain FROM target_domains)" if scope == "ats-linked" else "TRUE"
+    con.execute(f"""
+        CREATE TABLE src_pdl_parquet AS
+        SELECT {', '.join(columns)} FROM read_parquet(?) WHERE {where}
+    """, [path])
+    if "observed_at" not in available:
+        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN observed_at VARCHAR")
+    if "paese" not in available:
+        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN paese VARCHAR")
+    if "paese_nome" not in available:
+        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN paese_nome VARCHAR")
+    pdl_from = "src_pdl_parquet s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio"
+    values = [
+        ("primary_domain", "replace(d.domain_key,'domain:','')"),
+        ("trade_name", "s.nome"), ("founded_date", "s.fondata"),
+        ("size_range", "s.fascia"), ("hq_city", "s.localita"),
+        ("hq_region", "s.regione"), ("hq_country", "COALESCE(s.paese,s.paese_nome)"),
+        ("industry", "s.settore"), ("linkedin_url", _linkedin("s.linkedin_url")),
+    ]
+    _write_claims(con, source="pdl", family="pdl", from_sql=pdl_from,
+                  record_expr="s.id", entity_expr="COALESCE(d.domain_key,'pdl:' || s.id)",
+                  observed_expr="s.observed_at", values=values, snapshot=path)
+
+
+def _rows(con, sql: str, batch_size: int = 5000):
+    cursor = con.cursor().execute(sql)
+    names = [item[0] for item in cursor.description]
+    while True:
+        batch = cursor.fetchmany(batch_size)
+        if not batch:
+            break
+        for row in batch:
+            yield dict(zip(names, row, strict=True))
+
+
+def _resolution(con, scope: str):
+    registries = defaultdict(list)
+    for row in _rows(con, "SELECT company_id,country,registro_id FROM src_aziende_registro"):
+        if row["company_id"] and row["country"] and row["registro_id"]:
+            registries[str(row["company_id"])].append((row["country"], row["registro_id"]))
+    subjects = []
+    for row in _rows(con, """
+        SELECT a.*, d.domain_key AS _domain_key
+          FROM src_ats_companies a LEFT JOIN domain_lookup d
+            ON d.raw_domain=COALESCE(a.site_domain,a.logo_domain)
+    """):
+        if row.get("_domain_key"):
+            row["site_domain"] = row["_domain_key"].removeprefix("domain:")
+        subject = subjects_from_ats_rows([row])[0]
+        subjects.append(replace_subject_registries(subject, registries.get(str(row["company_id"]), [])))
+    domain_sql = "SELECT * FROM src_company_domains"
+    if scope == "ats-linked":
+        domain_sql = """
+          SELECT s.* FROM src_company_domains s
+          LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
+          LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+          WHERE d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)
+             OR ln.lei IN (SELECT lei FROM lei_norm WHERE lei IS NOT NULL)
+        """
+    for row in _rows(con, domain_sql):
+        subjects.append(Subject(
+            subject_key=f"company-domain:{row['domain_id']}", domain=row["domain"],
+            lei=row.get("lei"), member_key=f"domain_record:{row['domain_id']}",
+            domain_id=str(row["domain_id"]), evidence={"source": row.get("source")},
+        ))
+    if scope == "all":
+        for row in _rows(con, "SELECT * FROM src_organizations"):
+            qid = str(row["wikidata_qid"])
+            subjects.append(Subject(
+                subject_key=f"wikidata:{qid}", domain=row.get("website"),
+                wikidata_qid=qid, member_key=f"wikidata:{qid}",
+            ))
+        pdl_tables = ["src_aziende_pdl"]
+        if con.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE table_name='src_pdl_parquet'"
+        ).fetchone()[0]:
+            pdl_tables.append("src_pdl_parquet")
+        for table in pdl_tables:
+            for row in _rows(con, f"SELECT * FROM {table}"):
+                record = str(row["id"])
+                subjects.append(Subject(
+                    subject_key=f"pdl:{record}", domain=row.get("dominio"),
+                    linkedin=row.get("linkedin_url"), member_key=f"pdl:{record}",
+                ))
+        for row in _rows(con, "SELECT * FROM src_aziende_registro"):
+            source = str(row["source"])
+            record = str(row["registro_id"])
+            key = f"{source}:{row.get('country')}:{record}"
+            registries = ((str(row["country"]), record),) if row.get("country") else ()
+            subjects.append(Subject(
+                subject_key=f"registry:{key}", domain=row.get("website"),
+                lei=record if source == "gleif" else None,
+                registries=registries, member_key=f"registry:{key}",
+            ))
+        for row in _rows(con, "SELECT * FROM src_bilanci"):
+            key = f"{row['lei']}:{row['periodo_fine']}:{row['fonte']}"
+            subjects.append(Subject(
+                subject_key=f"esef:{key}", domain=row.get("dominio"),
+                lei=row.get("lei"), member_key=f"esef:{key}",
+            ))
+    return resolve_subjects(subjects)
+
+
+def replace_subject_registries(subject, registries):
+    return Subject(
+        subject_key=subject.subject_key, domain=subject.domain, lei=subject.lei,
+        wikidata_qid=subject.wikidata_qid, linkedin=subject.linkedin,
+        registries=tuple(registries), member_key=subject.member_key,
+        ats_company_id=subject.ats_company_id, domain_id=subject.domain_id,
+        domain_policy=subject.domain_policy, merge_allowed=subject.merge_allowed,
+        entity_kind=subject.entity_kind, evidence=subject.evidence,
+    )
+
+
+def _insert_batches(con, sql: str, rows, batch_size: int = 5000) -> None:
+    table = sql.split(" INTO ", 1)[1].split()[0]
+    temp_dir = Path(con.execute(
+        "SELECT current_setting('temp_directory')"
+    ).fetchone()[0])
+    path = temp_dir / f"resolution-{table}.csv"
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerows(
+            tuple("\\N" if value is None else value for value in row)
+            for row in rows
+        )
+    escaped = str(path).replace("'", "''")
+    con.execute(f"""
+        INSERT INTO {table}
+        SELECT * FROM read_csv('{escaped}', header=false, all_varchar=true, nullstr='\\N')
+    """)
+
+
+def _insert_resolution(con, resolution) -> None:
+    con.execute("""
+        CREATE TABLE entities (
+          golden_id UUID, canonical_key VARCHAR, status VARCHAR, entity_kind VARCHAR
+        )
+    """)
+    _insert_batches(
+        con,
+        "INSERT INTO entities VALUES (?, ?, ?, ?)",
+        ((e.golden_id, e.canonical_key, e.status, e.entity_kind) for e in resolution.entities),
+    )
+    con.execute("CREATE TABLE entity_map (entity_key VARCHAR, golden_id UUID)")
+    _insert_batches(
+        con,
+        "INSERT INTO entity_map VALUES (?, ?)",
+        (
+            (key, entity.golden_id)
+            for entity in resolution.entities for key in entity.entity_keys
+        ),
+    )
+    con.execute("""
+        CREATE TABLE members (
+          member_key VARCHAR, golden_id UUID, entity_key VARCHAR, ats_company_id UUID,
+          domain_id UUID, link_method VARCHAR, link_status VARCHAR, confidence DOUBLE,
+          evidence JSON, linked_at TIMESTAMP
+        )
+    """)
+    _insert_batches(
+        con,
+        "INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            (m.member_key, m.golden_id, m.entity_key, m.ats_company_id, m.domain_id,
+             m.link_method, m.link_status, m.confidence, json.dumps(dict(m.evidence)), None)
+            for m in resolution.members
+        ),
+    )
+    con.execute("""
+        CREATE TABLE policies (
+          domain VARCHAR, policy VARCHAR, merge_allowed BOOLEAN, status VARCHAR,
+          reason VARCHAR, source VARCHAR, evidence JSON, updated_at TIMESTAMP
+        )
+    """)
+    _insert_batches(
+        con,
+        "INSERT INTO policies VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            (p.domain, p.policy, p.merge_allowed, p.status, p.reason, p.source,
+             json.dumps(dict(p.evidence)), None)
+            for p in resolution.domain_policies
+        ),
+    )
+
+
+def _create_golden(con) -> None:
+    con.execute("CREATE TABLE golden_batch (golden_id UUID)")
+    winners_sql = """
+        WITH eligible AS (
+          SELECT c.*, m.golden_id
+            FROM company_claims c JOIN entity_map m USING(entity_key)
+           WHERE c.status='active' AND c.verification <> 'rejected'
+             AND c.normalization_version=? AND c.value_type <> 'null'
+             AND (c.value_text IS NULL OR trim(c.value_text) <> '')
+             AND m.golden_id IN (SELECT golden_id FROM golden_batch)
+        )
+        SELECT * FROM eligible
+        QUALIFY row_number() OVER(
+          PARTITION BY golden_id,attribute
+          ORDER BY CASE WHEN source='steward' THEN 32767 ELSE priority END DESC,
+            CASE verification WHEN 'steward' THEN 100 WHEN 'registry_verified' THEN 80
+              WHEN 'domain_verified' THEN 70 WHEN 'source_verified' THEN 60 ELSE 10 END DESC,
+            completeness DESC, observed_at DESC NULLS LAST,
+            source_record_id ASC, value_hash ASC
+        )=1
+    """
+    con.execute(
+        "CREATE TABLE golden_winners AS " + winners_sql,
+        [NORMALIZATION_VERSION],
+    )
+    golden_sql = """
+        WITH joined AS (
+          SELECT e.golden_id,e.canonical_key,e.status,e.entity_kind,w.*
+            FROM entities e LEFT JOIN golden_winners w USING(golden_id)
+           WHERE e.golden_id IN (SELECT golden_id FROM golden_batch)
+        ), lineages AS (
+          SELECT golden_id,json_group_object(attribute,json_object(
+            'claim_id',claim_id,'source',source,'source_record_id',source_record_id,
+            'observed_at',observed_at,'priority',priority,'verification',verification,
+            'completeness',completeness,'value_hash',value_hash,'evidence',CAST(evidence AS JSON)
+          )) AS lineage
+            FROM joined WHERE attribute IS NOT NULL GROUP BY golden_id
+        ), grouped AS (
+          SELECT golden_id,canonical_key,status,entity_kind,
+            NULL::UUID AS merged_into,
+            max(CASE WHEN attribute='primary_domain' THEN value_text END) AS primary_domain,
+            max(CASE WHEN attribute='trade_name' THEN value_text END) AS trade_name,
+            max(CASE WHEN attribute='legal_name' THEN value_text END) AS legal_name,
+            max(CASE WHEN attribute='hq_country' THEN value_text END) AS hq_country,
+            max(CASE WHEN attribute='hq_region' THEN value_text END) AS hq_region,
+            max(CASE WHEN attribute='hq_city' THEN value_text END) AS hq_city,
+            max(CASE WHEN attribute='industry' THEN value_text END) AS industry,
+            max(CASE WHEN attribute='headcount' THEN value_num END)::BIGINT AS headcount,
+            max(CASE WHEN attribute='headcount' THEN COALESCE(
+              json_extract_string(evidence,'$.scope'),
+              CASE WHEN source IN ('sirene','brreg','prh','cvr','companies_house','ares',
+                'rpo','kbo','corporations_canada','abn_lookup','borme_openmercantil',
+                'finapu','edgar') THEN 'legal_entity' ELSE 'group' END
+            ) END) AS headcount_scope,
+            max(CASE WHEN attribute='size_range' THEN value_text END) AS size_range,
+            max(CASE WHEN attribute='founded_date' THEN value_date END) AS founded_date,
+            max(CASE WHEN attribute='founded_date' THEN COALESCE(
+              json_extract_string(evidence,'$.precision'),'day') END) AS founded_precision,
+            max(CASE WHEN attribute='description' THEN value_text END) AS description,
+            max(CASE WHEN attribute='linkedin_url' THEN value_text END) AS linkedin_url,
+            max(CASE WHEN attribute='lei' THEN value_text END) AS lei,
+            max(CASE WHEN attribute='wikidata_qid' THEN value_text END) AS wikidata_qid,
+            max(CASE WHEN attribute='registry_key' THEN split_part(value_text,':',1) END) AS registry_country,
+            max(CASE WHEN attribute='registry_key' THEN split_part(value_text,':',2) END) AS registry_id,
+            max(CASE WHEN attribute='logo_url' THEN value_text END) AS logo_url,
+            COALESCE(lineages.lineage,'{}') AS lineage,
+            ? AS builder_version,
+            sha256(concat_ws('|',canonical_key,COALESCE(string_agg(
+              concat_ws(':',attribute,source,source_record_id,value_hash), '|' ORDER BY attribute
+            ),''))) AS content_hash,
+            COALESCE(max(observed_at),TIMESTAMP '1970-01-01') AS built_at
+          FROM joined LEFT JOIN lineages USING(golden_id)
+          GROUP BY golden_id,canonical_key,status,entity_kind,lineages.lineage
+        ) SELECT * FROM grouped
+    """
+    con.execute(
+        "CREATE TABLE companies_golden AS " + golden_sql,
+        [NORMALIZATION_VERSION],
+    )
+    last_id = None
+    while True:
+        if last_id is None:
+            batch = con.execute(
+                "SELECT golden_id FROM entities ORDER BY golden_id LIMIT 500"
+            ).fetchall()
+        else:
+            batch = con.execute(
+                "SELECT golden_id FROM entities WHERE golden_id > ? "
+                "ORDER BY golden_id LIMIT 500",
+                [last_id],
+            ).fetchall()
+        if not batch:
+            break
+        con.execute("DELETE FROM golden_batch")
+        con.executemany("INSERT INTO golden_batch VALUES (?)", batch)
+        con.execute("DELETE FROM golden_winners")
+        con.execute(
+            "INSERT INTO golden_winners " + winners_sql,
+            [NORMALIZATION_VERSION],
+        )
+        con.execute(
+            "INSERT INTO companies_golden " + golden_sql,
+            [NORMALIZATION_VERSION],
+        )
+        last_id = batch[-1][0]
+    con.execute("DROP TABLE golden_winners")
+    con.execute("""
+        UPDATE members SET linked_at=COALESCE(
+          (SELECT built_at FROM companies_golden g WHERE g.golden_id=members.golden_id),
+          TIMESTAMP '1970-01-01')
+    """)
+    con.execute("""
+        UPDATE policies SET updated_at=COALESCE(
+          (SELECT max(g.built_at) FROM companies_golden g
+            JOIN entity_map m ON m.golden_id=g.golden_id
+           WHERE m.entity_key='domain:' || policies.domain),TIMESTAMP '1970-01-01')
+    """)
+
+
+def _report(con, scope: str, pdl_parquet: str | None, dry_run: bool, settings: dict[str, Any]) -> dict[str, Any]:
+    golden = con.execute("""
+        SELECT count(*) FILTER (WHERE status IN ('active','quarantined')) AS total,
+               count(*) FILTER (WHERE status='active') AS active,
+               count(*) FILTER (WHERE status='quarantined') AS quarantined,
+               count(*) FILTER (WHERE status='merged') AS merged
+          FROM companies_golden
+    """).fetchone()
+    tenants = con.execute("SELECT count(*) FROM src_ats_companies").fetchone()[0]
+    multi = con.execute("""
+        SELECT count(*) FROM (
+          SELECT golden_id FROM members WHERE ats_company_id IS NOT NULL
+          GROUP BY golden_id HAVING count(*) > 1)
+    """).fetchone()[0]
+    claims = con.execute("SELECT count(*) FROM company_claims").fetchone()[0]
+    source_claims = con.execute(
+        "SELECT source,count(*) FROM company_claims GROUP BY source ORDER BY source"
+    ).fetchall()
+    coverage = {}
+    fields = (
+        "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
+        "headcount", "founded_date", "linkedin_url", "lei", "logo_url",
+    )
+    for field in fields:
+        present = con.execute(f"""
+            SELECT count(*) FROM companies_golden
+             WHERE status='active'
+               AND nullif(trim(CAST({field} AS VARCHAR)),'') IS NOT NULL
+        """).fetchone()[0]
+        sources = con.execute("""
+            SELECT json_extract_string(lineage,?),count(*) FROM companies_golden
+             WHERE status='active' AND json_extract_string(lineage,?) IS NOT NULL
+             GROUP BY 1 ORDER BY 1
+        """, [f'$."{field}".source', f'$."{field}".source']).fetchall()
+        coverage[field] = {
+            "present": present,
+            "pct": round(100 * present / golden[1], 2) if golden[1] else 0.0,
+            "winning_sources": dict(sources),
+        }
+    blocked = con.execute("""
+        SELECT domain,policy,reason,evidence FROM policies
+         WHERE NOT merge_allowed AND policy IN ('holding','shared')
+         ORDER BY domain LIMIT 10
+    """).fetchall()
+    blocked_count = con.execute(
+        "SELECT count(*) FROM policies WHERE NOT merge_allowed AND policy IN ('holding','shared')"
+    ).fetchone()[0]
+    return {
+        "report_version": "1.2.0", "dry_run": dry_run,
+        "input": {
+            "ats_companies": tenants, "claims": claims,
+            "claims_by_source": dict(source_claims), "pdl_parquet": pdl_parquet,
+            "scope": scope,
+        },
+        "golden": {
+            "total": golden[0], "active": golden[1], "quarantined": golden[2],
+            "merged": golden[3], "multi_tenant_entities": multi,
+            "compression_ratio": round(tenants / golden[0], 4) if golden[0] else 0.0,
+        },
+        "domain_policies": {
+            "blocked": blocked_count,
+            "top10": [
+                {"domain": row[0], "policy": row[1], "reason": row[2],
+                 "evidence": json.loads(row[3])} for row in blocked
+            ],
+        },
+        "coverage": coverage,
+        "legacy_diff": _legacy_diff(con),
+        "duckdb": settings,
+        "writes": {},
+    }
+
+
+def _legacy_diff(con) -> dict[str, Any]:
+    mappings = {
+        "ats_companies": (
+            "src_ats_companies", {
+                "primary_domain": "site_domain", "trade_name": "company_name",
+                "hq_country": "country", "industry": "industry",
+                "headcount": "employees_wd", "founded_date": "pdl_founded",
+                "linkedin_url": "linkedin_url", "lei": "lei", "logo_url": "logo_url",
+            },
+        ),
+        "aziende_vendibili": (
+            "src_aziende_vendibili", {
+                "primary_domain": "dominio", "trade_name": "nome",
+                "hq_country": "paese", "industry": "settore",
+                "headcount": "dipendenti", "lei": "lei",
+            },
+        ),
+        "aziende_dettagli": (
+            "src_aziende_dettagli", {
+                "legal_name": "legal_name", "hq_country": "hq_country",
+                "hq_city": "hq_city", "founded_date": "founded", "description": "description",
+            },
+        ),
+    }
+    output = {}
+    for projection, (table, mapping) in mappings.items():
+        linked = con.execute(f"""
+            SELECT count(*) FROM {table} l JOIN members m
+              ON m.ats_company_id=try_cast(l.company_id AS UUID) AND m.link_status='active'
+        """).fetchone()[0]
+        fields = {}
+        top = []
+        for field, legacy_column in mapping.items():
+            before = f"nullif(trim(CAST(l.{legacy_column} AS VARCHAR)),'')"
+            after = f"nullif(trim(CAST(g.{field} AS VARCHAR)),'')"
+            con.execute("DROP TABLE IF EXISTS diff_pair")
+            con.execute(f"""
+                CREATE TABLE diff_pair AS
+                SELECT l.company_id,{before} AS legacy_value,{after} AS shadow_value
+                  FROM {table} l JOIN members m
+                    ON m.ats_company_id=try_cast(l.company_id AS UUID) AND m.link_status='active'
+                  JOIN companies_golden g ON g.golden_id=m.golden_id
+            """)
+            row = con.execute("""
+                SELECT count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
+                       count(*) FILTER (WHERE legacy_value=shadow_value
+                         AND legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
+                       count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                         AND legacy_value<>shadow_value),
+                       count(*) FILTER (WHERE legacy_value IS NULL),
+                       count(*) FILTER (WHERE shadow_value IS NULL)
+                  FROM diff_pair
+            """).fetchone()
+            fields[field] = {
+                "compared": row[0], "matches": row[1], "different": row[2],
+                "missing_legacy": row[3], "missing_shadow": row[4],
+            }
+            top.extend(con.execute("""
+                SELECT ?,arg_min(company_id,company_id),?,
+                       arg_min(legacy_value,company_id),arg_min(shadow_value,company_id)
+                  FROM diff_pair
+                 WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                   AND legacy_value<>shadow_value
+                HAVING count(*) > 0
+            """, [projection, field]).fetchall())
+            con.execute("DROP TABLE diff_pair")
+        top.sort(key=lambda row: (row[0], row[2], str(row[1])))
+        output[projection] = {
+            "linked": linked, "fields": fields,
+            "top_differences": [
+                {"projection": row[0], "company_id": str(row[1]), "field": row[2],
+                 "legacy": row[3], "shadow": row[4]}
+                for row in top[:10]
+            ],
+        }
+    return output
+
+
+def _export(con, table: str, columns: tuple[str, ...], path: Path, order: str) -> str:
+    escaped = str(path).replace("'", "''")
+    con.execute(f"""
+        COPY (SELECT {', '.join(columns)} FROM {table} ORDER BY {order})
+        TO '{escaped}' (FORMAT CSV, HEADER)
+    """)
+    return str(path)
+
+
+def run_outcore(
+    ats_dsn: str, *, paths: dict[str, str], work: Path, pdl_parquet: str | None,
+    dry_run: bool, scope: str, config,
+) -> dict[str, Any]:
+    from .company_shadow import configure_duckdb
+
+    with duckdb.connect(str(work / "shadow.duckdb")) as con:
+        settings = configure_duckdb(con, config)
+        _create_uuid5(con)
+        _create_priority_rules(con)
+        con.execute("""
+            CREATE TABLE company_claims_template (
+              claim_id UUID,entity_key VARCHAR,attribute VARCHAR,value_type VARCHAR,
+              value_json JSON,value_text VARCHAR,value_num DOUBLE,value_date DATE,
+              value_bool BOOLEAN,source VARCHAR,source_record_id VARCHAR,source_snapshot VARCHAR,
+              status VARCHAR,verification VARCHAR,priority SMALLINT,confidence REAL,
+              completeness SMALLINT,observed_at TIMESTAMP,ingested_at TIMESTAMP,
+              normalization_version VARCHAR,value_hash VARCHAR,evidence JSON
+            )
+        """)
+        con.execute("CREATE TABLE company_claims AS SELECT * FROM company_claims_template LIMIT 0")
+        con.execute("DROP TABLE company_claims_template")
+        _create_sources(con, paths, scope)
+        if pdl_parquet:
+            _create_parquet_claims(con, pdl_parquet, scope)
+        resolution = _resolution(con, scope)
+        _insert_resolution(con, resolution)
+        del resolution
+        gc.collect()
+        _create_golden(con)
+        report = _report(con, scope, pdl_parquet, dry_run, settings)
+        exports = {}
+        for name, table, columns, order in (
+            ("claims", "company_claims", _claim_columns(), "entity_key,attribute,source,source_record_id,value_hash"),
+            ("golden", "companies_golden", _golden_columns(), "golden_id"),
+            ("members", "members", _member_columns(), "member_key"),
+            ("domain_policies", "policies", _policy_columns(), "domain"),
+        ):
+            exports[name] = _export(con, table, columns, work / f"{name}.csv", order)
+    if not dry_run:
+        with psycopg.connect(ats_dsn, autocommit=True) as conn:
+            report["writes"] = sync_build_csv(conn, exports)
+    else:
+        report["writes"] = {
+            name: {"input": 0, "written": 0, "unchanged": 0}
+            for name in ("claims", "golden", "merges", "members", "domain_policies")
+        }
+    return report
+
+
+def _claim_columns():
+    return (
+        "claim_id", "entity_key", "attribute", "value_type", "value_json", "value_text",
+        "value_num", "value_date", "value_bool", "source", "source_record_id", "source_snapshot",
+        "status", "verification", "priority", "confidence", "completeness", "observed_at",
+        "ingested_at", "normalization_version", "value_hash", "evidence",
+    )
+
+
+def _golden_columns():
+    return (
+        "golden_id", "canonical_key", "status", "entity_kind", "merged_into", "primary_domain",
+        "trade_name", "legal_name", "hq_country", "hq_region", "hq_city", "industry",
+        "headcount", "headcount_scope", "size_range", "founded_date", "founded_precision",
+        "description", "linkedin_url", "lei", "wikidata_qid", "registry_country", "registry_id",
+        "logo_url", "lineage", "builder_version", "content_hash", "built_at",
+    )
+
+
+def _member_columns():
+    return (
+        "member_key", "golden_id", "entity_key", "ats_company_id", "domain_id", "link_method",
+        "link_status", "confidence", "evidence", "linked_at",
+    )
+
+
+def _policy_columns():
+    return (
+        "domain", "policy", "merge_allowed", "status", "reason", "source", "evidence", "updated_at",
+    )

@@ -353,3 +353,81 @@ def sync_build(
             "domain_policies": sync_domain_policies(conn, build.domain_policies),
         }
     return stats
+
+
+def _sync_csv_simple(
+    conn,
+    *,
+    target: str,
+    columns: tuple[str, ...],
+    path: str,
+    conflict: str,
+    assignments: str,
+    changed: str,
+    order: str,
+) -> dict[str, int]:
+    with conn.transaction(), conn.cursor() as cur:
+        temp = f"tmp_{target}_{uuid.uuid4().hex}"
+        cur.execute(f"CREATE TEMP TABLE {temp} (LIKE {target} INCLUDING DEFAULTS) ON COMMIT DROP")
+        with open(path, "rb") as source, cur.copy(
+            f"COPY {temp} ({', '.join(columns)}) FROM STDIN (FORMAT CSV, HEADER)"
+        ) as copy:
+            while block := source.read(1 << 20):
+                copy.write(block)
+        input_count = cur.execute(f"SELECT count(*) FROM {temp}").fetchone()[0]
+        written = cur.execute(f"""
+            INSERT INTO {target} ({', '.join(columns)})
+            SELECT {', '.join(columns)} FROM {temp} ORDER BY {order}
+            ON CONFLICT {conflict} DO UPDATE SET {assignments}
+            WHERE {changed}
+        """).rowcount
+    return {"input": input_count, "written": written, "unchanged": input_count - written}
+
+
+def sync_build_csv(conn, exports: Mapping[str, str]) -> dict[str, dict[str, int]]:
+    golden_columns = GOLDEN_COLUMNS
+    golden_updates = tuple(column for column in golden_columns if column != "golden_id")
+    golden_assignments = ", ".join(f"{column}=EXCLUDED.{column}" for column in golden_updates)
+    golden_assignments += ", updated_at=now()"
+    golden_changed = """
+        (companies_golden.canonical_key,companies_golden.status,
+         companies_golden.entity_kind,companies_golden.merged_into,
+         companies_golden.builder_version,companies_golden.content_hash,companies_golden.built_at)
+        IS DISTINCT FROM
+        (EXCLUDED.canonical_key,EXCLUDED.status,EXCLUDED.entity_kind,EXCLUDED.merged_into,
+         EXCLUDED.builder_version,EXCLUDED.content_hash,EXCLUDED.built_at)
+    """
+    member_assignments = ", ".join(f"{column}=EXCLUDED.{column}" for column in _MEMBER_CONFLICT)
+    member_assignments += ", updated_at=now()"
+    member_changed = f"""
+        ({', '.join('company_entity_members.' + column for column in _MEMBER_CONFLICT)})
+        IS DISTINCT FROM ({', '.join('EXCLUDED.' + column for column in _MEMBER_CONFLICT)})
+    """
+    policy_updates = tuple(column for column in POLICY_COLUMNS if column != "domain")
+    policy_assignments = ", ".join(f"{column}=EXCLUDED.{column}" for column in policy_updates)
+    policy_changed = f"""
+        ({', '.join('company_domain_policies.' + column for column in policy_updates)})
+        IS DISTINCT FROM ({', '.join('EXCLUDED.' + column for column in policy_updates)})
+    """
+    with conn.transaction():
+        compressed = _prepare_merge_graph(conn, {})
+        stats = {
+            "claims": sync_claims_csv(conn, exports["claims"]),
+            "golden": _sync_csv_simple(
+                conn, target="companies_golden", columns=golden_columns,
+                path=exports["golden"], conflict="(golden_id)",
+                assignments=golden_assignments, changed=golden_changed, order="golden_id",
+            ),
+            "merges": _apply_merge_graph(conn, compressed),
+            "members": _sync_csv_simple(
+                conn, target="company_entity_members", columns=MEMBER_COLUMNS,
+                path=exports["members"], conflict="(member_key)",
+                assignments=member_assignments, changed=member_changed, order="member_key",
+            ),
+            "domain_policies": _sync_csv_simple(
+                conn, target="company_domain_policies", columns=POLICY_COLUMNS,
+                path=exports["domain_policies"], conflict="(domain)",
+                assignments=policy_assignments, changed=policy_changed, order="domain",
+            ),
+        }
+    return stats

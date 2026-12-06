@@ -59,7 +59,7 @@ EXPORT_QUERIES = {
     """,
     "aziende_pdl": """
         SELECT pdl_id AS id, dominio, nome, fondata, fascia, localita, regione,
-               paese, settore, linkedin_url, aggiornato AS observed_at
+               paese, NULL AS paese_nome, settore, linkedin_url, aggiornato AS observed_at
           FROM aziende_pdl
     """,
     "aziende_registro": """
@@ -532,7 +532,7 @@ def _export_claims_csv(con, path: Path) -> str:
     return str(path)
 
 
-def run_shadow(
+def run_shadow_python(
     ats_dsn: str, *, pdl_parquet: str | None = None, dry_run: bool = False,
     scope: str = "ats-linked", duckdb_memory_limit: str = "2GB",
     duckdb_threads: int = 4, duckdb_temp_dir: str | None = None,
@@ -565,6 +565,31 @@ def run_shadow(
                 writes = sync_build(conn, build, claims_csv=claims_csv)
         report["writes"] = writes
         return report
+
+
+def run_shadow(
+    ats_dsn: str, *, pdl_parquet: str | None = None, dry_run: bool = False,
+    scope: str = "ats-linked", duckdb_memory_limit: str = "2GB",
+    duckdb_threads: int = 4, duckdb_temp_dir: str | None = None,
+    duckdb_max_temp_size: str = "10GB",
+) -> dict[str, Any]:
+    from .company_outcore import run_outcore
+
+    if scope not in {"ats-linked", "all"}:
+        raise ValueError("scope deve essere ats-linked o all")
+    if duckdb_temp_dir:
+        Path(duckdb_temp_dir).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nivult-wp12-", dir=duckdb_temp_dir) as work:
+        root = Path(work)
+        paths = extract_postgres_to_disk(ats_dsn, root / "snapshots")
+        config = DuckDBConfig(
+            memory_limit=duckdb_memory_limit, threads=duckdb_threads,
+            temp_dir=str(root / "duckdb-temp"), max_temp_size=duckdb_max_temp_size,
+        )
+        return run_outcore(
+            ats_dsn, paths=paths, work=root, pdl_parquet=pdl_parquet,
+            dry_run=dry_run, scope=scope, config=config,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
