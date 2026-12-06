@@ -27,6 +27,7 @@ from psycopg.rows import dict_row
 from nivult.ats.adapters import ADAPTERS, RATE_PER_SECOND, LetturaFallita
 from nivult.ats.enrichment import cerca_wikidata
 from nivult.ats.qualita_dati import crollo_sospetto
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.runner")
 
@@ -793,7 +794,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             "UPDATE ats_companies SET company_name=%s, "
                             "site_domain=COALESCE(site_domain,%s) "
                             "WHERE platform_id=%s AND slug=%s",
-                            (meta["company_name"], meta["site_domain"],
+                            (meta["company_name"],
+                             normalize_company_domain(meta["site_domain"]),
                              az["platform_id"], az["slug"]))
                     conn.commit()
                 if az.get("_company_meta"):
@@ -905,7 +907,8 @@ def arricchisci(dsn: str, limite: int = 50) -> int:
                           enriched_at = now()
                     """, (nome, dati.get("wikidata_id"), dati.get("employees"),
                           dati.get("industry"), dati.get("logo_url"),
-                          dati.get("website"), dati.get("country")))
+                          normalize_company_domain(dati.get("website")),
+                          dati.get("country")))
                 conn.commit()
                 arricchite += 1
                 log.info("  %s → %s (%s dipendenti)",

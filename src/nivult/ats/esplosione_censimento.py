@@ -22,17 +22,17 @@ DUE FONTI PARALLELE:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
-import socket
-import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from urllib.parse import urlparse
 
 import httpx
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.esplosione_censimento")
 
@@ -93,7 +93,7 @@ def scarica_gleif(dsn: str, paesi: str, per_paese: int = 2000) -> dict:
                     scaricate += 1
 
                     # genera il dominio candidato dal nome
-                    dominio = _nome_a_dominio(nome, iso)
+                    dominio = normalize_company_domain(_nome_a_dominio(nome, iso))
                     if not dominio:
                         continue
 
@@ -196,7 +196,7 @@ def scarica_gleif_completo(dsn: str, paesi: str) -> dict:
                             continue
                         stats["aziende"] += 1
 
-                        dominio = _nome_a_dominio(nome, iso)
+                        dominio = normalize_company_domain(_nome_a_dominio(nome, iso))
                         if not dominio:
                             continue
 

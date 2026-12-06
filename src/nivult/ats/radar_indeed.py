@@ -49,6 +49,7 @@ import psycopg
 
 from nivult.ats.detector import _pattern_registro
 from nivult.ats.jsonld import _dsn
+from nivult.domain_guard import DomainReject, inspect_domain, normalize_company_domain
 from nivult.ingestion.urls import JOB_BOARD_DOMAINS, NATIONAL_AGENCY_DOMAINS
 
 log = logging.getLogger("nivult.ats.radar_indeed")
@@ -251,13 +252,17 @@ def classifica_link(url: str) -> dict | None:
     hit = _pattern_registro(url) or _tenant_db(url)
     if hit:
         return {"tipo": "tenant", "platform_id": hit[0], "slug": hit[1], "host": host}
+    esito = inspect_domain(url)
     base = dominio_base(host)
     if not base or "." not in base:
         return None
     if not _HOST_ATS:
         carica_pattern()
-    if _in(host, _HOST_ATS):
+    if _in(host, _HOST_ATS) or esito.reason is DomainReject.HOSTED_ATS:
         return {"tipo": "ats_ignoto", "dominio": base, "host": host}
+    base = normalize_company_domain(url)
+    if not base:
+        return None
     if _RX_SOSPETTO.search(base.split(".")[0]) and not base.endswith(".jobs"):
         return {"tipo": "sospetto", "dominio": base, "host": host}
     return {"tipo": "sito", "dominio": base, "host": host}

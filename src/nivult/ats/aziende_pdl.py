@@ -34,6 +34,7 @@ import time
 import psycopg
 
 from nivult.ats.jsonld import _dsn
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.aziende_pdl")
 
@@ -46,6 +47,9 @@ FONTE = "People Data Labs, Free Company Dataset, CC BY 4.0"
 def _duck(memoria: str = "6GB", thread: int = 4):
     import duckdb
     con = duckdb.connect()
+    con.create_function(
+        "nivult_company_domain", normalize_company_domain,
+        parameters=["VARCHAR"], return_type=str, null_handling="SPECIAL")
     con.execute(f"SET memory_limit='{memoria}'"); con.execute(f"SET threads={thread}")
     con.execute(f"SET temp_directory='{os.path.join(LAGO, 'tmp')}'")
     os.makedirs(os.path.join(LAGO, "tmp"), exist_ok=True)
@@ -62,9 +66,7 @@ def lago(memoria: str = "6GB", thread: int = 4) -> dict:
                  locality AS localita, region AS regione, country AS paese_nome,
                  industry AS settore, linkedin_url,
                  website AS sito,
-                 CASE WHEN website IS NULL THEN NULL
-                      ELSE regexp_replace(regexp_replace(lower(trim(website)), '^(https?://)?(www\\.)?', ''), '[/:?#].*$', '')
-                 END AS dominio
+                 nivult_company_domain(website) AS dominio
           FROM read_json('{GREZZO}', format='newline_delimited', compression='gzip',
                          columns={{'id':'VARCHAR','website':'VARCHAR','name':'VARCHAR','founded':'VARCHAR','size':'VARCHAR',
                                   'locality':'VARCHAR','region':'VARCHAR','country':'VARCHAR','industry':'VARCHAR','linkedin_url':'VARCHAR'}},
@@ -112,7 +114,7 @@ def aggancia(dsn: str, memoria: str = "6GB", thread: int = 4) -> dict:
         nostri |= {r[0] for r in c.execute("SELECT site_domain FROM ats_companies WHERE site_domain IS NOT NULL")}
         nostri |= {r[0] for r in c.execute("SELECT logo_domain FROM ats_companies WHERE logo_domain IS NOT NULL")}
         nostri |= {r[0] for r in c.execute("SELECT dominio FROM bilanci WHERE dominio IS NOT NULL")}
-    nostri = {d.lower().removeprefix("www.") for d in nostri if d and "." in d}
+    nostri = {d for d in map(normalize_company_domain, nostri) if d}
     con.execute("CREATE TABLE nostri (dominio VARCHAR)")
     con.executemany("INSERT INTO nostri VALUES (?)", [(d,) for d in nostri])
     # un dominio PDL puo' comparire piu' volte (filiali, doppioni): si tiene la

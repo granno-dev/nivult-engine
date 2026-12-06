@@ -29,9 +29,10 @@ import collections
 import csv
 import os
 import re
-import sys
 
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 PAESE_TLD = {"uk": "GB"}
 # parole in ordine di specificita' (prima = meglio): la careers_url scelta
@@ -70,8 +71,8 @@ def main() -> int:
     with open(a.csv, newline="") as f:
         for dominio, tld, host, path in csv.reader(f):
             n += 1
-            dominio = dominio.lower().strip()
-            if not dominio or "." not in dominio or RUMORE_DOMINIO.search(dominio):
+            dominio = normalize_company_domain(dominio)
+            if not dominio:
                 continue
             # il sottodominio carriere e' esso stesso un indizio (jobs.acme.it)
             d = per_dominio.setdefault(dominio, {"tld": tld, "url": None, "punti": 999, "n": 0})

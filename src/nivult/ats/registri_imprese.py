@@ -31,6 +31,8 @@ import time
 import httpx
 import psycopg
 
+from nivult.domain_guard import normalize_company_domain
+
 log = logging.getLogger("nivult.ats.registri")
 
 _UA = "nivult-ats/1.0 (firmographics da registri pubblici; contact: ops@nivult.com)"
@@ -781,6 +783,7 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None) -> bool:
     for k in ("street", "city", "legal_name", "legal_form", "website"):
         if isinstance(riga.get(k), str):
             riga[k] = riga[k].strip()[:300] or None
+    riga["website"] = normalize_company_domain(riga.get("website"))
     if not any(riga.get(k) for k in ("street", "city", "legal_form", "founded", "categoria")):
         return False
     c.execute(SQL_SCHEDA, {"company_id": company_id, "fonte": fonte, **riga})
@@ -951,6 +954,7 @@ def settore_dal_mix(dsn: str) -> dict:
 
 def main() -> int:
     import argparse
+
     from .runner import ATS_DSN
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="nivult.ats.registri_imprese")

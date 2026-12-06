@@ -24,10 +24,11 @@ import argparse
 import logging
 import os
 import time
-from urllib.parse import urlparse
 
 import httpx
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("censimento_workable")
 API = "https://jobs.workable.com/api/v1/jobs"
@@ -38,15 +39,7 @@ PAESI = {"Italy": "IT", "Germany": "DE", "France": "FR", "Spain": "ES", "Netherl
 
 
 def _dominio(sito: str | None) -> str | None:
-    if not sito:
-        return None
-    if not sito.startswith("http"):
-        sito = "https://" + sito
-    host = (urlparse(sito).netloc or "").lower().split(":")[0]
-    host = host.removeprefix("www.")
-    if not host or "." not in host or "workable.com" in host:
-        return None
-    return host
+    return normalize_company_domain(sito)
 
 
 def censisci(paese: str, cli: httpx.Client, max_pagine: int = 500) -> dict[str, str]:

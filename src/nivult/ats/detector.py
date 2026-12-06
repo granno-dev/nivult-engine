@@ -22,13 +22,13 @@ import argparse
 import logging
 import os
 import re
-import sys
 from urllib.parse import urljoin, urlparse
 
 import httpx
 import psycopg
 
 from nivult.ats.registry import REGISTRY
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.detector")
 
@@ -200,9 +200,8 @@ def carica_wikidata(dsn: str, limite: int = 0, estesa: bool = False) -> int:
         with psycopg.connect(dsn) as conn:
             with conn.cursor() as cur:
                 for b in righe:
-                    dominio = urlparse(b["sito"]["value"]).netloc.lower()
-                    dominio = dominio.removeprefix("www.")
-                    if not dominio or "." not in dominio:
+                    dominio = normalize_company_domain(b["sito"]["value"])
+                    if not dominio:
                         continue
                     dip = None
                     if "dip" in b:
@@ -240,9 +239,9 @@ def carica_produzione(dsn: str, dsn_prod: str) -> int:
             righe = cur.fetchall()
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
-            for dominio, nome in righe:
-                dominio = (dominio or "").lower().removeprefix("www.").strip()
-                if not dominio or "." not in dominio:
+            for valore, nome in righe:
+                dominio = normalize_company_domain(valore)
+                if not dominio:
                     continue
                 cur.execute("""
                     INSERT INTO company_domains

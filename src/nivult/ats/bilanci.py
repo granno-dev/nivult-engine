@@ -30,7 +30,6 @@ cio' che si aggancia ai datori che seguiamo.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import re
 import time
@@ -41,6 +40,7 @@ import psycopg
 
 from nivult.ats.jsonld import _dsn
 from nivult.ats.registri_imprese import _colonna_manca, _norm
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.bilanci")
 
@@ -94,9 +94,9 @@ def dominio_emittente(doc: dict) -> str | None:
         host = (urlsplit(t).hostname or "").lower()
         if not host or any(host == h or host.endswith("." + h) for h in _HOST_TASSONOMIA_NO):
             continue
-        host = host[4:] if host.startswith("www.") else host
-        parti = host.split(".")
-        return ".".join(parti[-2:]) if len(parti) >= 2 and parti[-2] not in ("co", "com") else ".".join(parti[-3:])
+        dominio = normalize_company_domain(t)
+        if dominio:
+            return dominio
     return None
 
 

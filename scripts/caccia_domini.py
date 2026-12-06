@@ -22,12 +22,23 @@ Il giudice guarda la home e SEGUE i link che parlano di lavoro (un livello): la 
 sta spesso in fondo, /career-oportunities con il refuso, o /blog/job-family/...
 """
 from __future__ import annotations
-import argparse, difflib, json, os, re, sys, time, urllib.parse, urllib.request
+
+import argparse
 import concurrent.futures as cf
+import difflib
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
 from urllib.parse import urljoin, urlparse
 
 import httpx
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 SEARX = os.environ.get("SEARX_URL", "http://100.119.200.7:8899/search")
 MOTORI_SEARX = os.environ.get("MOTORI_SEARX", "google,yahoo")
@@ -193,10 +204,8 @@ PREFISSI_CARRIERE = re.compile(
 
 
 def radice_sito(d: str) -> str:
-    """Il dominio da SALVARE: senza www. e senza il prefisso «carriere»."""
-    d = (d or "").lower().removeprefix("www.")
-    r = PREFISSI_CARRIERE.sub("", d)
-    return r if "." in r else d
+    """Il dominio aziendale canonico da salvare, o una stringa vuota."""
+    return normalize_company_domain(d) or ""
 
 
 def _etichette(d: str) -> list[str]:
@@ -599,9 +608,9 @@ def main() -> int:
             for cid, plat, slug, nome, paese, wds, wdi in righe:
                 dom_email = ""
                 for (d,) in c.execute(SQL_EMAIL, (plat, slug)).fetchall():
-                    if d and not NON_AZIENDA.search(d) and not re.search(
-                            r"(gmail|googlemail|hotmail|outlook|yahoo|icloud|libero|web\.de|gmx|protonmail|aol)\.", d):
-                        dom_email = d
+                    dominio = normalize_company_domain(d)
+                    if dominio:
+                        dom_email = dominio
                         break
                 lavoro.append((cid, plat, slug, nome, paese, wds, wdi, dom_email))
 

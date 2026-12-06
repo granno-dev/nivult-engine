@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 
 import psycopg
 
+from nivult.domain_guard import normalize_company_domain
+
 log = logging.getLogger("nivult.ats.riscoperta")
 
 # host che appartengono agli ATS/board, non ai datori: da scartare
@@ -64,23 +66,7 @@ _PREFISSI = ("www.", "careers.", "career.", "jobs.", "job.", "work.",
 
 def _radice(host: str) -> str | None:
     """careers.dhl.com -> dhl.com; jobs.bbc.co.uk -> bbc.co.uk."""
-    h = (host or "").lower().strip(".")
-    if not h or "." not in h or _ATS_HOST.search(h):
-        return None
-    for p in _PREFISSI:
-        if h.startswith(p):
-            h = h[len(p):]
-            break
-    parti = h.split(".")
-    if len(parti) < 2:
-        return None
-    if ".".join(parti[-2:]) in _TLD2 and len(parti) >= 3:
-        dominio = ".".join(parti[-3:])
-    else:
-        dominio = ".".join(parti[-2:])
-    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]+\.[a-z]{2,}", dominio):
-        return None
-    return dominio
+    return normalize_company_domain(host)
 
 
 def riscopri(dsn: str) -> dict:

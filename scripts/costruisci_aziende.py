@@ -12,8 +12,15 @@ company_id. Copre il 95,1% delle offerte attive.
   ATS_DATABASE_URL=... python costruisci_aziende.py [--solo-tecnologie]
 """
 from __future__ import annotations
-import argparse, os, sys, time
+
+import argparse
+import os
+import sys
+import time
+
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 DICHIARATO = """coalesce(j.raw #>> '{hiringOrganization,name}',
                          j.raw #>> '{company,name}',
@@ -172,6 +179,22 @@ UPDATE aziende_vendibili v
 """
 
 
+def _normalizza_domini(c) -> None:
+    righe = c.execute(
+        "SELECT company_id, dominio FROM aziende_vendibili WHERE dominio IS NOT NULL"
+    ).fetchall()
+    aggiornate = [
+        (normalize_company_domain(dominio), company_id)
+        for company_id, dominio in righe
+        if normalize_company_domain(dominio) != dominio
+    ]
+    if aggiornate:
+        c.executemany(
+            "UPDATE aziende_vendibili SET dominio=%s WHERE company_id=%s",
+            aggiornate,
+        )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--solo-tecnologie", action="store_true")
@@ -184,6 +207,7 @@ def main() -> int:
         if not a.solo_tecnologie:
             t = time.time()
             n = c.execute(ANAGRAFICA).rowcount
+            _normalizza_domini(c)
             print(f"anagrafica: {n:,} aziende in {time.time()-t:.0f}s", flush=True)
         # Un'azienda che ha perso tutte le offerte esce dalla tabella. L'INSERT
         # sopra tocca solo chi ne ha ancora, quindi da solo lascerebbe righe vecchie

@@ -27,10 +27,11 @@ import os
 import re
 import sys
 import time
-from urllib.parse import urlparse
 
 import httpx
 import psycopg
+
+from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.fantastic_domini")
 
@@ -74,21 +75,7 @@ def _tenant(source: str, slug: str | None, dominio: str) -> tuple[str, str] | No
 
 def _dominio_azienda(url: str | None) -> str | None:
     """www.gfn.de -> gfn.de. Niente da organization_url assente o rotta."""
-    if not url or "://" not in url:
-        return None
-    try:
-        host = urlparse(url).netloc.lower().split(":")[0]
-    except ValueError:
-        return None   # URL deforme («Invalid IPv6 URL» misurato il 26/09)
-    if host.startswith("www."):
-        host = host[4:]
-    # i domini delle piattaforme non sono domini d'azienda
-    if not host or host.endswith(("join.com", "jobs.personio.com",
-                                  "myworkdayjobs.com", "oraclecloud.com",
-                                  "icims.com", "greenhouse.io",
-                                  "lever.co", "ashbyhq.com")):
-        return None
-    return host
+    return normalize_company_domain(url)
 
 
 def raccolta(key: str) -> list[dict]:
