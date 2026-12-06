@@ -339,6 +339,10 @@ def test_zero_click_company_name_and_portal_quality(company, source, valid):
     }) is valid
 
 
+def test_demo_domain_blocklist_excludes_metrobyt_mobile():
+    assert "metrobyt-mobile.com" in dati.DEMO_DOMAIN_BLOCKLIST
+
+
 def test_zero_click_requires_real_raw_logo():
     row = {
         "company": "Acme", "domain": "acme.com", "headquarters_country": "US",

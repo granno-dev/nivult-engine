@@ -551,7 +551,9 @@ def test_dry_run_backfill_non_persiste_stato_gate_analyze_o_drain(monkeypatch):
             return None, 1
         if "SELECT min(limite)" in sql:
             return {"upper": NOW}, 1
-        if "SELECT max(id)" in sql:
+        if "SELECT id AS watermark" in sql:
+            assert "ORDER BY id DESC LIMIT 1" in sql
+            assert "max(id)" not in sql
             return {"watermark": None}, 1
         return None
 
