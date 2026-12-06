@@ -1199,7 +1199,8 @@ DEMO_DOMAIN_BLOCKLIST = frozenset({
     "findmeagoodjob.co.uk", "glassdoor.com", "gov.sg", "indeed.com", "jobtarget.com",
     "linkedin.com", "mycareersfuture.gov.sg", "pole-emploi.fr", "francetravail.fr",
     "ziprecruiter.com", "greenhouse.io", "lever.co", "workday.com", "ashbyhq.com",
-    "smartrecruiters.com", "icims.com", "bamboohr.com", "recruitee.com", "personio.de",
+    "metrobyt-mobile.com", "smartrecruiters.com", "icims.com", "bamboohr.com",
+    "recruitee.com", "personio.de",
     "teamtailor.com", "taleo.net", "jobvite.com", "breezy.hr", "jazzhr.com",
 })
 DEMO_STAFFING_MARKERS = (

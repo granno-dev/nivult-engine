@@ -137,9 +137,10 @@ def _stato_backfill(conn, catalogo: Catalogo, *, apply: bool, stats: dict):
         return corrente
     upper = _upper_sicuro(conn)
     row = conn.execute(
-        "SELECT max(id) AS watermark FROM ats_jobs WHERE expired_at IS NULL",
+        "SELECT id AS watermark FROM ats_jobs WHERE expired_at IS NULL "
+        "ORDER BY id DESC LIMIT 1",
     ).fetchone()
-    watermark = row["watermark"]
+    watermark = row["watermark"] if row else None
     if not apply:
         return {
             "singleton": True, "catalog_hash": catalogo.catalog_hash,
