@@ -423,6 +423,9 @@ def _execute_no_transaction(conn: psycopg.Connection, m: Migration) -> None:
             return
         except psycopg.Error:
             conn.rollback()
+            if statement:
+                excerpt = " ".join(statement.split())[:120]
+                print(f"  {m.label}: statement fallito: {excerpt}", file=sys.stderr)
             if attempt == 2:
                 raise
             print(f"\n  {m.label}: tentativo {attempt} fallito; "

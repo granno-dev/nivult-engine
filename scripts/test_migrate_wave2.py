@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from nivult import migrate
@@ -39,6 +40,39 @@ def test_no_transaction_richiede_autocommit():
     migration = migrate.Migration(1, "test", Path("x"), "SELECT 1", "", False, None)
     with pytest.raises(RuntimeError, match="autocommit=True"):
         migrate._execute_no_transaction(Conn(), migration)
+
+
+def test_no_transaction_riporta_statement_normalizzato(capsys):
+    class Cursor:
+        def __init__(self):
+            self.closed = False
+
+        def execute(self, sql, params=None):
+            raise psycopg.OperationalError("errore sintetico")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Conn:
+        autocommit = True
+
+        def cursor(self):
+            return Cursor()
+
+        def rollback(self):
+            pass
+
+    sql = "SELECT 1" + " /* " + "x" * 150 + " */"
+    migration = migrate.Migration(1, "diagnostica", Path("x"), sql, "", False, None)
+    with pytest.raises(psycopg.OperationalError):
+        migrate._execute_no_transaction(Conn(), migration)
+    excerpt = " ".join(sql.split())[:120]
+    errors = capsys.readouterr().err
+    assert errors.count(f"statement fallito: {excerpt}") == 2
+    assert len(excerpt) == 120
 
 
 def test_indice_invalido_viene_eliminato_prima_della_ricostruzione():
