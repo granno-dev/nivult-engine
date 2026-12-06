@@ -9,8 +9,8 @@ from nivult import migrate
 from nivult.ats.company_claims import Claim, claims_from_ats
 from nivult.ats.company_golden import build_golden
 from nivult.ats.company_resolution import Subject, resolve_subjects, subjects_from_ats_rows
+from nivult.ats.company_sync import MergeGraphError, sync_build
 from nivult.ats.company_sync import merge_companies as apply_merges
-from nivult.ats.company_sync import sync_build
 
 DSN = os.environ.get("NIVULT_TEST_ATS_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="richiede PostgreSQL ATS isolato esplicito")
@@ -262,3 +262,83 @@ def test_merge_preserves_old_entity_and_is_idempotent(db):
     ).fetchone() == ("merged", new_id)
 
     assert apply_merges(db, {})["written"] == 0
+
+
+GRAPH_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+GRAPH_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+GRAPH_C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+
+def _active_golden(conn, *golden_ids):
+    for golden_id in golden_ids:
+        conn.execute(
+            "INSERT INTO companies_golden "
+            "(golden_id, canonical_key, status, builder_version, content_hash, built_at) "
+            "VALUES (%s, %s, 'active', 'test', repeat('a', 64), now())",
+            (golden_id, golden_id),
+        )
+
+
+def test_two_node_cycle_is_blocked_without_state_corruption(db):
+    _active_golden(db, GRAPH_A, GRAPH_B)
+    assert apply_merges(db, {GRAPH_A: GRAPH_B})["written"] == 1
+    with pytest.raises(MergeGraphError, match="ciclo merged_into"):
+        apply_merges(db, {GRAPH_B: GRAPH_A})
+    assert db.execute(
+        "SELECT status, merged_into FROM companies_golden WHERE golden_id=%s",
+        (GRAPH_B,),
+    ).fetchone() == ("active", None)
+    assert db.execute(
+        "SELECT merged_into::text FROM companies_golden WHERE golden_id=%s",
+        (GRAPH_A,),
+    ).fetchone()[0] == GRAPH_B
+
+
+def test_three_node_cycle_is_blocked_without_state_corruption(db):
+    _active_golden(db, GRAPH_A, GRAPH_B, GRAPH_C)
+    assert apply_merges(db, {GRAPH_A: GRAPH_B, GRAPH_B: GRAPH_C})["written"] == 2
+    with pytest.raises(MergeGraphError, match="ciclo merged_into"):
+        apply_merges(db, {GRAPH_C: GRAPH_A})
+    assert db.execute(
+        "SELECT status, merged_into FROM companies_golden WHERE golden_id=%s",
+        (GRAPH_C,),
+    ).fetchone() == ("active", None)
+    assert db.execute(
+        "SELECT golden_id::text, merged_into::text FROM companies_golden "
+        "WHERE golden_id IN (%s, %s) ORDER BY golden_id",
+        (GRAPH_A, GRAPH_B),
+    ).fetchall() == [(GRAPH_A, GRAPH_C), (GRAPH_B, GRAPH_C)]
+
+
+def test_merge_path_is_compressed_single_hop_and_rerun_is_noop(db):
+    _active_golden(db, GRAPH_A, GRAPH_B, GRAPH_C)
+    assert apply_merges(db, {GRAPH_A: GRAPH_B})["written"] == 1
+    compressed = apply_merges(db, {GRAPH_B: GRAPH_C})
+    assert compressed["written"] == 2
+    assert db.execute(
+        "SELECT golden_id::text, merged_into::text FROM companies_golden "
+        "WHERE golden_id IN (%s, %s) ORDER BY golden_id",
+        (GRAPH_A, GRAPH_B),
+    ).fetchall() == [(GRAPH_A, GRAPH_C), (GRAPH_B, GRAPH_C)]
+    assert db.execute(
+        "SELECT status, merged_into FROM companies_golden WHERE golden_id=%s",
+        (GRAPH_C,),
+    ).fetchone() == ("active", None)
+    timestamps = db.execute(
+        "SELECT golden_id, updated_at FROM companies_golden "
+        "WHERE golden_id IN (%s, %s) ORDER BY golden_id",
+        (GRAPH_A, GRAPH_B),
+    ).fetchall()
+
+    rerun = apply_merges(db, {GRAPH_B: GRAPH_C})
+    assert rerun["written"] == 0
+    assert db.execute(
+        "SELECT golden_id, updated_at FROM companies_golden "
+        "WHERE golden_id IN (%s, %s) ORDER BY golden_id",
+        (GRAPH_A, GRAPH_B),
+    ).fetchall() == timestamps
+    assert db.execute(
+        "SELECT count(*) FROM companies_golden AS source "
+        "JOIN companies_golden AS target ON source.merged_into = target.golden_id "
+        "WHERE target.status = 'merged' OR target.merged_into IS NOT NULL"
+    ).fetchone()[0] == 0

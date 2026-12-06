@@ -142,17 +142,93 @@ def sync_golden(conn, golden: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     return _stats(rows, written)
 
 
-def merge_companies(conn, merges: Mapping[str, str]) -> dict[str, int]:
+class MergeGraphError(ValueError):
+    pass
+
+
+def _prepare_merge_graph(
+    conn,
+    merges: Mapping[str, str],
+    golden: Iterable[Mapping[str, Any]] = (),
+) -> dict[str, str]:
+    requested = dict(merges)
+    for old, new in requested.items():
+        if old == new:
+            raise MergeGraphError(f"self-merge non consentito: {old}")
+    graph: dict[str, str] = {}
+    status: dict[str, str] = {}
+    for golden_id, current_status, merged_into in conn.execute(
+        "SELECT golden_id, status, merged_into FROM companies_golden"
+    ):
+        node = str(golden_id)
+        status[node] = current_status
+        if merged_into is not None:
+            graph[node] = str(merged_into)
+    for row in golden:
+        node = str(row["golden_id"])
+        status[node] = str(row["status"])
+        if row.get("merged_into") is not None:
+            graph[node] = str(row["merged_into"])
+        else:
+            graph.pop(node, None)
+    missing = [
+        node
+        for node in {*requested, *requested.values()}
+        if node not in status
+    ]
+    if missing:
+        raise MergeGraphError(f"entità assenti nel grafo di merge: {sorted(missing)}")
+    graph.update(requested)
+    for node in requested:
+        status[node] = "merged"
+
+    done: set[str] = set()
+    for start in sorted({*graph, *graph.values(), *status}):
+        if start in done:
+            continue
+        path: list[str] = []
+        positions: dict[str, int] = {}
+        node = start
+        while node in graph and node not in done:
+            if node in positions:
+                cycle = [*path[positions[node]:], node]
+                raise MergeGraphError("ciclo merged_into: " + " -> ".join(cycle))
+            positions[node] = len(path)
+            path.append(node)
+            node = graph[node]
+        if node in positions:
+            cycle = [*path[positions[node]:], node]
+            raise MergeGraphError("ciclo merged_into: " + " -> ".join(cycle))
+        if status.get(node) == "merged":
+            raise MergeGraphError(f"radice merged senza target attivo: {node}")
+        done.update(path)
+
+    compressed: dict[str, str] = {}
+    for start in sorted(graph):
+        node = start
+        seen: set[str] = set()
+        while node in graph:
+            if node in seen:
+                raise MergeGraphError(f"ciclo merged_into da {start}")
+            seen.add(node)
+            node = graph[node]
+        if status.get(node) == "merged":
+            raise MergeGraphError(f"radice merged senza target attivo: {node}")
+        if start != node:
+            compressed[start] = node
+    return compressed
+
+
+def _apply_merge_graph(conn, merges: Mapping[str, str]) -> dict[str, int]:
     rows = _dedupe(
         (
             {"old_golden_id": old, "new_golden_id": new}
             for old, new in merges.items()
-            if old != new
         ),
         ("old_golden_id",),
     )
     columns = ("old_golden_id", "new_golden_id")
-    with conn.transaction(), conn.cursor() as cur:
+    with conn.cursor() as cur:
         temp = f"tmp_company_merges_{uuid.uuid4().hex}"
         cur.execute(f"""
             CREATE TEMP TABLE {temp} (
@@ -171,15 +247,22 @@ def merge_companies(conn, merges: Mapping[str, str]) -> dict[str, int]:
                    updated_at = now()
               FROM {temp} AS staging
              WHERE old.golden_id = staging.old_golden_id
-               AND old.golden_id <> staging.new_golden_id
                AND EXISTS (
                    SELECT 1 FROM companies_golden AS target
                     WHERE target.golden_id = staging.new_golden_id
+                      AND target.status <> 'merged'
+                      AND target.merged_into IS NULL
                )
                AND (old.status, old.merged_into)
                    IS DISTINCT FROM ('merged', staging.new_golden_id)
         """).rowcount
     return _stats(rows, written)
+
+
+def merge_companies(conn, merges: Mapping[str, str]) -> dict[str, int]:
+    with conn.transaction():
+        compressed = _prepare_merge_graph(conn, merges)
+        return _apply_merge_graph(conn, compressed)
 
 
 def sync_members(conn, members: Iterable[Mapping[str, Any]]) -> dict[str, int]:
@@ -226,16 +309,18 @@ def sync_domain_policies(conn, policies: Iterable[Mapping[str, Any]]) -> dict[st
 
 def sync_build(conn, build: BuildResult, *, claims: Iterable[Mapping[str, Any]] = ()) -> dict[str, dict[str, int]]:
     golden = [dict(row) for row in build.golden]
-    for row in golden:
-        old_id = str(row["golden_id"])
-        if old_id in build.merges:
-            row["status"] = "merged"
-            row["merged_into"] = build.merges[old_id]
-    stats = {
-        "claims": sync_claims(conn, claims),
-        "golden": sync_golden(conn, golden),
-        "merges": merge_companies(conn, build.merges),
-        "members": sync_members(conn, build.members),
-        "domain_policies": sync_domain_policies(conn, build.domain_policies),
-    }
+    with conn.transaction():
+        compressed = _prepare_merge_graph(conn, build.merges, golden)
+        for row in golden:
+            old_id = str(row["golden_id"])
+            if old_id in compressed:
+                row["status"] = "merged"
+                row["merged_into"] = compressed[old_id]
+        stats = {
+            "claims": sync_claims(conn, claims),
+            "golden": sync_golden(conn, golden),
+            "merges": _apply_merge_graph(conn, compressed),
+            "members": sync_members(conn, build.members),
+            "domain_policies": sync_domain_policies(conn, build.domain_policies),
+        }
     return stats
