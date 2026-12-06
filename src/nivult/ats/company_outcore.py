@@ -161,6 +161,10 @@ def _write_claims(
             WHEN value_type='date' THEN to_json(CAST(date_value AS VARCHAR))
             ELSE to_json(text_value) END AS value_json
             FROM normalized
+        ), selected AS (
+          SELECT encoded.*,COALESCE(r.priority,0) AS priority
+            FROM encoded LEFT JOIN priority_rules r
+              ON r.attribute=encoded.attribute AND r.family=?
         )
         SELECT nivult_uuid5(concat_ws(chr(31), 'claim', entity_key, attribute, source,
                                       source_record_id,
@@ -172,8 +176,7 @@ def _write_claims(
                number_value AS value_num, date_value AS value_date,
                NULL AS value_bool, source, source_record_id, ? AS source_snapshot,
                'active' AS status, ? AS verification,
-               COALESCE((SELECT priority FROM priority_rules r
-                          WHERE r.attribute=encoded.attribute AND r.family=?), 0) AS priority,
+               priority,
                0.0 AS confidence, 100 AS completeness,
                try_cast(observed_at AS TIMESTAMP) AS observed_at,
                current_timestamp AS ingested_at, ? AS normalization_version,
@@ -184,14 +187,16 @@ def _write_claims(
                         WHEN ? IN ('ats') THEN 'self_declared' ELSE 'group' END)
                  WHEN attribute='founded_date' AND ?='pdl' THEN json_object('precision','year')
                  ELSE json_object() END AS evidence
-          FROM encoded
-    """, [snapshot, verification, family, NORMALIZATION_VERSION, family, family, source])
+          FROM selected
+    """, [family, snapshot, verification, NORMALIZATION_VERSION, family, family, source])
 
 
-def _create_sources(con, paths: dict[str, str], scope: str) -> None:
+def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     for name, path in paths.items():
         con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
     _create_lookups(con, paths)
+    if log:
+        log("domains", con.execute("SELECT count(*) FROM domain_lookup").fetchone()[0])
     linked_domain = "d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
     linked_lei = "s.lei IN (SELECT lei FROM lei_norm WHERE lei IS NOT NULL)"
     linked_scope = f"({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else "TRUE"
@@ -299,6 +304,8 @@ def _create_sources(con, paths: dict[str, str], scope: str) -> None:
                       ("legal_name", "s.nome"), ("hq_country", "s.paese"),
                       ("headcount", "s.dipendenti"),
                   ], where=linked_scope, snapshot="postgres:bilanci")
+    if log:
+        log("claims", con.execute("SELECT count(*) FROM company_claims").fetchone()[0])
 
 
 def _create_parquet_claims(con, path: str, scope: str) -> None:
@@ -496,7 +503,9 @@ def _insert_resolution(con, resolution) -> None:
     )
 
 
-def _create_golden(con) -> None:
+def _create_golden(con, golden_batch_size: int = 50000) -> None:
+    if golden_batch_size < 0:
+        raise ValueError("golden_batch_size deve essere >= 0")
     con.execute("CREATE TABLE golden_batch (golden_id UUID)")
     winners_sql = """
         WITH eligible AS (
@@ -506,16 +515,33 @@ def _create_golden(con) -> None:
              AND c.normalization_version=? AND c.value_type <> 'null'
              AND (c.value_text IS NULL OR trim(c.value_text) <> '')
              AND m.golden_id IN (SELECT golden_id FROM golden_batch)
+        ), ranked AS (
+          SELECT *,struct_pack(
+            priority:=-(CASE WHEN source='steward' THEN 32767 ELSE priority END),
+            verification:=-(CASE verification WHEN 'steward' THEN 100
+              WHEN 'registry_verified' THEN 80 WHEN 'domain_verified' THEN 70
+              WHEN 'source_verified' THEN 60 ELSE 10 END),
+            completeness:=-completeness,
+            observed_at:=-coalesce(epoch_us(observed_at),-9223372036854775807),
+            source_record_id:=source_record_id,value_hash:=value_hash
+          ) AS sort_key
+          FROM eligible
         )
-        SELECT * FROM eligible
-        QUALIFY row_number() OVER(
-          PARTITION BY golden_id,attribute
-          ORDER BY CASE WHEN source='steward' THEN 32767 ELSE priority END DESC,
-            CASE verification WHEN 'steward' THEN 100 WHEN 'registry_verified' THEN 80
-              WHEN 'domain_verified' THEN 70 WHEN 'source_verified' THEN 60 ELSE 10 END DESC,
-            completeness DESC, observed_at DESC NULLS LAST,
-            source_record_id ASC, value_hash ASC
-        )=1
+        SELECT golden_id,attribute,
+          arg_min(claim_id,sort_key) AS claim_id,
+          arg_min(value_type,sort_key) AS value_type,
+          arg_min(value_text,sort_key) AS value_text,
+          arg_min(value_num,sort_key) AS value_num,
+          arg_min(value_date,sort_key) AS value_date,
+          arg_min(observed_at,sort_key) AS observed_at,
+          arg_min(source,sort_key) AS source,
+          arg_min(source_record_id,sort_key) AS source_record_id,
+          arg_min(priority,sort_key) AS priority,
+          arg_min(verification,sort_key) AS verification,
+          arg_min(completeness,sort_key) AS completeness,
+          arg_min(value_hash,sort_key) AS value_hash,
+          arg_min(evidence,sort_key) AS evidence
+          FROM ranked GROUP BY golden_id,attribute
     """
     con.execute(
         "CREATE TABLE golden_winners AS " + winners_sql,
@@ -575,16 +601,19 @@ def _create_golden(con) -> None:
         "CREATE TABLE companies_golden AS " + golden_sql,
         [NORMALIZATION_VERSION],
     )
+    batch_size = golden_batch_size or max(
+        con.execute("SELECT count(*) FROM entities").fetchone()[0], 1
+    )
     last_id = None
     while True:
         if last_id is None:
             batch = con.execute(
-                "SELECT golden_id FROM entities ORDER BY golden_id LIMIT 500"
+                f"SELECT golden_id FROM entities ORDER BY golden_id LIMIT {batch_size}"
             ).fetchall()
         else:
             batch = con.execute(
                 "SELECT golden_id FROM entities WHERE golden_id > ? "
-                "ORDER BY golden_id LIMIT 500",
+                f"ORDER BY golden_id LIMIT {batch_size}",
                 [last_id],
             ).fetchall()
         if not batch:
@@ -615,7 +644,8 @@ def _create_golden(con) -> None:
     """)
 
 
-def _report(con, scope: str, pdl_parquet: str | None, dry_run: bool, settings: dict[str, Any]) -> dict[str, Any]:
+def _report(con, scope: str, pdl_parquet: str | None, dry_run: bool, settings: dict[str, Any],
+            limit_tenants: int | None = None) -> dict[str, Any]:
     golden = con.execute("""
         SELECT count(*) FILTER (WHERE status IN ('active','quarantined')) AS total,
                count(*) FILTER (WHERE status='active') AS active,
@@ -667,7 +697,7 @@ def _report(con, scope: str, pdl_parquet: str | None, dry_run: bool, settings: d
         "input": {
             "ats_companies": tenants, "claims": claims,
             "claims_by_source": dict(source_claims), "pdl_parquet": pdl_parquet,
-            "scope": scope,
+            "scope": scope, "limit_tenants": limit_tenants,
         },
         "golden": {
             "total": golden[0], "active": golden[1], "quarantined": golden[2],
@@ -718,51 +748,61 @@ def _legacy_diff(con) -> dict[str, Any]:
             SELECT count(*) FROM {table} l JOIN members m
               ON m.ats_company_id=try_cast(l.company_id AS UUID) AND m.link_status='active'
         """).fetchone()[0]
+        values = ", ".join(
+            f"('{field}',CAST(l.{legacy_column} AS VARCHAR),CAST(g.{field} AS VARCHAR))"
+            for field, legacy_column in mapping.items()
+        )
+        con.execute("DROP TABLE IF EXISTS diff_pair")
+        con.execute(f"""
+            CREATE TABLE diff_pair AS
+            SELECT l.company_id,v.field,
+                   nullif(trim(CAST(v.legacy_value AS VARCHAR)),'') AS legacy_value,
+                   nullif(trim(CAST(v.shadow_value AS VARCHAR)),'') AS shadow_value
+              FROM {table} l
+              JOIN members m
+                ON m.ats_company_id=try_cast(l.company_id AS UUID) AND m.link_status='active'
+              JOIN companies_golden g ON g.golden_id=m.golden_id
+              CROSS JOIN LATERAL (VALUES {values})
+                AS v(field,legacy_value,shadow_value)
+        """)
+        rows = con.execute("""
+            SELECT field,
+                   count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
+                   count(*) FILTER (WHERE legacy_value=shadow_value
+                     AND legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
+                   count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                     AND legacy_value IS DISTINCT FROM shadow_value),
+                   count(*) FILTER (WHERE legacy_value IS NULL),
+                   count(*) FILTER (WHERE shadow_value IS NULL),
+                   arg_min(company_id,company_id) FILTER (
+                     WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                       AND legacy_value IS DISTINCT FROM shadow_value),
+                   arg_min(legacy_value,company_id) FILTER (
+                     WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                       AND legacy_value IS DISTINCT FROM shadow_value),
+                   arg_min(shadow_value,company_id) FILTER (
+                     WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
+                       AND legacy_value IS DISTINCT FROM shadow_value)
+              FROM diff_pair GROUP BY field ORDER BY field
+        """).fetchall()
         fields = {}
         top = []
-        for field, legacy_column in mapping.items():
-            before = f"nullif(trim(CAST(l.{legacy_column} AS VARCHAR)),'')"
-            after = f"nullif(trim(CAST(g.{field} AS VARCHAR)),'')"
-            con.execute("DROP TABLE IF EXISTS diff_pair")
-            con.execute(f"""
-                CREATE TABLE diff_pair AS
-                SELECT l.company_id,{before} AS legacy_value,{after} AS shadow_value
-                  FROM {table} l JOIN members m
-                    ON m.ats_company_id=try_cast(l.company_id AS UUID) AND m.link_status='active'
-                  JOIN companies_golden g ON g.golden_id=m.golden_id
-            """)
-            row = con.execute("""
-                SELECT count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
-                       count(*) FILTER (WHERE legacy_value=shadow_value
-                         AND legacy_value IS NOT NULL AND shadow_value IS NOT NULL),
-                       count(*) FILTER (WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
-                         AND legacy_value<>shadow_value),
-                       count(*) FILTER (WHERE legacy_value IS NULL),
-                       count(*) FILTER (WHERE shadow_value IS NULL)
-                  FROM diff_pair
-            """).fetchone()
+        for row in rows:
+            field = row[0]
             fields[field] = {
-                "compared": row[0], "matches": row[1], "different": row[2],
-                "missing_legacy": row[3], "missing_shadow": row[4],
+                "compared": row[1], "matches": row[2], "different": row[3],
+                "missing_legacy": row[4], "missing_shadow": row[5],
             }
-            top.extend(con.execute("""
-                SELECT ?,arg_min(company_id,company_id),?,
-                       arg_min(legacy_value,company_id),arg_min(shadow_value,company_id)
-                  FROM diff_pair
-                 WHERE legacy_value IS NOT NULL AND shadow_value IS NOT NULL
-                   AND legacy_value<>shadow_value
-                HAVING count(*) > 0
-            """, [projection, field]).fetchall())
-            con.execute("DROP TABLE diff_pair")
-        top.sort(key=lambda row: (row[0], row[2], str(row[1])))
+            if row[6] is not None:
+                top.append({
+                    "projection": projection, "company_id": str(row[6]), "field": field,
+                    "legacy": row[7], "shadow": row[8],
+                })
+        top.sort(key=lambda row: (row["projection"], row["field"], row["company_id"]))
         output[projection] = {
-            "linked": linked, "fields": fields,
-            "top_differences": [
-                {"projection": row[0], "company_id": str(row[1]), "field": row[2],
-                 "legacy": row[3], "shadow": row[4]}
-                for row in top[:10]
-            ],
+            "linked": linked, "fields": fields, "top_differences": top[:10],
         }
+        con.execute("DROP TABLE diff_pair")
     return output
 
 
@@ -777,7 +817,8 @@ def _export(con, table: str, columns: tuple[str, ...], path: Path, order: str) -
 
 def run_outcore(
     ats_dsn: str, *, paths: dict[str, str], work: Path, pdl_parquet: str | None,
-    dry_run: bool, scope: str, config,
+    dry_run: bool, scope: str, config, golden_batch_size: int = 50000,
+    limit_tenants: int | None = None, log=None,
 ) -> dict[str, Any]:
     from .company_shadow import configure_duckdb
 
@@ -797,15 +838,24 @@ def run_outcore(
         """)
         con.execute("CREATE TABLE company_claims AS SELECT * FROM company_claims_template LIMIT 0")
         con.execute("DROP TABLE company_claims_template")
-        _create_sources(con, paths, scope)
+        _create_sources(con, paths, scope, log=log)
         if pdl_parquet:
             _create_parquet_claims(con, pdl_parquet, scope)
+            if log:
+                log("claims", con.execute("SELECT count(*) FROM company_claims").fetchone()[0])
         resolution = _resolution(con, scope)
+        if log:
+            log("resolution", len(resolution.entities))
         _insert_resolution(con, resolution)
         del resolution
         gc.collect()
-        _create_golden(con)
-        report = _report(con, scope, pdl_parquet, dry_run, settings)
+        _create_golden(con, golden_batch_size=golden_batch_size)
+        if log:
+            log("golden", con.execute("SELECT count(*) FROM companies_golden").fetchone()[0])
+            log("diff")
+        report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
+        if log:
+            log("report", report["input"]["claims"])
         exports = {}
         for name, table, columns, order in (
             ("claims", "company_claims", _claim_columns(), "entity_key,attribute,source,source_record_id,value_hash"),
@@ -822,6 +872,8 @@ def run_outcore(
             name: {"input": 0, "written": 0, "unchanged": 0}
             for name in ("claims", "golden", "merges", "members", "domain_policies")
         }
+    if log:
+        log("write", report["input"]["claims"])
     return report
 
 

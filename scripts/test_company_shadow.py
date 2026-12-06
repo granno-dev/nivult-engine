@@ -155,7 +155,8 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
         "--duckdb-temp-dir", str(duckdb_parent),
         "--duckdb-max-temp-size", "1GB",
     ]) == 0
-    dry = json.loads(capsys.readouterr().out)
+    dry = json.loads(dry_report_path.read_text())
+    assert "Shadow dry-run completato" in capsys.readouterr().out
     assert dry == json.loads(dry_report_path.read_text())
     assert dry["dry_run"] is True
     assert dry["input"]["ats_companies"] == 4
@@ -202,7 +203,8 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
         "--pdl-parquet", str(pdl_path),
         "--report-json", str(real_report_path),
     ]) == 0
-    first = json.loads(capsys.readouterr().out)
+    first = json.loads(real_report_path.read_text())
+    assert "Shadow run completato" in capsys.readouterr().out
     assert first["writes"]["golden"]["written"] == 2
     assert first["writes"]["members"]["written"] == 5
     assert first["writes"]["domain_policies"]["written"] == 2
@@ -239,3 +241,32 @@ def test_duckdb_settings_applied_to_connection(tmp_path):
         assert "MiB" in con.execute(
             "SELECT current_setting('max_temp_directory_size')"
         ).fetchone()[0]
+
+
+def test_atomic_output_limit_tenants_and_phase_logs(migrated, tmp_path, capsys):
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        _seed(conn)
+    output = tmp_path / "report.json"
+    log_file = tmp_path / "phases.jsonl"
+    assert main([
+        "--ats-dsn", DSN, "--dry-run", "--output", str(output),
+        "--limit-tenants", "1", "--golden-batch-size", "0",
+        "--log-file", str(log_file),
+    ]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("Shadow dry-run completato:")
+    assert not captured.out.lstrip().startswith("{")
+    report = json.loads(output.read_text())
+    assert report["input"]["ats_companies"] == 1
+    assert report["input"]["limit_tenants"] == 1
+    assert report["golden"]["total"] == 1
+    assert not list(tmp_path.glob("report.json.*.tmp"))
+    phases = {
+        json.loads(line)["phase"]
+        for line in log_file.read_text().splitlines()
+    }
+    assert {"extract", "domains", "claims", "resolution", "golden", "diff", "report", "write"} <= phases
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        assert set(_new_counts(conn).values()) == {0}
+        _clean(conn)

@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
+import math
 import os
 import re
+import sys
 import tempfile
+import time
+import traceback
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import duckdb
 import psycopg
@@ -94,6 +101,44 @@ class DuckDBConfig:
     max_temp_size: str = "10GB"
 
 
+def _safe_stream_write(stream, text: str) -> None:
+    try:
+        stream.write(text)
+        stream.flush()
+    except (BrokenPipeError, ValueError):
+        try:
+            null_fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null_fd, stream.fileno())
+            os.close(null_fd)
+        except (OSError, ValueError):
+            pass
+
+
+class PhaseLogger:
+    def __init__(self, path: str | None = None):
+        self.previous = time.monotonic()
+        self.path = path
+
+    def log(self, phase: str, rows: int | None = None) -> None:
+        now = time.monotonic()
+        record = {
+            "timestamp": dt.datetime.now(dt.UTC).isoformat(),
+            "phase": phase,
+            "elapsed_s": round(now - self.previous, 3),
+            "rows": rows,
+        }
+        self.previous = now
+        rendered = json.dumps(record, ensure_ascii=False) + "\n"
+        _safe_stream_write(sys.stderr, rendered)
+        if self.path:
+            with open(self.path, "a", encoding="utf-8") as output:
+                output.write(rendered)
+                output.flush()
+
+    def close(self) -> None:
+        pass
+
+
 def _size(value: str) -> str:
     if not re.fullmatch(r"[1-9][0-9]*(?:B|KB|MB|GB|TB)", value):
         raise ValueError(f"limite DuckDB non valido: {value}")
@@ -135,12 +180,20 @@ def _copy_query(cur, query: str, path: Path) -> None:
             output.write(block)
 
 
-def extract_postgres_to_disk(ats_dsn: str, directory: str | Path) -> dict[str, str]:
+def extract_postgres_to_disk(
+    ats_dsn: str,
+    directory: str | Path,
+    limit_tenants: int | None = None,
+) -> dict[str, str]:
+    if limit_tenants is not None and limit_tenants < 1:
+        raise ValueError("limit_tenants deve essere positivo")
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
     paths = {}
     with psycopg.connect(ats_dsn) as conn, conn.cursor() as cur:
         for name, query in EXPORT_QUERIES.items():
+            if name == "ats_companies" and limit_tenants is not None:
+                query = f"{query} ORDER BY id LIMIT {limit_tenants}"
             path = target / f"{name}.csv"
             _copy_query(cur, query, path)
             paths[name] = str(path)
@@ -571,7 +624,8 @@ def run_shadow(
     ats_dsn: str, *, pdl_parquet: str | None = None, dry_run: bool = False,
     scope: str = "ats-linked", duckdb_memory_limit: str = "2GB",
     duckdb_threads: int = 4, duckdb_temp_dir: str | None = None,
-    duckdb_max_temp_size: str = "10GB",
+    duckdb_max_temp_size: str = "10GB", golden_batch_size: int = 50000,
+    limit_tenants: int | None = None, log_file: str | None = None,
 ) -> dict[str, Any]:
     from .company_outcore import run_outcore
 
@@ -579,17 +633,68 @@ def run_shadow(
         raise ValueError("scope deve essere ats-linked o all")
     if duckdb_temp_dir:
         Path(duckdb_temp_dir).mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="nivult-wp12-", dir=duckdb_temp_dir) as work:
-        root = Path(work)
-        paths = extract_postgres_to_disk(ats_dsn, root / "snapshots")
-        config = DuckDBConfig(
-            memory_limit=duckdb_memory_limit, threads=duckdb_threads,
-            temp_dir=str(root / "duckdb-temp"), max_temp_size=duckdb_max_temp_size,
-        )
-        return run_outcore(
-            ats_dsn, paths=paths, work=root, pdl_parquet=pdl_parquet,
-            dry_run=dry_run, scope=scope, config=config,
-        )
+    logger = PhaseLogger(log_file)
+    try:
+        with tempfile.TemporaryDirectory(prefix="nivult-wp12-", dir=duckdb_temp_dir) as work:
+            root = Path(work)
+            logger.log("extract", limit_tenants)
+            paths = extract_postgres_to_disk(
+                ats_dsn, root / "snapshots", limit_tenants=limit_tenants,
+            )
+            logger.log("extract", limit_tenants)
+            config = DuckDBConfig(
+                memory_limit=duckdb_memory_limit, threads=duckdb_threads,
+                temp_dir=str(root / "duckdb-temp"), max_temp_size=duckdb_max_temp_size,
+            )
+            report = run_outcore(
+                ats_dsn, paths=paths, work=root, pdl_parquet=pdl_parquet,
+                dry_run=dry_run, scope=scope, config=config,
+                golden_batch_size=golden_batch_size, limit_tenants=limit_tenants,
+                log=logger.log,
+            )
+            logger.log("write", report["input"]["claims"])
+            return report
+    finally:
+        logger.close()
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (dt.date, dt.datetime, UUID, Path)):
+        return value.isoformat() if hasattr(value, "isoformat") else str(value)
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+def _render_report(report: Mapping[str, Any]) -> str:
+    return json.dumps(
+        _json_safe(report), ensure_ascii=False, sort_keys=True, indent=2,
+        allow_nan=False,
+    )
+
+
+def _write_report_atomic(path: str | Path, report: Mapping[str, Any]) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=target.name + ".", suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(_render_report(report) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -597,28 +702,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ats-dsn", default=os.environ.get("ATS_DATABASE_URL"))
     parser.add_argument("--pdl-parquet")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--report-json", help="scrive il report JSON anche in questo file")
+    parser.add_argument("--report-json", "--output", dest="output")
     parser.add_argument("--scope", choices=("ats-linked", "all"), default="ats-linked")
     parser.add_argument("--duckdb-memory-limit", default="2GB")
     parser.add_argument("--duckdb-threads", type=int, default=4)
     parser.add_argument("--duckdb-temp-dir")
     parser.add_argument("--duckdb-max-temp-size", default="10GB")
+    parser.add_argument("--golden-batch-size", type=int, default=50000)
+    parser.add_argument("--limit-tenants", type=int)
+    parser.add_argument("--log-file")
     args = parser.parse_args(argv)
     if not args.ats_dsn:
         parser.error("serve --ats-dsn oppure ATS_DATABASE_URL")
-    report = run_shadow(
-        args.ats_dsn, pdl_parquet=args.pdl_parquet, dry_run=args.dry_run,
-        scope=args.scope, duckdb_memory_limit=args.duckdb_memory_limit,
-        duckdb_threads=args.duckdb_threads, duckdb_temp_dir=args.duckdb_temp_dir,
-        duckdb_max_temp_size=args.duckdb_max_temp_size,
-    )
-    rendered = json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2)
-    if args.report_json:
-        path = Path(args.report_json)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(rendered + "\n", encoding="utf-8")
-    print(rendered)
-    return 0
+    try:
+        report = run_shadow(
+            args.ats_dsn, pdl_parquet=args.pdl_parquet, dry_run=args.dry_run,
+            scope=args.scope, duckdb_memory_limit=args.duckdb_memory_limit,
+            duckdb_threads=args.duckdb_threads, duckdb_temp_dir=args.duckdb_temp_dir,
+            duckdb_max_temp_size=args.duckdb_max_temp_size,
+            golden_batch_size=args.golden_batch_size,
+            limit_tenants=args.limit_tenants, log_file=args.log_file,
+        )
+        rendered = _render_report(report)
+        if args.output:
+            _write_report_atomic(args.output, report)
+            _safe_stream_write(
+                sys.stdout,
+                f"Shadow {'dry-run' if args.dry_run else 'run'} completato: "
+                f"{report['input']['ats_companies']} tenant, "
+                f"{report['input']['claims']} claims, report={args.output}\n",
+            )
+        else:
+            _safe_stream_write(sys.stdout, rendered + "\n")
+        return 0
+    except Exception:  # noqa: BLE001 -- la CLI deve sempre emettere il traceback completo
+        _safe_stream_write(sys.stderr, traceback.format_exc() + "\n")
+        return 1
 
 
 if __name__ == "__main__":
