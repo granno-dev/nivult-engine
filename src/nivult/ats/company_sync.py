@@ -1,0 +1,241 @@
+"""Caricamento bulk idempotente del Golden Record su PostgreSQL."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import uuid
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from .company_claims import CLAIM_COLUMNS
+from .company_golden import (
+    GOLDEN_COLUMNS,
+    MEMBER_COLUMNS,
+    POLICY_COLUMNS,
+    BuildResult,
+)
+
+_CLAIM_KEY = ("entity_key", "attribute", "source", "source_record_id", "value_hash")
+_MEMBER_CONFLICT = (
+    "golden_id", "entity_key", "ats_company_id", "domain_id", "link_method",
+    "link_status", "confidence", "evidence", "linked_at",
+)
+
+
+def _json_default(value: Any) -> str:
+    if isinstance(value, (dt.date, dt.datetime, uuid.UUID)):
+        return value.isoformat()
+    return str(value)
+
+
+def _canonical(row: Mapping[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, default=_json_default, ensure_ascii=False)
+
+
+def _dedupe(
+    rows: Iterable[Mapping[str, Any]],
+    key_columns: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    selected: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for source in rows:
+        row = dict(source)
+        key = tuple(row.get(column) for column in key_columns)
+        previous = selected.get(key)
+        if previous is None or _canonical(row) > _canonical(previous):
+            selected[key] = row
+    return [selected[key] for key in sorted(selected, key=lambda item: tuple(str(v) for v in item))]
+
+
+def _copy_rows(cur, target: str, columns: tuple[str, ...], rows: list[dict[str, Any]]) -> str:
+    temp = f"tmp_{target}_{uuid.uuid4().hex}"
+    cur.execute(
+        f"CREATE TEMP TABLE {temp} (LIKE {target} INCLUDING DEFAULTS) ON COMMIT DROP"
+    )
+    if rows:
+        with cur.copy(f"COPY {temp} ({', '.join(columns)}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row([row.get(column) for column in columns])
+    return temp
+
+
+def _stats(rows: list[dict[str, Any]], written: int) -> dict[str, int]:
+    return {
+        "input": len(rows),
+        "written": written,
+        "unchanged": len(rows) - written,
+    }
+
+
+def sync_claims(conn, claims: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    rows = _dedupe(claims, _CLAIM_KEY)
+    with conn.transaction(), conn.cursor() as cur:
+        temp = _copy_rows(cur, "company_claims", CLAIM_COLUMNS, rows)
+        assignments = """
+            value_type = EXCLUDED.value_type,
+            value_json = EXCLUDED.value_json,
+            value_text = EXCLUDED.value_text,
+            value_num = EXCLUDED.value_num,
+            value_date = EXCLUDED.value_date,
+            value_bool = EXCLUDED.value_bool,
+            source_snapshot = EXCLUDED.source_snapshot,
+            status = EXCLUDED.status,
+            verification = EXCLUDED.verification,
+            priority = EXCLUDED.priority,
+            confidence = EXCLUDED.confidence,
+            completeness = EXCLUDED.completeness,
+            observed_at = GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
+            normalization_version = EXCLUDED.normalization_version,
+            evidence = EXCLUDED.evidence
+        """
+        changed = """
+            (company_claims.value_type, company_claims.value_json,
+             company_claims.value_text, company_claims.value_num,
+             company_claims.value_date, company_claims.value_bool,
+             company_claims.source_snapshot, company_claims.status,
+             company_claims.verification, company_claims.priority,
+             company_claims.confidence, company_claims.completeness,
+             company_claims.observed_at, company_claims.normalization_version,
+             company_claims.evidence)
+            IS DISTINCT FROM
+            (EXCLUDED.value_type, EXCLUDED.value_json, EXCLUDED.value_text,
+             EXCLUDED.value_num, EXCLUDED.value_date, EXCLUDED.value_bool,
+             EXCLUDED.source_snapshot, EXCLUDED.status, EXCLUDED.verification,
+             EXCLUDED.priority, EXCLUDED.confidence, EXCLUDED.completeness,
+             GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
+             EXCLUDED.normalization_version, EXCLUDED.evidence)
+        """
+        written = cur.execute(f"""
+            INSERT INTO company_claims ({', '.join(CLAIM_COLUMNS)})
+            SELECT {', '.join(CLAIM_COLUMNS)} FROM {temp}
+            ORDER BY entity_key, attribute, source, source_record_id, value_hash
+            ON CONFLICT (entity_key, attribute, source, source_record_id, value_hash)
+            DO UPDATE SET {assignments}
+            WHERE {changed}
+        """).rowcount
+    return _stats(rows, written)
+
+
+def sync_golden(conn, golden: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    rows = _dedupe(golden, ("golden_id",))
+    with conn.transaction(), conn.cursor() as cur:
+        temp = _copy_rows(cur, "companies_golden", GOLDEN_COLUMNS, rows)
+        update_columns = tuple(column for column in GOLDEN_COLUMNS if column != "golden_id")
+        assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in update_columns)
+        assignments += ", updated_at = now()"
+        changed = """
+            (companies_golden.canonical_key, companies_golden.status,
+             companies_golden.entity_kind, companies_golden.merged_into,
+             companies_golden.builder_version, companies_golden.content_hash,
+             companies_golden.built_at)
+            IS DISTINCT FROM
+            (EXCLUDED.canonical_key, EXCLUDED.status, EXCLUDED.entity_kind,
+             EXCLUDED.merged_into, EXCLUDED.builder_version, EXCLUDED.content_hash,
+             EXCLUDED.built_at)
+        """
+        written = cur.execute(f"""
+            INSERT INTO companies_golden ({', '.join(GOLDEN_COLUMNS)})
+            SELECT {', '.join(GOLDEN_COLUMNS)} FROM {temp}
+            ORDER BY golden_id
+            ON CONFLICT (golden_id) DO UPDATE SET {assignments}
+            WHERE {changed}
+        """).rowcount
+    return _stats(rows, written)
+
+
+def merge_companies(conn, merges: Mapping[str, str]) -> dict[str, int]:
+    rows = _dedupe(
+        (
+            {"old_golden_id": old, "new_golden_id": new}
+            for old, new in merges.items()
+            if old != new
+        ),
+        ("old_golden_id",),
+    )
+    columns = ("old_golden_id", "new_golden_id")
+    with conn.transaction(), conn.cursor() as cur:
+        temp = f"tmp_company_merges_{uuid.uuid4().hex}"
+        cur.execute(f"""
+            CREATE TEMP TABLE {temp} (
+                old_golden_id UUID PRIMARY KEY,
+                new_golden_id UUID NOT NULL
+            ) ON COMMIT DROP
+        """)
+        if rows:
+            with cur.copy(f"COPY {temp} ({', '.join(columns)}) FROM STDIN") as copy:
+                for row in rows:
+                    copy.write_row([row[column] for column in columns])
+        written = cur.execute(f"""
+            UPDATE companies_golden AS old
+               SET merged_into = staging.new_golden_id,
+                   status = 'merged',
+                   updated_at = now()
+              FROM {temp} AS staging
+             WHERE old.golden_id = staging.old_golden_id
+               AND old.golden_id <> staging.new_golden_id
+               AND EXISTS (
+                   SELECT 1 FROM companies_golden AS target
+                    WHERE target.golden_id = staging.new_golden_id
+               )
+               AND (old.status, old.merged_into)
+                   IS DISTINCT FROM ('merged', staging.new_golden_id)
+        """).rowcount
+    return _stats(rows, written)
+
+
+def sync_members(conn, members: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    rows = _dedupe(members, ("member_key",))
+    with conn.transaction(), conn.cursor() as cur:
+        temp = _copy_rows(cur, "company_entity_members", MEMBER_COLUMNS, rows)
+        assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in _MEMBER_CONFLICT)
+        assignments += ", updated_at = now()"
+        changed = f"""
+            ({', '.join('company_entity_members.' + column for column in _MEMBER_CONFLICT)})
+            IS DISTINCT FROM
+            ({', '.join('EXCLUDED.' + column for column in _MEMBER_CONFLICT)})
+        """
+        written = cur.execute(f"""
+            INSERT INTO company_entity_members ({', '.join(MEMBER_COLUMNS)})
+            SELECT {', '.join(MEMBER_COLUMNS)} FROM {temp}
+            ORDER BY member_key
+            ON CONFLICT (member_key) DO UPDATE SET {assignments}
+            WHERE {changed}
+        """).rowcount
+    return _stats(rows, written)
+
+
+def sync_domain_policies(conn, policies: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    rows = _dedupe(policies, ("domain",))
+    with conn.transaction(), conn.cursor() as cur:
+        temp = _copy_rows(cur, "company_domain_policies", POLICY_COLUMNS, rows)
+        update_columns = tuple(column for column in POLICY_COLUMNS if column != "domain")
+        assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in update_columns)
+        changed = f"""
+            ({', '.join('company_domain_policies.' + column for column in update_columns)})
+            IS DISTINCT FROM
+            ({', '.join('EXCLUDED.' + column for column in update_columns)})
+        """
+        written = cur.execute(f"""
+            INSERT INTO company_domain_policies ({', '.join(POLICY_COLUMNS)})
+            SELECT {', '.join(POLICY_COLUMNS)} FROM {temp}
+            ORDER BY domain
+            ON CONFLICT (domain) DO UPDATE SET {assignments}
+            WHERE {changed}
+        """).rowcount
+    return _stats(rows, written)
+
+
+def sync_build(conn, build: BuildResult, *, claims: Iterable[Mapping[str, Any]] = ()) -> dict[str, dict[str, int]]:
+    golden = [dict(row) for row in build.golden]
+    for row in golden:
+        old_id = str(row["golden_id"])
+        if old_id in build.merges:
+            row["status"] = "merged"
+            row["merged_into"] = build.merges[old_id]
+    stats = {
+        "claims": sync_claims(conn, claims),
+        "golden": sync_golden(conn, golden),
+        "merges": merge_companies(conn, build.merges),
+        "members": sync_members(conn, build.members),
+        "domain_policies": sync_domain_policies(conn, build.domain_policies),
+    }
+    return stats
