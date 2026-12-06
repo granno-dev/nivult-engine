@@ -38,7 +38,7 @@ def migrated():
     try:
         for _ in range(2):
             assert migrate.cmd_up(argparse.Namespace(
-                scope="ats", target=120, dry_run=False,
+                scope="ats", target=121, dry_run=False,
             )) == 0
     finally:
         migrate.ats_migrator_database_url = original
@@ -69,15 +69,17 @@ def db(migrated):
 def test_migrations_scope_idempotence_indexes_and_no_api_grant(db):
     versions = {
         row[0] for row in db.execute(
-            "SELECT version FROM schema_migrations WHERE version IN (119, 120)"
+            "SELECT version FROM schema_migrations WHERE version IN (119, 120, 121)"
         )
     }
-    assert versions == {119, 120}
+    assert versions == {119, 120, 121}
     migrations = {migration.version: migration for migration in migrate.discover()}
     assert migrations[119].scope == "ats"
     assert migrations[119].transactional
     assert migrations[120].scope == "ats"
-    assert not migrations[120].transactional
+    assert migrations[120].transactional
+    assert migrations[121].scope == "ats"
+    assert migrations[121].transactional
     for name in NEW_INDEXES:
         assert db.execute(
             "SELECT indisvalid, indisready FROM pg_index "
@@ -97,8 +99,8 @@ def test_invalid_concurrent_index_is_recovered(db):
         "WHERE indexrelid='public.company_claims_build_idx'::regclass"
     )
     migration = next(item for item in migrate.discover() if item.version == 120)
-    with psycopg.connect(DSN, autocommit=True) as conn:
-        migrate._execute_no_transaction(conn, migration)
+    with db.transaction():
+        db.execute(migration.sql)
     assert db.execute(
         "SELECT indisvalid, indisready FROM pg_index "
         "WHERE indexrelid='public.company_claims_build_idx'::regclass"
@@ -342,3 +344,29 @@ def test_merge_path_is_compressed_single_hop_and_rerun_is_noop(db):
         "JOIN companies_golden AS target ON source.merged_into = target.golden_id "
         "WHERE target.status = 'merged' OR target.merged_into IS NOT NULL"
     ).fetchone()[0] == 0
+
+
+def test_membership_fk_cascade_preserves_golden_and_claims(db):
+    import duckdb
+
+    _seed_legacy(db)
+    with duckdb.connect() as con:
+        build, claims = _multi_tenant_build(con)
+    sync_build(db, build, claims=[claim.to_row() for claim in claims])
+    assert db.execute("SELECT count(*) FROM company_entity_members").fetchone()[0] == 3
+    policies = db.execute(
+        "SELECT conname, confdeltype FROM pg_constraint "
+        "WHERE conname IN ('company_entity_members_ats_company_id_fkey', "
+        "'company_entity_members_domain_id_fkey') ORDER BY conname"
+    ).fetchall()
+    assert policies == [
+        ("company_entity_members_ats_company_id_fkey", "c"),
+        ("company_entity_members_domain_id_fkey", "c"),
+    ]
+
+    db.execute("DELETE FROM ats_companies WHERE id=%s", (ATS_ONE,))
+    assert db.execute("SELECT count(*) FROM company_entity_members").fetchone()[0] == 2
+    db.execute("DELETE FROM company_domains WHERE id=%s", (DOMAIN_ID,))
+    assert db.execute("SELECT count(*) FROM company_entity_members").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM companies_golden").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM company_claims").fetchone()[0] == len(claims)

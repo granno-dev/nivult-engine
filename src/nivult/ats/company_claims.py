@@ -62,6 +62,10 @@ CLAIM_COLUMNS = (
     "confidence", "completeness", "observed_at", "ingested_at",
     "normalization_version", "value_hash", "evidence",
 )
+PDL_COLUMNS = (
+    "id", "nome", "fondata", "fascia", "localita", "regione", "paese",
+    "paese_nome", "settore", "linkedin_url", "dominio", "observed_at",
+)
 
 
 def source_family(source: str) -> str:
@@ -124,9 +128,10 @@ def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, An
     if value is None or (isinstance(value, str) and not value.strip()):
         return "null", None, {}
     if attribute == "founded_date":
-        if isinstance(value, int) or (isinstance(value, str) and re.fullmatch(r"\d{4}", value.strip())):
-            year = int(value)
-            parsed = dt.date(year, 1, 1)
+        if isinstance(value, int) or (
+            isinstance(value, str) and re.fullmatch(r"\d{4}", value.strip())
+        ):
+            parsed = dt.date(int(value), 1, 1)
         elif isinstance(value, dt.datetime):
             parsed = value.date()
         elif isinstance(value, dt.date):
@@ -147,7 +152,8 @@ def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, An
         key, evidence = domain_key(value)
         if not key:
             raise ValueError(f"dominio rifiutato: {evidence}")
-        return "text", key.removeprefix("domain:"), {"text": key.removeprefix("domain:")}
+        domain = key.removeprefix("domain:")
+        return "text", domain, {"text": domain}
     if attribute == "lei":
         lei = normalize_lei(value)
         if not lei:
@@ -175,9 +181,7 @@ def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, An
     if isinstance(value, (dict, list)):
         return "json", value, {"json": value}
     text = str(value).strip()
-    if not text:
-        return "null", None, {}
-    return "text", text, {"text": text}
+    return ("text", text, {"text": text}) if text else ("null", None, {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,25 +210,13 @@ class Claim:
     evidence: str
 
     @classmethod
-    def create(
-        cls,
-        *,
-        entity_key: str,
-        attribute: str,
-        value: Any,
-        source: str,
-        source_record_id: str,
-        source_snapshot: str | None = None,
-        status: str = "active",
-        verification: str | None = None,
-        priority: int | None = None,
-        confidence: float = 0.0,
-        completeness: int = 100,
-        observed_at: Any = None,
-        ingested_at: Any = None,
-        normalization_version: str = NORMALIZATION_VERSION,
-        evidence: Mapping[str, Any] | None = None,
-    ) -> Claim:
+    def create(cls, *, entity_key: str, attribute: str, value: Any, source: str,
+               source_record_id: str, source_snapshot: str | None = None,
+               status: str = "active", verification: str | None = None,
+               priority: int | None = None, confidence: float = 0.0,
+               completeness: int = 100, observed_at: Any = None,
+               ingested_at: Any = None, normalization_version: str = NORMALIZATION_VERSION,
+               evidence: Mapping[str, Any] | None = None) -> Claim:
         value_type, json_value, typed = _normalize_value(attribute, value)
         value_hash = hashlib.sha256(
             _canonical_json({"type": value_type, "value": json_value}).encode()
@@ -260,21 +252,14 @@ class Claim:
         return {column: getattr(self, column) for column in CLAIM_COLUMNS}
 
 
-def claims_to_duckdb(
-    con,
-    claims: Iterable[Claim | Mapping[str, Any]],
-    table: str = "company_claims",
-    *,
-    temporary: bool = True,
-) -> int:
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
-        raise ValueError("nome tabella DuckDB non valido")
-    rows = [claim.to_row() if isinstance(claim, Claim) else dict(claim) for claim in claims]
-    for row in rows:
-        for column in ("observed_at", "ingested_at"):
-            value = row.get(column)
-            if isinstance(value, dt.datetime) and value.tzinfo is not None:
-                row[column] = value.astimezone(UTC).replace(tzinfo=None)
+def _identifier(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise ValueError(f"identificatore DuckDB non valido: {value}")
+    return value
+
+
+def create_claims_table(con, table: str = "company_claims", *, temporary: bool = True) -> None:
+    _identifier(table)
     con.execute(f"""
         CREATE {'TEMP' if temporary else ''} TABLE {table} (
             claim_id UUID, entity_key VARCHAR, attribute VARCHAR, value_type VARCHAR,
@@ -286,6 +271,18 @@ def claims_to_duckdb(
             normalization_version VARCHAR, value_hash VARCHAR, evidence JSON
         )
     """)
+
+
+def append_claims_to_duckdb(
+    con, claims: Iterable[Claim | Mapping[str, Any]], table: str = "company_claims",
+) -> int:
+    _identifier(table)
+    rows = [claim.to_row() if isinstance(claim, Claim) else dict(claim) for claim in claims]
+    for row in rows:
+        for column in ("observed_at", "ingested_at"):
+            value = row.get(column)
+            if isinstance(value, dt.datetime) and value.tzinfo is not None:
+                row[column] = value.astimezone(UTC).replace(tzinfo=None)
     if rows:
         placeholders = ", ".join("?" for _ in CLAIM_COLUMNS)
         con.executemany(
@@ -295,7 +292,19 @@ def claims_to_duckdb(
     return len(rows)
 
 
-def read_snapshot_rows(con, path: str | Path) -> list[dict[str, Any]]:
+def claims_to_duckdb(
+    con, claims: Iterable[Claim | Mapping[str, Any]], table: str = "company_claims",
+    *, temporary: bool = True,
+) -> int:
+    create_claims_table(con, table, temporary=temporary)
+    return append_claims_to_duckdb(con, claims, table)
+
+
+def iter_snapshot_rows(
+    con, path: str | Path, *, columns: Iterable[str] | None = None,
+    domain_column: str | None = None, target_table: str | None = None,
+    batch_size: int = 2000,
+):
     snapshot = Path(path)
     if not snapshot.is_file():
         raise FileNotFoundError(snapshot)
@@ -303,14 +312,78 @@ def read_snapshot_rows(con, path: str | Path) -> list[dict[str, Any]]:
     if name.endswith(".parquet"):
         relation = "read_parquet(?)"
     elif name.endswith((".csv", ".csv.gz", ".tsv", ".tsv.gz")):
-        relation = "read_csv(?, header=true)"
+        relation = "read_csv(?, header=true, all_varchar=true)"
     elif name.endswith((".jsonl", ".ndjson", ".jsonl.gz", ".ndjson.gz")):
         relation = "read_json(?, format='newline_delimited')"
     else:
         raise ValueError(f"formato snapshot non supportato: {snapshot}")
-    cursor = con.execute(f"SELECT * FROM {relation}", [str(snapshot)])
-    columns = [item[0] for item in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    projection = ", ".join(_identifier(column) for column in columns) if columns else "*"
+    where = ""
+    if target_table is not None:
+        _identifier(target_table)
+        if domain_column is None:
+            raise ValueError("domain_column obbligatoria col pushdown")
+        where = f" WHERE {_identifier(domain_column)} IN (SELECT domain FROM {target_table})"
+    cursor = con.cursor().execute(f"SELECT {projection} FROM {relation}{where}", [str(snapshot)])
+    names = [item[0] for item in cursor.description]
+    while True:
+        batch = cursor.fetchmany(batch_size)
+        if not batch:
+            break
+        for row in batch:
+            yield dict(zip(names, row, strict=True))
+
+
+def read_snapshot_rows(con, path: str | Path) -> list[dict[str, Any]]:
+    return list(iter_snapshot_rows(con, path))
+
+
+def create_domain_lookup(
+    con, distinct_values_sql: str, table: str = "domain_lookup", *, batch_size: int = 1000,
+) -> int:
+    _identifier(table)
+    con.execute(
+        f"CREATE TABLE {table} (raw_domain VARCHAR, domain_key VARCHAR, evidence JSON)"
+    )
+    cursor = con.cursor().execute(
+        f"SELECT DISTINCT raw_domain FROM ({distinct_values_sql}) AS values_to_check "
+        "WHERE raw_domain IS NOT NULL AND trim(raw_domain) <> ''"
+    )
+    count = 0
+    while True:
+        batch = cursor.fetchmany(batch_size)
+        if not batch:
+            break
+        values = []
+        for (raw,) in batch:
+            key, evidence = domain_key(raw)
+            values.append((raw, key, _canonical_json(evidence)))
+        con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?)", values)
+        count += len(values)
+    return count
+
+
+def _batches(rows: Iterable[Mapping[str, Any]], size: int):
+    batch = []
+    for row in rows:
+        batch.append(row)
+        if len(batch) >= size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def stream_claims_to_duckdb(
+    con, rows: Iterable[Mapping[str, Any]], converter, table: str,
+    *, create: bool = True, batch_size: int = 2000,
+) -> int:
+    if create:
+        create_claims_table(con, table)
+    count = 0
+    for batch in _batches(rows, batch_size):
+        count += append_claims_to_duckdb(con, converter(batch), table)
+    return count
 
 
 def _observed(row: Mapping[str, Any]) -> Any:
@@ -328,15 +401,16 @@ def _record_id(row: Mapping[str, Any], *keys: str) -> str:
     return stable_uuid("source-record", canonical)
 
 
+def _row_domain_key(row: Mapping[str, Any], raw: Any) -> tuple[str | None, dict[str, Any]]:
+    if "_domain_key" in row or "_domain_evidence" in row:
+        evidence = row.get("_domain_evidence") or "{}"
+        return row.get("_domain_key"), json.loads(evidence)
+    return domain_key(raw) if raw else (None, {})
+
+
 def _emit(
-    output: list[Claim],
-    *,
-    entity_key: str,
-    source: str,
-    record_id: str,
-    snapshot: str | None,
-    status: str,
-    evidence: dict[str, Any],
+    output: list[Claim], *, entity_key: str, source: str, record_id: str,
+    snapshot: str | None, status: str, evidence: dict[str, Any],
     row: Mapping[str, Any],
     values: Iterable[tuple[str, Any, Mapping[str, Any] | None]],
 ) -> None:
@@ -345,41 +419,25 @@ def _emit(
             continue
         try:
             output.append(Claim.create(
-                entity_key=entity_key,
-                attribute=attribute,
-                value=value,
-                source=source,
-                source_record_id=record_id,
-                source_snapshot=snapshot,
-                status=status,
-                observed_at=_observed(row),
-                evidence={**evidence, **dict(extra or {})},
+                entity_key=entity_key, attribute=attribute, value=value, source=source,
+                source_record_id=record_id, source_snapshot=snapshot, status=status,
+                observed_at=_observed(row), evidence={**evidence, **dict(extra or {})},
             ))
         except (TypeError, ValueError):
             continue
 
 
-def claims_from_pdl(
-    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
-) -> list[Claim]:
+def claims_from_pdl(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
         record_id = _record_id(row, "pdl_id", "id")
         raw_domain = row.get("dominio") or row.get("website") or row.get("sito")
-        key, evidence = domain_key(raw_domain)
+        key, evidence = _row_domain_key(row, raw_domain)
         status = "active" if key else "quarantined"
         entity_key = key or f"pdl:{record_id}"
         domain = entity_key.removeprefix("domain:") if key else None
-        _emit(
-            output,
-            entity_key=entity_key,
-            source="pdl",
-            record_id=record_id,
-            snapshot=snapshot,
-            status=status,
-            evidence=evidence,
-            row=row,
-            values=(
+        _emit(output, entity_key=entity_key, source="pdl", record_id=record_id,
+              snapshot=snapshot, status=status, evidence=evidence, row=row, values=(
                 ("primary_domain", domain, None),
                 ("trade_name", row.get("nome") or row.get("name"), None),
                 ("founded_date", row.get("fondata") or row.get("founded"), {"precision": "year"}),
@@ -389,67 +447,45 @@ def claims_from_pdl(
                 ("hq_country", row.get("paese") or row.get("country") or row.get("paese_nome"), None),
                 ("industry", row.get("settore") or row.get("industry"), None),
                 ("linkedin_url", row.get("linkedin_url"), None),
-            ),
-        )
+              ))
     return output
 
 
-def claims_from_gleif(
-    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
-) -> list[Claim]:
+def claims_from_gleif(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
         record_id = _record_id(row, "lei", "registro_id")
         lei = normalize_lei(record_id)
         raw_domain = row.get("website") or row.get("dominio")
-        d_key, domain_evidence = domain_key(raw_domain) if raw_domain else (None, {})
+        d_key, evidence = _row_domain_key(row, raw_domain)
         entity_key = d_key or (f"lei:{lei}" if lei else f"gleif:{record_id}")
-        domain = d_key.removeprefix("domain:") if d_key else None
-        _emit(
-            output,
-            entity_key=entity_key,
-            source="gleif",
-            record_id=record_id,
-            snapshot=snapshot,
-            status="active" if lei else "quarantined",
-            evidence=domain_evidence,
-            row=row,
-            values=(
+        _emit(output, entity_key=entity_key, source="gleif", record_id=record_id,
+              snapshot=snapshot, status="active" if lei else "quarantined",
+              evidence=evidence, row=row, values=(
                 ("lei", record_id, None),
-                ("primary_domain", domain, None),
+                ("primary_domain", d_key.removeprefix("domain:") if d_key else None, None),
                 ("legal_name", row.get("legal_name") or row.get("legalName"), None),
                 ("hq_country", row.get("country") or row.get("hq_country"), None),
                 ("hq_region", row.get("region") or row.get("hq_region"), None),
                 ("hq_city", row.get("city") or row.get("hq_city"), None),
                 ("founded_date", row.get("founded") or row.get("creationDate"), {"precision": "day"}),
-            ),
-        )
+              ))
     return output
 
 
-def claims_from_wikidata(
-    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
-) -> list[Claim]:
+def claims_from_wikidata(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
         record_id = _record_id(row, "wikidata_qid", "wikidata_id", "qid")
         qid = normalize_wikidata_qid(record_id)
         raw_domain = row.get("website") or row.get("dominio")
-        d_key, domain_evidence = domain_key(raw_domain) if raw_domain else (None, {})
+        d_key, evidence = _row_domain_key(row, raw_domain)
         entity_key = d_key or (f"wikidata:{qid}" if qid else f"wikidata-invalid:{record_id}")
-        domain = d_key.removeprefix("domain:") if d_key else None
-        _emit(
-            output,
-            entity_key=entity_key,
-            source="wikidata",
-            record_id=record_id,
-            snapshot=snapshot,
-            status="active" if qid else "quarantined",
-            evidence=domain_evidence,
-            row=row,
-            values=(
+        _emit(output, entity_key=entity_key, source="wikidata", record_id=record_id,
+              snapshot=snapshot, status="active" if qid else "quarantined",
+              evidence=evidence, row=row, values=(
                 ("wikidata_qid", record_id, None),
-                ("primary_domain", domain, None),
+                ("primary_domain", d_key.removeprefix("domain:") if d_key else None, None),
                 ("trade_name", row.get("name") or row.get("label"), None),
                 ("industry", row.get("industry"), None),
                 ("headcount", row.get("employees") or row.get("headcount"), {"scope": "group"}),
@@ -457,38 +493,27 @@ def claims_from_wikidata(
                 ("founded_date", row.get("founded") or row.get("inception"), None),
                 ("linkedin_url", row.get("linkedin_url"), None),
                 ("logo_url", row.get("logo_url"), None),
-            ),
-        )
+              ))
     return output
 
 
-def claims_from_registry(
-    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
-) -> list[Claim]:
+def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
         source = str(row.get("source") or row.get("fonte") or "registry")
-        normalized = normalize_registry_id(row.get("country") or row.get("registry_country"), row.get("registro_id") or row.get("registry_id"))
-        raw_domain = row.get("website") or row.get("dominio")
-        d_key, domain_evidence = domain_key(raw_domain) if raw_domain else (None, {})
-        registry_key = (
-            f"registry:{normalized[0]}:{normalized[1]}" if normalized else None
+        normalized = normalize_registry_id(
+            row.get("country") or row.get("registry_country"),
+            row.get("registro_id") or row.get("registry_id"),
         )
+        raw_domain = row.get("website") or row.get("dominio")
+        d_key, evidence = _row_domain_key(row, raw_domain)
+        registry_key = f"registry:{normalized[0]}:{normalized[1]}" if normalized else None
         fallback = registry_key or f"registry-invalid:{_record_id(row, 'registro_id', 'registry_id')}"
-        entity_key = d_key or fallback
-        registry_value = f"{normalized[0]}:{normalized[1]}" if normalized else None
         record_id = f"{source}:{_record_id(row, 'registro_id', 'registry_id')}"
-        _emit(
-            output,
-            entity_key=entity_key,
-            source=source,
-            record_id=record_id,
-            snapshot=snapshot,
-            status="active" if normalized else "quarantined",
-            evidence=domain_evidence,
-            row=row,
-            values=(
-                ("registry_key", registry_value, None),
+        _emit(output, entity_key=d_key or fallback, source=source, record_id=record_id,
+              snapshot=snapshot, status="active" if normalized else "quarantined",
+              evidence=evidence, row=row, values=(
+                ("registry_key", f"{normalized[0]}:{normalized[1]}" if normalized else None, None),
                 ("primary_domain", d_key.removeprefix("domain:") if d_key else None, None),
                 ("legal_name", row.get("legal_name"), None),
                 ("hq_country", row.get("country") or row.get("hq_country"), None),
@@ -498,61 +523,93 @@ def claims_from_registry(
                 ("headcount", row.get("employees") or row.get("employees_reg"), {"scope": "legal_entity"}),
                 ("size_range", row.get("size_range") or row.get("employees_reg_band"), {"scope": "legal_entity"}),
                 ("founded_date", row.get("founded"), {"precision": "day"}),
-            ),
-        )
+              ))
     return output
 
 
-def claims_from_ats(
-    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
-) -> list[Claim]:
+def claims_from_ats(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
         company_id = _record_id(row, "company_id", "id")
         platform = str(row.get("platform_id") or "ats")
         slug = str(row.get("slug") or company_id)
         raw_domain = row.get("site_domain") or row.get("logo_domain")
-        d_key, domain_evidence = domain_key(raw_domain) if raw_domain else (None, {})
+        d_key, evidence = _row_domain_key(row, raw_domain)
         lei = normalize_lei(row.get("lei")) if row.get("lei") else None
         entity_key = d_key or (f"lei:{lei}" if lei else f"tenant:{platform}:{slug}")
         domain = d_key.removeprefix("domain:") if d_key else None
-        common = {
-            "entity_key": entity_key,
-            "record_id": company_id,
-            "snapshot": snapshot,
-            "status": "active",
-            "evidence": domain_evidence,
-            "row": row,
-        }
-        _emit(
-            output,
-            source="ats",
-            **common,
-            values=(
-                ("primary_domain", domain, None),
-                ("trade_name", row.get("company_name"), None),
-                ("hq_country", row.get("country"), None),
-                ("lei", row.get("lei"), None),
-                ("wikidata_qid", row.get("wikidata_qid"), None),
-                ("linkedin_url", row.get("linkedin_url"), None),
-                ("logo_url", row.get("logo_url"), None),
-            ),
-        )
-        _emit(
-            output,
-            source="site",
-            **common,
-            values=(
-                ("industry", row.get("industry_site"), None),
-                ("headcount", row.get("employees_site"), {"scope": "group"}),
-                ("description", row.get("site_description"), None),
-            ),
-        )
+        common = {"entity_key": entity_key, "record_id": company_id,
+                  "snapshot": snapshot, "status": "active", "evidence": evidence, "row": row}
+        _emit(output, source="ats", **common, values=(
+            ("primary_domain", domain, None),
+            ("trade_name", row.get("company_name"), None),
+            ("hq_country", row.get("country"), None),
+            ("lei", row.get("lei"), None),
+            ("wikidata_qid", row.get("wikidata_qid"), None),
+            ("linkedin_url", row.get("linkedin_url"), None),
+            ("logo_url", row.get("logo_url"), None),
+        ))
+        _emit(output, source="site", **common, values=(
+            ("industry", row.get("industry_site"), None),
+            ("headcount", row.get("employees_site"), {"scope": "group"}),
+            ("description", row.get("site_description"), None),
+        ))
     return output
 
 
-def load_pdl_parquet(con, path: str | Path, snapshot: str | None = None) -> list[Claim]:
-    return claims_from_pdl(read_snapshot_rows(con, path), snapshot)
+def claims_from_bilanci(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
+    output = []
+    for row in rows:
+        record_id = _record_id(row, "fxo_id", "lei")
+        lei = normalize_lei(row.get("lei"))
+        raw_domain = row.get("dominio")
+        d_key, evidence = _row_domain_key(row, raw_domain)
+        entity_key = d_key or (f"lei:{lei}" if lei else f"esef:{record_id}")
+        _emit(output, entity_key=entity_key, source="esef", record_id=record_id,
+              snapshot=snapshot, status="active" if lei else "quarantined",
+              evidence={**evidence, "periodo_fine": str(row.get("periodo_fine") or "")},
+              row=row, values=(
+                ("lei", row.get("lei"), None),
+                ("primary_domain", d_key.removeprefix("domain:") if d_key else None, None),
+                ("legal_name", row.get("nome"), None),
+                ("hq_country", row.get("paese"), None),
+                ("headcount", row.get("dipendenti"), {"scope": "group"}),
+              ))
+    return output
+
+
+def load_pdl_parquet(
+    con, path: str | Path, snapshot: str | None = None,
+    *, target_domains: Iterable[str] | None = None,
+    target_domains_table: str | None = None,
+    output_table: str | None = None,
+    create_output: bool = True,
+):
+    target_table = target_domains_table
+    if target_domains is not None:
+        target_table = "pdl_target_domains"
+        con.execute("CREATE TEMP TABLE pdl_target_domains (domain VARCHAR)")
+        con.executemany(
+            "INSERT INTO pdl_target_domains VALUES (?)",
+            [(domain,) for domain in sorted(set(target_domains))],
+        )
+    available = {
+        row[0] for row in con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?) LIMIT 0", [str(path)]
+        ).fetchall()
+    }
+    columns = [column for column in PDL_COLUMNS if column in available]
+    rows = iter_snapshot_rows(
+        con, path, columns=columns,
+        domain_column="dominio" if target_table else None,
+        target_table=target_table,
+    )
+    if output_table:
+        return stream_claims_to_duckdb(
+            con, rows, lambda batch: claims_from_pdl(batch, snapshot), output_table,
+            create=create_output,
+        )
+    return claims_from_pdl(rows, snapshot)
 
 
 def load_gleif_snapshot(con, path: str | Path, snapshot: str | None = None) -> list[Claim]:

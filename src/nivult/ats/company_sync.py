@@ -66,53 +66,75 @@ def _stats(rows: list[dict[str, Any]], written: int) -> dict[str, int]:
     }
 
 
+def _upsert_claims_from_temp(cur, temp: str) -> int:
+    assignments = """
+        value_type = EXCLUDED.value_type,
+        value_json = EXCLUDED.value_json,
+        value_text = EXCLUDED.value_text,
+        value_num = EXCLUDED.value_num,
+        value_date = EXCLUDED.value_date,
+        value_bool = EXCLUDED.value_bool,
+        source_snapshot = EXCLUDED.source_snapshot,
+        status = EXCLUDED.status,
+        verification = EXCLUDED.verification,
+        priority = EXCLUDED.priority,
+        confidence = EXCLUDED.confidence,
+        completeness = EXCLUDED.completeness,
+        observed_at = GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
+        normalization_version = EXCLUDED.normalization_version,
+        evidence = EXCLUDED.evidence
+    """
+    changed = """
+        (company_claims.value_type, company_claims.value_json,
+         company_claims.value_text, company_claims.value_num,
+         company_claims.value_date, company_claims.value_bool,
+         company_claims.source_snapshot, company_claims.status,
+         company_claims.verification, company_claims.priority,
+         company_claims.confidence, company_claims.completeness,
+         company_claims.observed_at, company_claims.normalization_version,
+         company_claims.evidence)
+        IS DISTINCT FROM
+        (EXCLUDED.value_type, EXCLUDED.value_json, EXCLUDED.value_text,
+         EXCLUDED.value_num, EXCLUDED.value_date, EXCLUDED.value_bool,
+         EXCLUDED.source_snapshot, EXCLUDED.status, EXCLUDED.verification,
+         EXCLUDED.priority, EXCLUDED.confidence, EXCLUDED.completeness,
+         GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
+         EXCLUDED.normalization_version, EXCLUDED.evidence)
+    """
+    return cur.execute(f"""
+        INSERT INTO company_claims ({', '.join(CLAIM_COLUMNS)})
+        SELECT {', '.join(CLAIM_COLUMNS)} FROM {temp}
+        ORDER BY entity_key, attribute, source, source_record_id, value_hash
+        ON CONFLICT (entity_key, attribute, source, source_record_id, value_hash)
+        DO UPDATE SET {assignments}
+        WHERE {changed}
+    """).rowcount
+
+
 def sync_claims(conn, claims: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     rows = _dedupe(claims, _CLAIM_KEY)
     with conn.transaction(), conn.cursor() as cur:
         temp = _copy_rows(cur, "company_claims", CLAIM_COLUMNS, rows)
-        assignments = """
-            value_type = EXCLUDED.value_type,
-            value_json = EXCLUDED.value_json,
-            value_text = EXCLUDED.value_text,
-            value_num = EXCLUDED.value_num,
-            value_date = EXCLUDED.value_date,
-            value_bool = EXCLUDED.value_bool,
-            source_snapshot = EXCLUDED.source_snapshot,
-            status = EXCLUDED.status,
-            verification = EXCLUDED.verification,
-            priority = EXCLUDED.priority,
-            confidence = EXCLUDED.confidence,
-            completeness = EXCLUDED.completeness,
-            observed_at = GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
-            normalization_version = EXCLUDED.normalization_version,
-            evidence = EXCLUDED.evidence
-        """
-        changed = """
-            (company_claims.value_type, company_claims.value_json,
-             company_claims.value_text, company_claims.value_num,
-             company_claims.value_date, company_claims.value_bool,
-             company_claims.source_snapshot, company_claims.status,
-             company_claims.verification, company_claims.priority,
-             company_claims.confidence, company_claims.completeness,
-             company_claims.observed_at, company_claims.normalization_version,
-             company_claims.evidence)
-            IS DISTINCT FROM
-            (EXCLUDED.value_type, EXCLUDED.value_json, EXCLUDED.value_text,
-             EXCLUDED.value_num, EXCLUDED.value_date, EXCLUDED.value_bool,
-             EXCLUDED.source_snapshot, EXCLUDED.status, EXCLUDED.verification,
-             EXCLUDED.priority, EXCLUDED.confidence, EXCLUDED.completeness,
-             GREATEST(company_claims.observed_at, EXCLUDED.observed_at),
-             EXCLUDED.normalization_version, EXCLUDED.evidence)
-        """
-        written = cur.execute(f"""
-            INSERT INTO company_claims ({', '.join(CLAIM_COLUMNS)})
-            SELECT {', '.join(CLAIM_COLUMNS)} FROM {temp}
-            ORDER BY entity_key, attribute, source, source_record_id, value_hash
-            ON CONFLICT (entity_key, attribute, source, source_record_id, value_hash)
-            DO UPDATE SET {assignments}
-            WHERE {changed}
-        """).rowcount
+        written = _upsert_claims_from_temp(cur, temp)
     return _stats(rows, written)
+
+
+def sync_claims_csv(conn, path: str) -> dict[str, int]:
+    with conn.transaction(), conn.cursor() as cur:
+        temp = f"tmp_company_claims_{uuid.uuid4().hex}"
+        cur.execute(
+            f"CREATE TEMP TABLE {temp} "
+            "(LIKE company_claims INCLUDING DEFAULTS) ON COMMIT DROP"
+        )
+        with open(path, "rb") as source, cur.copy(
+            f"COPY {temp} ({', '.join(CLAIM_COLUMNS)}) "
+            "FROM STDIN (FORMAT CSV, HEADER)"
+        ) as copy:
+            while block := source.read(1 << 20):
+                copy.write(block)
+        input_count = cur.execute(f"SELECT count(*) FROM {temp}").fetchone()[0]
+        written = _upsert_claims_from_temp(cur, temp)
+    return {"input": input_count, "written": written, "unchanged": input_count - written}
 
 
 def sync_golden(conn, golden: Iterable[Mapping[str, Any]]) -> dict[str, int]:
@@ -307,7 +329,13 @@ def sync_domain_policies(conn, policies: Iterable[Mapping[str, Any]]) -> dict[st
     return _stats(rows, written)
 
 
-def sync_build(conn, build: BuildResult, *, claims: Iterable[Mapping[str, Any]] = ()) -> dict[str, dict[str, int]]:
+def sync_build(
+    conn,
+    build: BuildResult,
+    *,
+    claims: Iterable[Mapping[str, Any]] = (),
+    claims_csv: str | None = None,
+) -> dict[str, dict[str, int]]:
     golden = [dict(row) for row in build.golden]
     with conn.transaction():
         compressed = _prepare_merge_graph(conn, build.merges, golden)
@@ -316,8 +344,9 @@ def sync_build(conn, build: BuildResult, *, claims: Iterable[Mapping[str, Any]] 
             if old_id in compressed:
                 row["status"] = "merged"
                 row["merged_into"] = compressed[old_id]
+        claim_stats = sync_claims_csv(conn, claims_csv) if claims_csv else sync_claims(conn, claims)
         stats = {
-            "claims": sync_claims(conn, claims),
+            "claims": claim_stats,
             "golden": sync_golden(conn, golden),
             "merges": _apply_merge_graph(conn, compressed),
             "members": sync_members(conn, build.members),

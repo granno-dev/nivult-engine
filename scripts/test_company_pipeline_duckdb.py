@@ -14,6 +14,7 @@ from nivult.ats.company_claims import (
 )
 from nivult.ats.company_golden import build_golden
 from nivult.ats.company_resolution import resolve_subjects, subjects_from_ats_rows
+from nivult.ats.company_shadow import DuckDBConfig, configure_duckdb
 
 LEI = "815600F25FF44EF1FA76"
 ATS_ONE = "11111111-1111-4111-8111-111111111111"
@@ -101,6 +102,9 @@ def snapshots(tmp_path):
 
 def test_snapshot_pipeline_full_incremental_and_lineage(snapshots):
     con, paths = snapshots
+    configure_duckdb(con, DuckDBConfig(
+        temp_dir=str(paths["pdl"].parent / "duckdb-spill"),
+    ))
     ats_rows = con.execute(
         f"SELECT * FROM read_parquet('{paths['ats']}')"
     ).fetchall()

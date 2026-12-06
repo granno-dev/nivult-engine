@@ -4,27 +4,35 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import tempfile
 from collections import Counter, defaultdict
-from dataclasses import replace
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import psycopg
-from psycopg.rows import dict_row
 
 from nivult.domain_guard import normalize_company_domain
 
 from .company_claims import (
+    CLAIM_COLUMNS,
     Claim,
+    append_claims_to_duckdb,
     claims_from_ats,
+    claims_from_bilanci,
     claims_from_gleif,
     claims_from_pdl,
     claims_from_registry,
     claims_from_wikidata,
+    create_domain_lookup,
+    iter_snapshot_rows,
     load_pdl_parquet,
+    stream_claims_to_duckdb,
 )
-from .company_golden import build_golden
+from .company_golden import GoldenBuilder
 from .company_resolution import Subject, domain_key, resolve_subjects, subjects_from_ats_rows
 from .company_sync import sync_build
 
@@ -36,10 +44,125 @@ _EMPTY_WRITES = {
     name: {"input": 0, "written": 0, "unchanged": 0}
     for name in ("claims", "golden", "merges", "members", "domain_policies")
 }
+EXPORT_QUERIES = {
+    "ats_companies": """
+        SELECT id AS company_id, platform_id, slug, company_name, site_domain,
+               logo_domain, country, industry, employees_wd, pdl_founded,
+               pdl_linkedin_url AS linkedin_url, logo_url, lei, employees_site,
+               industry_site, site_description, source_type,
+               COALESCE(dettagli_at, last_fetch_at, created_at) AS observed_at
+          FROM ats_companies
+    """,
+    "company_domains": """
+        SELECT id AS domain_id, domain, company_name, country, lei, source,
+               checked_at, created_at FROM company_domains
+    """,
+    "aziende_pdl": """
+        SELECT pdl_id AS id, dominio, nome, fondata, fascia, localita, regione,
+               paese, settore, linkedin_url, aggiornato AS observed_at
+          FROM aziende_pdl
+    """,
+    "aziende_registro": """
+        SELECT company_id, fonte AS source, country, registro_id, website,
+               legal_name, region, city, founded, fetched_at AS observed_at
+          FROM aziende_registro
+    """,
+    "aziende_dettagli": """
+        SELECT company_id, legal_name, hq_country, hq_city, founded, description
+          FROM aziende_dettagli
+    """,
+    "organizations": """
+        SELECT name, wikidata_id AS wikidata_qid, website, industry, employees,
+               country, logo_url, enriched_at AS observed_at FROM organizations
+    """,
+    "bilanci": """
+        SELECT lei, periodo_fine, fonte, nome, paese, dipendenti, dominio,
+               fxo_id, aggiornato AS observed_at FROM bilanci
+    """,
+    "aziende_vendibili": """
+        SELECT company_id, nome, dominio, paese, settore, dipendenti, lei
+          FROM aziende_vendibili
+    """,
+}
 
 
-def _rows(conn, sql: str) -> list[dict[str, Any]]:
-    return [dict(row) for row in conn.execute(sql).fetchall()]
+@dataclass(frozen=True, slots=True)
+class DuckDBConfig:
+    memory_limit: str = "2GB"
+    threads: int = 4
+    temp_dir: str = ""
+    max_temp_size: str = "10GB"
+
+
+def _size(value: str) -> str:
+    if not re.fullmatch(r"[1-9][0-9]*(?:B|KB|MB|GB|TB)", value):
+        raise ValueError(f"limite DuckDB non valido: {value}")
+    return value
+
+
+def configure_duckdb(con, config: DuckDBConfig) -> dict[str, Any]:
+    if config.threads < 1:
+        raise ValueError("duckdb_threads deve essere positivo")
+    memory_limit = _size(config.memory_limit)
+    max_temp_size = _size(config.max_temp_size)
+    temp_dir = Path(config.temp_dir)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    escaped = str(temp_dir).replace("'", "''")
+    con.execute(f"SET memory_limit='{memory_limit}'")
+    con.execute(f"SET threads={config.threads}")
+    con.execute(f"SET temp_directory='{escaped}'")
+    con.execute(f"SET max_temp_directory_size='{max_temp_size}'")
+    con.execute("SET preserve_insertion_order=false")
+    return {
+        "memory_limit": memory_limit,
+        "threads": config.threads,
+        "temp_dir": str(temp_dir),
+        "max_temp_size": max_temp_size,
+        "preserve_insertion_order": False,
+    }
+
+
+def _csv(path: str | Path) -> str:
+    escaped = str(path).replace("'", "''")
+    return f"read_csv('{escaped}', header=true, all_varchar=true)"
+
+
+def _copy_query(cur, query: str, path: Path) -> None:
+    with path.open("wb") as output, cur.copy(
+        f"COPY ({query}) TO STDOUT (FORMAT CSV, HEADER)"
+    ) as copy:
+        for block in copy:
+            output.write(block)
+
+
+def extract_postgres_to_disk(ats_dsn: str, directory: str | Path) -> dict[str, str]:
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    paths = {}
+    with psycopg.connect(ats_dsn) as conn, conn.cursor() as cur:
+        for name, query in EXPORT_QUERIES.items():
+            path = target / f"{name}.csv"
+            _copy_query(cur, query, path)
+            paths[name] = str(path)
+    return paths
+
+
+def _joined_rows(con, path: str, domain_sql: str, *, where: str = ""):
+    sql = f"""
+        SELECT source.*, lookup.domain_key AS _domain_key,
+               lookup.evidence AS _domain_evidence
+          FROM {_csv(path)} AS source
+          LEFT JOIN domain_lookup AS lookup ON lookup.raw_domain = {domain_sql}
+          {where}
+    """
+    cursor = con.cursor().execute(sql)
+    names = [item[0] for item in cursor.description]
+    while True:
+        batch = cursor.fetchmany(2000)
+        if not batch:
+            break
+        for row in batch:
+            yield dict(zip(names, row, strict=True))
 
 
 def _company_domain_inputs(rows):
@@ -47,17 +170,18 @@ def _company_domain_inputs(rows):
     claims = []
     for row in rows:
         domain_id = str(row["domain_id"])
-        key, evidence = domain_key(row["domain"])
+        if "_domain_key" in row:
+            key = row["_domain_key"]
+            evidence = json.loads(row.get("_domain_evidence") or "{}")
+        else:
+            key, evidence = domain_key(row["domain"])
         entity_key = key or f"company-domain:{domain_id}"
         subjects.append(Subject(
             subject_key=f"company-domain:{domain_id}",
-            domain=row["domain"],
-            lei=row.get("lei"),
-            member_key=f"domain_record:{domain_id}",
-            domain_id=domain_id,
+            domain=row["domain"], lei=row.get("lei"),
+            member_key=f"domain_record:{domain_id}", domain_id=domain_id,
             domain_policy="normal" if key else "platform",
-            merge_allowed=bool(key),
-            entity_kind="company" if key else "platform",
+            merge_allowed=bool(key), entity_kind="company" if key else "platform",
             evidence={"source": row.get("source"), **evidence},
         ))
         for attribute, value in (
@@ -70,11 +194,8 @@ def _company_domain_inputs(rows):
                 continue
             try:
                 claims.append(Claim.create(
-                    entity_key=entity_key,
-                    attribute=attribute,
-                    value=value,
-                    source="company_domains",
-                    source_record_id=domain_id,
+                    entity_key=entity_key, attribute=attribute, value=value,
+                    source="company_domains", source_record_id=domain_id,
                     source_snapshot="postgres:company_domains",
                     status="active" if key else "quarantined",
                     observed_at=row.get("checked_at") or row.get("created_at"),
@@ -85,83 +206,165 @@ def _company_domain_inputs(rows):
     return subjects, claims
 
 
-def _extract(conn, con, pdl_parquet: str | None) -> dict[str, Any]:
-    ats_rows = _rows(conn, """
-        SELECT id AS company_id, platform_id, slug, company_name, site_domain,
-               logo_domain, country, industry, employees_wd, pdl_founded,
-               pdl_linkedin_url AS linkedin_url, logo_url, lei, employees_site,
-               industry_site, site_description, source_type,
-               COALESCE(dettagli_at, last_fetch_at, created_at) AS observed_at
-          FROM ats_companies ORDER BY id
+def _source_subjects(scope: str, sources: dict[str, Iterable[dict[str, Any]]]):
+    if scope == "ats-linked":
+        return []
+    subjects = []
+    for name, rows in sources.items():
+        for row in rows:
+            if name == "pdl":
+                record = str(row.get("id") or row.get("dominio"))
+                subjects.append(Subject(
+                    subject_key=f"pdl:{record}", domain=row.get("dominio"),
+                    linkedin=row.get("linkedin_url"), member_key=f"pdl:{record}",
+                ))
+            elif name == "wikidata":
+                qid = str(row.get("wikidata_qid"))
+                subjects.append(Subject(
+                    subject_key=f"wikidata:{qid}", domain=row.get("website"),
+                    wikidata_qid=qid, linkedin=row.get("linkedin_url"),
+                    member_key=f"wikidata:{qid}",
+                ))
+            elif name in {"registry", "gleif"}:
+                source = str(row.get("source") or "gleif")
+                registry = str(row.get("registro_id") or row.get("lei"))
+                key = f"{source}:{row.get('country')}:{registry}"
+                registries = ((str(row.get("country")), registry),) if row.get("country") else ()
+                subjects.append(Subject(
+                    subject_key=f"registry:{key}", domain=row.get("website"),
+                    lei=registry if name == "gleif" else None,
+                    registries=registries, member_key=f"registry:{key}",
+                ))
+            elif name == "bilanci":
+                key = f"{row.get('lei')}:{row.get('periodo_fine')}:{row.get('fonte')}"
+                subjects.append(Subject(
+                    subject_key=f"esef:{key}", domain=row.get("dominio"),
+                    lei=row.get("lei"), member_key=f"esef:{key}",
+                ))
+    return subjects
+
+
+def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None):
+    union_domains = f"""
+        SELECT COALESCE(site_domain, logo_domain) AS raw_domain
+          FROM {_csv(paths['ats_companies'])}
+        UNION ALL SELECT domain FROM {_csv(paths['company_domains'])}
+        UNION ALL SELECT dominio FROM {_csv(paths['aziende_pdl'])}
+        UNION ALL SELECT website FROM {_csv(paths['aziende_registro'])}
+        UNION ALL SELECT website FROM {_csv(paths['organizations'])}
+        UNION ALL SELECT dominio FROM {_csv(paths['bilanci'])}
+    """
+    create_domain_lookup(con, union_domains)
+    con.execute(f"""
+        CREATE VIEW ats_norm AS
+        SELECT a.*, l.domain_key AS _domain_key, l.evidence AS _domain_evidence
+          FROM {_csv(paths['ats_companies'])} a
+          LEFT JOIN domain_lookup l
+            ON l.raw_domain = COALESCE(a.site_domain, a.logo_domain)
     """)
-    registry_rows = _rows(conn, """
-        SELECT company_id, fonte AS source, country, registro_id, website,
-               legal_name, region, city, founded, fetched_at AS observed_at
-          FROM aziende_registro WHERE fonte <> 'gleif'
-        ORDER BY company_id, fonte
-    """)
-    gleif_rows = _rows(conn, """
-        SELECT company_id, registro_id AS lei, website, legal_name, country,
-               region, city, founded, fetched_at AS observed_at
-          FROM aziende_registro WHERE fonte = 'gleif'
-        ORDER BY company_id
-    """)
-    wikidata_rows = _rows(conn, """
-        SELECT name, wikidata_id AS wikidata_qid, website, industry, employees,
-               country, logo_url, enriched_at AS observed_at
-          FROM organizations ORDER BY name
-    """)
-    domain_rows = _rows(conn, """
-        SELECT id AS domain_id, domain, company_name, country, lei, source,
-               checked_at, created_at FROM company_domains ORDER BY id
-    """)
-    vendibili = _rows(conn, """
-        SELECT company_id, nome, dominio, paese, settore, dipendenti, lei
-          FROM aziende_vendibili ORDER BY company_id
-    """)
-    dettagli = _rows(conn, """
-        SELECT company_id, legal_name, hq_country, hq_city, founded, description
-          FROM aziende_dettagli ORDER BY company_id
+    con.execute("""
+        CREATE TABLE target_domains AS
+        SELECT DISTINCT replace(_domain_key, 'domain:', '') AS domain
+          FROM ats_norm WHERE _domain_key IS NOT NULL
     """)
 
     registries_by_company: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for row in [*registry_rows, *gleif_rows]:
-        if row.get("company_id") and row.get("country") and (
-            row.get("registro_id") or row.get("lei")
-        ):
+    for row in iter_snapshot_rows(con, paths["aziende_registro"]):
+        if row.get("company_id") and row.get("country") and row.get("registro_id"):
             registries_by_company[str(row["company_id"])].append((
-                str(row["country"]), str(row.get("registro_id") or row.get("lei")),
+                str(row["country"]), str(row["registro_id"]),
             ))
     subjects = []
-    for row, subject in zip(ats_rows, subjects_from_ats_rows(ats_rows), strict=True):
+    for row in iter_snapshot_rows(con, paths["ats_companies"]):
+        subject = subjects_from_ats_rows([row])[0]
         subjects.append(replace(
-            subject,
-            registries=tuple(registries_by_company.get(str(row["company_id"]), ())),
+            subject, registries=tuple(registries_by_company.get(str(row["company_id"]), ())),
         ))
+
+    linked_domain = "lookup.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
+    linked_lei = "source.lei IN (SELECT lei FROM ats_norm WHERE lei IS NOT NULL)"
+    domain_where = f"WHERE ({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else ""
+    domain_rows = _joined_rows(
+        con, paths["company_domains"], "source.domain", where=domain_where,
+    )
     domain_subjects, domain_claims = _company_domain_inputs(domain_rows)
     subjects.extend(domain_subjects)
 
-    claims = claims_from_ats(ats_rows, snapshot="postgres:ats_companies")
-    claims.extend(claims_from_registry(registry_rows, snapshot="postgres:aziende_registro"))
-    claims.extend(claims_from_gleif(gleif_rows, snapshot="postgres:gleif"))
-    claims.extend(claims_from_wikidata(wikidata_rows, snapshot="postgres:organizations"))
-    claims.extend(domain_claims)
+    ats_rows = _joined_rows(
+        con, paths["ats_companies"], "COALESCE(source.site_domain, source.logo_domain)",
+    )
+    claims_count = stream_claims_to_duckdb(
+        con, ats_rows, lambda batch: claims_from_ats(batch, "postgres:ats_companies"),
+        "company_claims",
+    )
+    claims_count += append_claims_to_duckdb(con, domain_claims, "company_claims")
+
+    registry_stream = _joined_rows(con, paths["aziende_registro"], "source.website")
+    claims_count += stream_claims_to_duckdb(
+        con, (row for row in registry_stream if row.get("source") != "gleif"),
+        lambda batch: claims_from_registry(batch, "postgres:aziende_registro"),
+        "company_claims", create=False,
+    )
+    registry_stream = _joined_rows(con, paths["aziende_registro"], "source.website")
+    claims_count += stream_claims_to_duckdb(
+        con, (row for row in registry_stream if row.get("source") == "gleif"),
+        lambda batch: claims_from_gleif(batch, "postgres:gleif"),
+        "company_claims", create=False,
+    )
+    wikidata_where = f"WHERE {linked_domain}" if scope == "ats-linked" else ""
+    wikidata_rows = _joined_rows(
+        con, paths["organizations"], "source.website", where=wikidata_where,
+    )
+    claims_count += stream_claims_to_duckdb(
+        con, wikidata_rows,
+        lambda batch: claims_from_wikidata(batch, "postgres:organizations"),
+        "company_claims", create=False,
+    )
+    bilanci_where = (
+        f"WHERE ({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else ""
+    )
+    bilanci_rows = _joined_rows(
+        con, paths["bilanci"], "source.dominio", where=bilanci_where,
+    )
+    claims_count += stream_claims_to_duckdb(
+        con, bilanci_rows,
+        lambda batch: claims_from_bilanci(batch, "postgres:bilanci"),
+        "company_claims", create=False,
+    )
+    pdl_where = f"WHERE {linked_domain}" if scope == "ats-linked" else ""
+    pdl_rows = _joined_rows(con, paths["aziende_pdl"], "source.dominio", where=pdl_where)
+    claims_count += stream_claims_to_duckdb(
+        con, pdl_rows, lambda batch: claims_from_pdl(batch, "postgres:aziende_pdl"),
+        "company_claims", create=False,
+    )
     if pdl_parquet:
-        claims.extend(load_pdl_parquet(con, pdl_parquet, snapshot=pdl_parquet))
-    else:
-        pdl_rows = _rows(conn, """
-            SELECT pdl_id AS id, dominio, nome, fondata, fascia, localita, regione,
-                   paese, settore, linkedin_url, aggiornato AS observed_at
-              FROM aziende_pdl ORDER BY dominio
-        """)
-        claims.extend(claims_from_pdl(pdl_rows, snapshot="postgres:aziende_pdl"))
+        claims_count += load_pdl_parquet(
+            con, pdl_parquet, snapshot=pdl_parquet,
+            target_domains_table="target_domains" if scope == "ats-linked" else None,
+            output_table="company_claims", create_output=False,
+        )
+
+    extra_sources = {
+        "pdl": _joined_rows(con, paths["aziende_pdl"], "source.dominio", where=pdl_where),
+        "wikidata": _joined_rows(
+            con, paths["organizations"], "source.website", where=wikidata_where,
+        ),
+        "registry": _joined_rows(con, paths["aziende_registro"], "source.website"),
+        "bilanci": _joined_rows(con, paths["bilanci"], "source.dominio", where=bilanci_where),
+    }
+    subjects.extend(_source_subjects(scope, extra_sources))
+    source_counts = con.execute(
+        "SELECT source, count(*) FROM company_claims GROUP BY source ORDER BY source"
+    ).fetchall()
     return {
         "subjects": subjects,
-        "claims": claims,
-        "ats_rows": ats_rows,
-        "vendibili": vendibili,
-        "dettagli": dettagli,
-        "source_claims": dict(sorted(Counter(claim.source for claim in claims).items())),
+        "claims_count": claims_count,
+        "source_claims": dict(source_counts),
+        "tenant_count": con.execute("SELECT count(*) FROM ats_norm").fetchone()[0],
+        "ats_iter": lambda: iter_snapshot_rows(con, paths["ats_companies"]),
+        "vendibili_iter": lambda: iter_snapshot_rows(con, paths["aziende_vendibili"]),
+        "dettagli_iter": lambda: iter_snapshot_rows(con, paths["aziende_dettagli"]),
+        "paths": paths,
     }
 
 
@@ -193,11 +396,10 @@ def _safe(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, sort_keys=True)[:200]
-    text = str(value)
-    return text[:200]
+    return str(value)[:200]
 
 
-def _diff(build, rows, projection: str, field_map: dict[str, str], members, golden):
+def _diff(rows, projection: str, field_map: dict[str, str], members, golden):
     by_ats = {
         str(member["ats_company_id"]): member["golden_id"]
         for member in members
@@ -205,10 +407,8 @@ def _diff(build, rows, projection: str, field_map: dict[str, str], members, gold
     }
     golden_by_id = {str(row["golden_id"]): row for row in golden}
     fields = {
-        field: {
-            "compared": 0, "matches": 0, "different": 0,
-            "missing_legacy": 0, "missing_shadow": 0,
-        }
+        field: {"compared": 0, "matches": 0, "different": 0,
+                "missing_legacy": 0, "missing_shadow": 0}
         for field in field_map
     }
     linked = 0
@@ -239,18 +439,18 @@ def _diff(build, rows, projection: str, field_map: dict[str, str], members, gold
                         "projection": projection,
                         "company_id": str(legacy["company_id"]),
                         "field": field,
-                        "legacy": _safe(before),
-                        "shadow": _safe(after),
+                        "legacy": _safe(before), "shadow": _safe(after),
                     })
     return {"linked": linked, "fields": fields, "top_differences": differences}
 
 
-def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None) -> dict[str, Any]:
+def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None,
+                scope: str, duckdb_settings: dict[str, Any]):
     golden = list(build.golden)
     active = [row for row in golden if row["status"] == "active"]
     quarantined = [row for row in golden if row["status"] == "quarantined"]
     golden_total = len(active) + len(quarantined)
-    tenants = len(data["ats_rows"])
+    tenants = data["tenant_count"]
     ats_memberships = Counter(
         member["golden_id"] for member in build.members if member.get("ats_company_id")
     )
@@ -275,15 +475,12 @@ def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None) 
         "report_version": "1.2.0",
         "dry_run": dry_run,
         "input": {
-            "ats_companies": tenants,
-            "claims": len(data["claims"]),
+            "ats_companies": tenants, "claims": data["claims_count"],
             "claims_by_source": data["source_claims"],
-            "pdl_parquet": pdl_parquet,
+            "pdl_parquet": pdl_parquet, "scope": scope,
         },
         "golden": {
-            "total": golden_total,
-            "active": len(active),
-            "quarantined": len(quarantined),
+            "total": golden_total, "active": len(active), "quarantined": len(quarantined),
             "merged": sum(row["status"] == "merged" for row in golden),
             "multi_tenant_entities": sum(count > 1 for count in ats_memberships.values()),
             "compression_ratio": round(tenants / golden_total, 4) if golden_total else 0.0,
@@ -291,74 +488,83 @@ def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None) 
         "domain_policies": {
             "blocked": len(blocked),
             "top10": [
-                {
-                    "domain": policy["domain"],
-                    "policy": policy["policy"],
-                    "reason": policy["reason"],
-                    "evidence": json.loads(policy["evidence"]),
-                }
+                {"domain": policy["domain"], "policy": policy["policy"],
+                 "reason": policy["reason"], "evidence": json.loads(policy["evidence"])}
                 for policy in blocked[:10]
             ],
         },
         "coverage": coverage,
         "legacy_diff": {
-            "ats_companies": _diff(
-                build, data["ats_rows"], "ats_companies", {
-                    "primary_domain": "site_domain",
-                    "trade_name": "company_name",
-                    "hq_country": "country",
-                    "industry": "industry",
-                    "headcount": "employees_wd",
-                    "founded_date": "pdl_founded",
-                    "linkedin_url": "linkedin_url",
-                    "lei": "lei",
-                    "logo_url": "logo_url",
-                }, build.members, golden,
-            ),
-            "aziende_vendibili": _diff(
-                build, data["vendibili"], "aziende_vendibili", {
-                    "primary_domain": "dominio",
-                    "trade_name": "nome",
-                    "hq_country": "paese",
-                    "industry": "settore",
-                    "headcount": "dipendenti",
-                    "lei": "lei",
-                }, build.members, golden,
-            ),
-            "aziende_dettagli": _diff(
-                build, data["dettagli"], "aziende_dettagli", {
-                    "legal_name": "legal_name",
-                    "hq_country": "hq_country",
-                    "hq_city": "hq_city",
-                    "founded_date": "founded",
-                    "description": "description",
-                }, build.members, golden,
-            ),
+            "ats_companies": _diff(data["ats_iter"](), "ats_companies", {
+                "primary_domain": "site_domain", "trade_name": "company_name",
+                "hq_country": "country", "industry": "industry",
+                "headcount": "employees_wd", "founded_date": "pdl_founded",
+                "linkedin_url": "linkedin_url", "lei": "lei", "logo_url": "logo_url",
+            }, build.members, golden),
+            "aziende_vendibili": _diff(data["vendibili_iter"](), "aziende_vendibili", {
+                "primary_domain": "dominio", "trade_name": "nome",
+                "hq_country": "paese", "industry": "settore",
+                "headcount": "dipendenti", "lei": "lei",
+            }, build.members, golden),
+            "aziende_dettagli": _diff(data["dettagli_iter"](), "aziende_dettagli", {
+                "legal_name": "legal_name", "hq_country": "hq_country",
+                "hq_city": "hq_city", "founded_date": "founded",
+                "description": "description",
+            }, build.members, golden),
         },
+        "duckdb": duckdb_settings,
         "writes": writes,
     }
 
 
+def _export_claims_csv(con, path: Path) -> str:
+    escaped = str(path).replace("'", "''")
+    con.execute(f"""
+        COPY (
+          SELECT {', '.join(CLAIM_COLUMNS)} FROM company_claims
+          QUALIFY row_number() OVER (
+            PARTITION BY entity_key, attribute, source, source_record_id, value_hash
+            ORDER BY observed_at DESC NULLS LAST, claim_id
+          ) = 1
+          ORDER BY entity_key, attribute, source, source_record_id, value_hash
+        ) TO '{escaped}' (FORMAT CSV, HEADER)
+    """)
+    return str(path)
+
+
 def run_shadow(
-    ats_dsn: str,
-    *,
-    pdl_parquet: str | None = None,
-    dry_run: bool = False,
+    ats_dsn: str, *, pdl_parquet: str | None = None, dry_run: bool = False,
+    scope: str = "ats-linked", duckdb_memory_limit: str = "2GB",
+    duckdb_threads: int = 4, duckdb_temp_dir: str | None = None,
+    duckdb_max_temp_size: str = "10GB",
 ) -> dict[str, Any]:
-    with duckdb.connect() as con:
-        with psycopg.connect(ats_dsn, row_factory=dict_row) as conn:
-            data = _extract(conn, con, pdl_parquet)
-        resolution = resolve_subjects(data["subjects"])
-        build = build_golden(con, data["claims"], resolution)
-    writes = _EMPTY_WRITES
-    if not dry_run:
-        with psycopg.connect(ats_dsn, autocommit=True) as conn:
-            writes = sync_build(
-                conn, build, claims=[claim.to_row() for claim in data["claims"]],
+    if scope not in {"ats-linked", "all"}:
+        raise ValueError("scope deve essere ats-linked o all")
+    with tempfile.TemporaryDirectory(prefix="nivult-wp12-", dir=duckdb_temp_dir) as work:
+        root = Path(work)
+        paths = extract_postgres_to_disk(ats_dsn, root / "snapshots")
+        config = DuckDBConfig(
+            memory_limit=duckdb_memory_limit, threads=duckdb_threads,
+            temp_dir=str(root / "duckdb-temp"), max_temp_size=duckdb_max_temp_size,
+        )
+        with duckdb.connect(str(root / "shadow.duckdb")) as con:
+            settings = configure_duckdb(con, config)
+            data = _build_data(con, paths, scope, pdl_parquet)
+            resolution = resolve_subjects(data["subjects"])
+            build = GoldenBuilder(con).build(
+                [], resolution, claims_table="company_claims",
             )
-    return make_report(
-        build, data, dry_run=dry_run, writes=writes, pdl_parquet=pdl_parquet,
-    )
+            claims_csv = _export_claims_csv(con, root / "claims.csv")
+            report = make_report(
+                build, data, dry_run=dry_run, writes=_EMPTY_WRITES,
+                pdl_parquet=pdl_parquet, scope=scope, duckdb_settings=settings,
+            )
+        writes = _EMPTY_WRITES
+        if not dry_run:
+            with psycopg.connect(ats_dsn, autocommit=True) as conn:
+                writes = sync_build(conn, build, claims_csv=claims_csv)
+        report["writes"] = writes
+        return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -367,13 +573,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pdl-parquet")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--report-json", help="scrive il report JSON anche in questo file")
+    parser.add_argument("--scope", choices=("ats-linked", "all"), default="ats-linked")
+    parser.add_argument("--duckdb-memory-limit", default="2GB")
+    parser.add_argument("--duckdb-threads", type=int, default=4)
+    parser.add_argument("--duckdb-temp-dir")
+    parser.add_argument("--duckdb-max-temp-size", default="10GB")
     args = parser.parse_args(argv)
     if not args.ats_dsn:
         parser.error("serve --ats-dsn oppure ATS_DATABASE_URL")
     report = run_shadow(
-        args.ats_dsn,
-        pdl_parquet=args.pdl_parquet,
-        dry_run=args.dry_run,
+        args.ats_dsn, pdl_parquet=args.pdl_parquet, dry_run=args.dry_run,
+        scope=args.scope, duckdb_memory_limit=args.duckdb_memory_limit,
+        duckdb_threads=args.duckdb_threads, duckdb_temp_dir=args.duckdb_temp_dir,
+        duckdb_max_temp_size=args.duckdb_max_temp_size,
     )
     rendered = json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2)
     if args.report_json:

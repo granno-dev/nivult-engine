@@ -105,6 +105,7 @@ class GoldenBuilder:
         resolution: ResolutionResult,
         *,
         changed_entity_keys: Iterable[str] | None = None,
+        claims_table: str | None = None,
     ) -> BuildResult:
         if changed_entity_keys is None:
             affected = {entity.golden_id for entity in resolution.entities}
@@ -119,11 +120,14 @@ class GoldenBuilder:
             for key in entity.entity_keys
         }
         suffix = uuid.uuid4().hex
-        claims_table = f"wp12_claims_{suffix}"
+        temporary_claims = claims_table is None
+        if temporary_claims:
+            claims_table = f"wp12_claims_{suffix}"
         map_table = f"wp12_map_{suffix}"
         priority_fn = f"wp12_priority_{suffix}"
         try:
-            claims_to_duckdb(self.con, claims, claims_table)
+            if temporary_claims:
+                claims_to_duckdb(self.con, claims, claims_table)
             self.con.execute(f"CREATE TEMP TABLE {map_table} (entity_key VARCHAR, golden_id UUID)")
             self.con.executemany(
                 f"INSERT INTO {map_table} VALUES (?, ?)",
@@ -170,7 +174,8 @@ class GoldenBuilder:
             columns = [item[0] for item in cursor.description]
             winners = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
         finally:
-            self.con.execute(f"DROP TABLE IF EXISTS {claims_table}")
+            if temporary_claims:
+                self.con.execute(f"DROP TABLE IF EXISTS {claims_table}")
             self.con.execute(f"DROP TABLE IF EXISTS {map_table}")
         return self._assemble(entities, resolution, winners)
 

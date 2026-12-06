@@ -7,7 +7,7 @@ import psycopg
 import pytest
 
 from nivult import migrate
-from nivult.ats.company_shadow import main
+from nivult.ats.company_shadow import DuckDBConfig, configure_duckdb, main
 
 DSN = os.environ.get("NIVULT_TEST_ATS_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="richiede PostgreSQL ATS isolato esplicito")
@@ -27,7 +27,7 @@ def migrated():
     migrate.ats_migrator_database_url = lambda: DSN
     try:
         assert migrate.cmd_up(argparse.Namespace(
-            scope="ats", target=120, dry_run=False,
+            scope="ats", target=121, dry_run=False,
         )) == 0
     finally:
         migrate.ats_migrator_database_url = original
@@ -113,7 +113,10 @@ def _pdl(con, path):
         "COPY (SELECT * FROM (VALUES "
         "('pdl-1', 'example.com', 'PDL trade', 2005, '51-200', 'Milano', "
         "'Lombardia', 'IT', 'PDL industry', "
-        "'https://www.linkedin.com/company/acme', '2026-01-01T00:00:00Z')) "
+        "'https://www.linkedin.com/company/acme', '2026-01-01T00:00:00Z'), "
+        "('pdl-2', 'other.com', 'Other trade', 2020, '1-10', 'Roma', "
+        "'Lazio', 'IT', 'Other industry', "
+        "'https://www.linkedin.com/company/other', '2026-01-01T00:00:00Z')) "
         "AS t(id, dominio, nome, fondata, fascia, localita, regione, paese, "
         "settore, linkedin_url, observed_at)) TO ? (FORMAT PARQUET)",
         [str(path)],
@@ -140,17 +143,30 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
         before = _legacy_snapshot(conn)
 
     dry_report_path = tmp_path / "dry-report.json"
+    duckdb_parent = tmp_path / "duckdb-parent"
+    duckdb_parent.mkdir()
     assert main([
         "--ats-dsn", DSN,
         "--pdl-parquet", str(pdl_path),
         "--dry-run",
         "--report-json", str(dry_report_path),
+        "--duckdb-memory-limit", "512MB",
+        "--duckdb-threads", "2",
+        "--duckdb-temp-dir", str(duckdb_parent),
+        "--duckdb-max-temp-size", "1GB",
     ]) == 0
     dry = json.loads(capsys.readouterr().out)
     assert dry == json.loads(dry_report_path.read_text())
     assert dry["dry_run"] is True
     assert dry["input"]["ats_companies"] == 4
     assert dry["input"]["pdl_parquet"] == str(pdl_path)
+    assert dry["input"]["claims_by_source"]["pdl"] == 9
+    assert dry["duckdb"]["memory_limit"] == "512MB"
+    assert dry["duckdb"]["threads"] == 2
+    assert dry["duckdb"]["max_temp_size"] == "1GB"
+    assert dry["duckdb"]["preserve_insertion_order"] is False
+    assert dry["duckdb"]["temp_dir"].startswith(str(duckdb_parent))
+    assert not os.path.exists(dry["duckdb"]["temp_dir"])
     assert dry["golden"] == {
         "total": 2,
         "active": 1,
@@ -201,3 +217,25 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
         assert _new_counts(conn)["companies_golden"] == 2
         assert _legacy_snapshot(conn) == before
         _clean(conn)
+
+
+def test_duckdb_settings_applied_to_connection(tmp_path):
+    with duckdb.connect() as con:
+        settings = configure_duckdb(con, DuckDBConfig(
+            memory_limit="512MB", threads=2, temp_dir=str(tmp_path / "spill"),
+            max_temp_size="1GB",
+        ))
+        assert settings["memory_limit"] == "512MB"
+        assert con.execute("SELECT current_setting('threads')").fetchone()[0] == 2
+        assert con.execute(
+            "SELECT current_setting('temp_directory')"
+        ).fetchone()[0] == str(tmp_path / "spill")
+        assert con.execute(
+            "SELECT current_setting('preserve_insertion_order')"
+        ).fetchone()[0] is False
+        assert "MiB" in con.execute(
+            "SELECT current_setting('memory_limit')"
+        ).fetchone()[0]
+        assert "MiB" in con.execute(
+            "SELECT current_setting('max_temp_directory_size')"
+        ).fetchone()[0]
