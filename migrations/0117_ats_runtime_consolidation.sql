@@ -51,116 +51,890 @@ ALTER TABLE ats_platforms ADD COLUMN IF NOT EXISTS cc_search TEXT;
 ALTER TABLE ats_platforms ADD COLUMN IF NOT EXISTS market TEXT;
 ALTER TABLE ats_platforms ADD COLUMN IF NOT EXISTS priority SMALLINT DEFAULT 3;
 
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_domain TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_wd INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_reg TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_reg INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_reg_band TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS reg_source TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS reg_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_mix TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_mix_share REAL;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_site INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_site TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_evidence TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain_source TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain_livello SMALLINT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS source_type TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_self INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_self_n INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lei TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lei_source TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lettura_parziale BOOLEAN;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lettura_parziale_causa TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dominio_cercato_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS last_ok_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS next_fetch_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_failures INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_error TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS sorgente_url TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS company_name_source TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_url TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dettagli_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS country_source TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS gleif_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_employees INTEGER;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_industry TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_name TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_industry TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_size TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_founded TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_locality TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_region TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_country TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_linkedin_url TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_version TEXT;
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_normalized_at TIMESTAMPTZ;
-ALTER TABLE ats_companies ALTER COLUMN source_type SET DEFAULT 'direct';
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'logo_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'logo_domain'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_domain TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_wd'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_wd INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry_reg'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_reg TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_reg'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_reg INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_reg_band'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_reg_band TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'reg_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS reg_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'reg_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS reg_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry_mix'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_mix TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry_mix_share'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_mix_share REAL;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_site'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_site INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry_site'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry_site TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_evidence'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_evidence TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_domain'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_domain_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_domain_livello'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_domain_livello SMALLINT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'source_type'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS source_type TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_self'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_self INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'employees_self_n'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS employees_self_n INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'lei'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lei TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'lei_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lei_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'lettura_parziale'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lettura_parziale BOOLEAN;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'lettura_parziale_causa'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS lettura_parziale_causa TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'dominio_cercato_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dominio_cercato_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'last_ok_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS last_ok_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'next_fetch_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS next_fetch_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'fetch_failures'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_failures INTEGER NOT NULL DEFAULT 0;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'fetch_error'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS fetch_error TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'sorgente_url'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS sorgente_url TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'company_name_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS company_name_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'industry'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS industry TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'logo_url'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS logo_url TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'dettagli_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dettagli_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_description'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'site_description_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'country_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS country_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'gleif_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS gleif_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'li_employees'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_employees INTEGER;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'li_industry'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_industry TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'li_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS li_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_name'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_name TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_industry'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_industry TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_size'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_size TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_founded'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_founded TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_locality'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_locality TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_region'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_region TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_country'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_country TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_linkedin_url'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_linkedin_url TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'pdl_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS pdl_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'dq_version'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_version TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'dq_normalized_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dq_normalized_at TIMESTAMPTZ;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_companies'::regclass
+      AND pg_attribute.attname = 'source_type'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_attrdef
+        WHERE pg_attrdef.adrelid = pg_attribute.attrelid
+          AND pg_attrdef.adnum = pg_attribute.attnum
+      )
+  ) THEN
+    ALTER TABLE ats_companies ALTER COLUMN source_type SET DEFAULT 'direct';
+  END IF;
+END $$;
 
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_min NUMERIC;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_max NUMERIC;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_currency TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS employment_type TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS normalized_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS duplicate_key TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_period TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS seniority TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS remote TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS skills TEXT[];
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS profiled_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS country_glm_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lang TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lang_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS contact_email TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS extra_checked_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS glm_extra_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS sprint_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS locale_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS languages_required TEXT[];
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lingue_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS estratto_2b_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_2b_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS orario TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS durata TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS livelli_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_da TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_testo_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS posted_at_estimated BOOLEAN NOT NULL DEFAULT false;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS locale_v1_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dichiarati_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS sintesi_mt5_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_mt5_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS content_updated_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS tec_v1_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_tec_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dettagli_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS absent_since TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS absence_count INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS closure_reason TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dq_version TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dq_normalized_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geoname_id BIGINT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geo_snapshot_version TEXT DEFAULT 'pending';
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geo_status TEXT DEFAULT 'unresolved';
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS remote_scope TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS language_detector_version TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_valid BOOLEAN;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_validation_error TEXT;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_validated_at TIMESTAMPTZ;
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS fx_version TEXT;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'expired_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_min'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_min NUMERIC;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_max'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_max NUMERIC;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_currency'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_currency TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'employment_type'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS employment_type TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'normalized_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS normalized_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'duplicate_key'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS duplicate_key TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_period'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_period TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'seniority'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS seniority TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'remote'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS remote TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'skills'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS skills TEXT[];
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'profiled_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS profiled_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'country_glm_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS country_glm_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'lang'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lang TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'lang_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lang_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'contact_email'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS contact_email TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'extra_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS extra_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'glm_extra_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS glm_extra_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'sprint_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS sprint_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'locale_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS locale_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'languages_required'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS languages_required TEXT[];
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'lingue_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lingue_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'estratto_2b_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS estratto_2b_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'preso_2b_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_2b_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'orario'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS orario TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'durata'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS durata TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'livelli_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS livelli_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_da'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_da TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_testo_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_testo_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'posted_at_estimated'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS posted_at_estimated BOOLEAN NOT NULL DEFAULT false;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'locale_v1_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS locale_v1_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'dichiarati_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dichiarati_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'sintesi_mt5_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS sintesi_mt5_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'preso_mt5_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_mt5_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'created_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'content_updated_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS content_updated_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'tec_v1_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS tec_v1_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'preso_tec_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS preso_tec_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'dettagli_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dettagli_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'absent_since'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS absent_since TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'absence_count'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS absence_count INTEGER NOT NULL DEFAULT 0;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'active_since'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'closure_reason'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS closure_reason TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'dq_version'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dq_version TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'dq_normalized_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dq_normalized_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'geoname_id'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geoname_id BIGINT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'geo_snapshot_version'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geo_snapshot_version TEXT DEFAULT 'pending';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'geo_status'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS geo_status TEXT DEFAULT 'unresolved';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'remote_scope'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS remote_scope TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'language_detector_version'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS language_detector_version TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_valid'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_valid BOOLEAN;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_validation_error'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_validation_error TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'salary_validated_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS salary_validated_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.ats_jobs'::regclass
+      AND pg_attribute.attname = 'fx_version'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS fx_version TEXT;
+  END IF;
+END $$;
 
 INSERT INTO ats_platforms (id, name, api_type, notes) VALUES
   ('greenhouse', 'Greenhouse', 'json', 'API pubblica, link diretto'),
@@ -206,10 +980,41 @@ CREATE TABLE IF NOT EXISTS company_domains (
     checked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS vanity_checked_at TIMESTAMPTZ;
-ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS lei_source TEXT;
-ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS jsonld_checked_at TIMESTAMPTZ;
-ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS lei TEXT;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.company_domains'::regclass
+      AND pg_attribute.attname = 'vanity_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS vanity_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.company_domains'::regclass
+      AND pg_attribute.attname = 'lei_source'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS lei_source TEXT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.company_domains'::regclass
+      AND pg_attribute.attname = 'jsonld_checked_at'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS jsonld_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE pg_attribute.attrelid = 'public.company_domains'::regclass
+      AND pg_attribute.attname = 'lei'
+      AND pg_attribute.attnum > 0 AND NOT pg_attribute.attisdropped
+  ) THEN
+    ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS lei TEXT;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS iso_paesi (code TEXT PRIMARY KEY);
 ALTER TABLE iso_paesi ADD COLUMN IF NOT EXISTS code TEXT;
@@ -908,22 +1713,47 @@ CREATE TABLE IF NOT EXISTS technology_publication_pending (
     queued_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS ats_jobs_platform_idx ON ats_jobs(platform_id, fetched_at DESC);
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_platform_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_platform_idx ON ats_jobs(platform_id, fetched_at DESC);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS job_classifications_family_idx ON job_classifications(family);
 CREATE INDEX IF NOT EXISTS job_classifications_accordo_idx
     ON job_classifications (family) WHERE v1_family IS NOT NULL AND v1_family = family;
 CREATE INDEX IF NOT EXISTS job_classifications_senza_parere_idx
     ON job_classifications (job_id) WHERE v1_family IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_salario_da_leggere_idx
-    ON ats_jobs (id) WHERE expired_at IS NULL AND salary_min IS NULL AND salary_testo_at IS NULL;
-CREATE INDEX IF NOT EXISTS company_domains_status_idx
-    ON company_domains(status, employees DESC NULLS LAST);
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_salario_da_leggere_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_salario_da_leggere_idx
+        ON ats_jobs (id) WHERE expired_at IS NULL AND salary_min IS NULL AND salary_testo_at IS NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.company_domains_status_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS company_domains_status_idx
+        ON company_domains(status, employees DESC NULLS LAST);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS letture_sospette_at_idx ON letture_sospette (at DESC);
 CREATE INDEX IF NOT EXISTS canarini_esiti_at_idx ON canarini_esiti (at DESC);
-CREATE INDEX IF NOT EXISTS ats_jobs_locale_v1_idx
-    ON ats_jobs (posted_at DESC) WHERE expired_at IS NULL AND locale_v1_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_dichiarati_idx
-    ON ats_jobs (fetched_at DESC) WHERE expired_at IS NULL AND dichiarati_at IS NULL;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_locale_v1_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_locale_v1_idx
+        ON ats_jobs (posted_at DESC) WHERE expired_at IS NULL AND locale_v1_at IS NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_dichiarati_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_dichiarati_idx
+        ON ats_jobs (fetched_at DESC) WHERE expired_at IS NULL AND dichiarati_at IS NULL;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS aziende_pdl_paese_idx ON aziende_pdl USING btree (paese);
 CREATE INDEX IF NOT EXISTS bilanci_paese_idx ON bilanci USING btree (paese);
 CREATE INDEX IF NOT EXISTS estrazioni_v2b_creato ON estrazioni_v2b USING btree (creato_at);
@@ -935,8 +1765,13 @@ CREATE INDEX IF NOT EXISTS n5_vitali_at_idx ON n5_vitali USING btree (at DESC);
 CREATE INDEX IF NOT EXISTS sintesi_mt5_ripasso_idx
     ON sintesi_mt5 (fiducia) WHERE ripassata_at IS NULL AND sintesi IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sintesi_mt5_hash_idx ON sintesi_mt5 (testo_hash);
-CREATE INDEX IF NOT EXISTS ats_companies_livello_idx
-    ON ats_companies (site_domain_livello) WHERE site_domain IS NOT NULL;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_companies_livello_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_companies_livello_idx
+        ON ats_companies (site_domain_livello) WHERE site_domain IS NOT NULL;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS aziende_vendibili_dominio_idx ON aziende_vendibili (dominio) WHERE dominio IS NOT NULL;
 CREATE INDEX IF NOT EXISTS aziende_vendibili_paese_idx ON aziende_vendibili (paese);
 CREATE INDEX IF NOT EXISTS aziende_vendibili_settore_idx ON aziende_vendibili (settore);
@@ -948,34 +1783,84 @@ CREATE INDEX IF NOT EXISTS wa_inbox_telefono_idx ON wa_inbox (telefono, ricevuto
 CREATE INDEX IF NOT EXISTS tecnologie_v1_creato ON tecnologie_v1 (creato_at);
 CREATE INDEX IF NOT EXISTS tecnologie_v1_hash ON tecnologie_v1 (testo_hash);
 CREATE INDEX IF NOT EXISTS tecnologie_v1_gin ON tecnologie_v1 USING gin (tecnologie);
-CREATE INDEX IF NOT EXISTS ats_jobs_dettagli_idx
-    ON ats_jobs (dettagli_at) WHERE dettagli_at IS NULL AND expired_at IS NULL;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_dettagli_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_dettagli_idx
+        ON ats_jobs (dettagli_at) WHERE dettagli_at IS NULL AND expired_at IS NULL;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS tecnologie_v1_tecnologie_ci_gin
     ON tecnologie_v1 USING gin ((lower(tecnologie::text)::jsonb));
 CREATE INDEX IF NOT EXISTS tecnologie_ricerca_ordine_idx
     ON tecnologie_ricerca (tecnologia, posted_at DESC NULLS LAST, job_id);
-CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_v2_idx
-    ON ats_jobs (platform_id, country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx
-    ON ats_jobs (country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_attive_posted_idx
-    ON ats_jobs (posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
-CREATE INDEX IF NOT EXISTS ats_jobs_duplicate_key_idx
-    ON ats_jobs (duplicate_key) WHERE duplicate_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ats_companies_lei_idx ON ats_companies (lei);
-CREATE INDEX IF NOT EXISTS company_domains_lei_idx ON company_domains (lei);
-CREATE INDEX IF NOT EXISTS ats_companies_source_type_platform_idx
-    ON ats_companies (source_type, platform_id);
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_attive_platform_country_v2_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_v2_idx
+        ON ats_jobs (platform_id, country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_attive_country_v2_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx
+        ON ats_jobs (country, posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_attive_posted_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_attive_posted_idx
+        ON ats_jobs (posted_at DESC NULLS LAST, id) WHERE expired_at IS NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_jobs_duplicate_key_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_jobs_duplicate_key_idx
+        ON ats_jobs (duplicate_key) WHERE duplicate_key IS NOT NULL;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_companies_lei_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_companies_lei_idx ON ats_companies (lei);
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.company_domains_lei_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS company_domains_lei_idx ON company_domains (lei);
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.ats_companies_source_type_platform_idx') IS NULL THEN
+    CREATE INDEX IF NOT EXISTS ats_companies_source_type_platform_idx
+        ON ats_companies (source_type, platform_id);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS ats_jobs_search_outbox_queued_idx
     ON ats_jobs_search_outbox (queued_at);
 CREATE INDEX IF NOT EXISTS kbo_imprese_nome_norm_idx ON kbo_imprese (nome_norm);
 CREATE INDEX IF NOT EXISTS ca_imprese_nome_norm_idx ON ca_imprese (nome_norm);
 CREATE INDEX IF NOT EXISTS ca_imprese_nome2_norm_idx ON ca_imprese (nome2) WHERE nome2 IS NOT NULL;
 
-ALTER TABLE ats_jobs SET (
-    autovacuum_vacuum_threshold = 1000,
-    autovacuum_vacuum_scale_factor = 0.02
-);
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'ats_jobs'
+      AND c.reloptions IS NULL
+  ) THEN
+    ALTER TABLE ats_jobs SET (
+        autovacuum_vacuum_threshold = 1000,
+        autovacuum_vacuum_scale_factor = 0.02
+    );
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION valida_country() RETURNS trigger AS $$
 BEGIN
@@ -1479,56 +2364,166 @@ BEGIN
 END;
 $f$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS trg_valida_country ON ats_jobs;
-CREATE TRIGGER trg_valida_country
-  BEFORE INSERT OR UPDATE OF country ON ats_jobs
-  FOR EACH ROW EXECUTE FUNCTION valida_country();
-DROP TRIGGER IF EXISTS trg_riempi_posted_at ON ats_jobs;
-CREATE TRIGGER trg_riempi_posted_at
-  BEFORE UPDATE OF posted_at ON ats_jobs FOR EACH ROW EXECUTE FUNCTION riempi_posted_at();
-DROP TRIGGER IF EXISTS trg_sanifica_posted_at_insert ON ats_jobs;
-CREATE TRIGGER trg_sanifica_posted_at_insert
-  BEFORE INSERT ON ats_jobs FOR EACH ROW EXECUTE FUNCTION riempi_posted_at();
-DROP TRIGGER IF EXISTS trg_ats_ciclo_vita_guardia ON ats_jobs;
-CREATE TRIGGER trg_ats_ciclo_vita_guardia
-  BEFORE INSERT OR UPDATE OF expired_at, fetched_at ON ats_jobs
-  FOR EACH ROW EXECUTE FUNCTION ats_ciclo_vita_guardia();
-DROP TRIGGER IF EXISTS ats_companies_slug_minuscolo ON ats_companies;
-CREATE TRIGGER ats_companies_slug_minuscolo
-  BEFORE INSERT ON ats_companies FOR EACH ROW EXECUTE FUNCTION ats_slug_minuscolo();
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_valida_country'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_valida_country ON ats_jobs;
+    CREATE TRIGGER trg_valida_country
+      BEFORE INSERT OR UPDATE OF country ON ats_jobs
+      FOR EACH ROW EXECUTE FUNCTION valida_country();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_riempi_posted_at'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_riempi_posted_at ON ats_jobs;
+    CREATE TRIGGER trg_riempi_posted_at
+      BEFORE UPDATE OF posted_at ON ats_jobs FOR EACH ROW EXECUTE FUNCTION riempi_posted_at();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_sanifica_posted_at_insert'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_sanifica_posted_at_insert ON ats_jobs;
+    CREATE TRIGGER trg_sanifica_posted_at_insert
+      BEFORE INSERT ON ats_jobs FOR EACH ROW EXECUTE FUNCTION riempi_posted_at();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_ats_ciclo_vita_guardia'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_ats_ciclo_vita_guardia ON ats_jobs;
+    CREATE TRIGGER trg_ats_ciclo_vita_guardia
+      BEFORE INSERT OR UPDATE OF expired_at, fetched_at ON ats_jobs
+      FOR EACH ROW EXECUTE FUNCTION ats_ciclo_vita_guardia();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'ats_companies_slug_minuscolo'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS ats_companies_slug_minuscolo ON ats_companies;
+    CREATE TRIGGER ats_companies_slug_minuscolo
+      BEFORE INSERT ON ats_companies FOR EACH ROW EXECUTE FUNCTION ats_slug_minuscolo();
+  END IF;
+END $$;
 DROP TRIGGER IF EXISTS trg_tecnologie_ricerca_v1 ON tecnologie_v1;
 CREATE TRIGGER trg_tecnologie_ricerca_v1
   AFTER INSERT OR UPDATE OR DELETE ON tecnologie_v1
   FOR EACH ROW EXECUTE FUNCTION tecnologie_ricerca_sincronizza_v1();
-DROP TRIGGER IF EXISTS trg_tecnologie_ricerca_posted_at ON ats_jobs;
-CREATE TRIGGER trg_tecnologie_ricerca_posted_at
-  AFTER UPDATE OF posted_at ON ats_jobs
-  FOR EACH ROW EXECUTE FUNCTION tecnologie_ricerca_aggiorna_posted_at();
-DROP TRIGGER IF EXISTS trg_zz_content_updated ON ats_jobs;
-CREATE TRIGGER trg_zz_content_updated
-  BEFORE INSERT OR UPDATE OF platform_id, slug, external_id, title, url,
-    location, country, city, posted_at, department, raw, expired_at,
-    salary_min, salary_max, salary_currency, employment_type, duplicate_key,
-    salary_period, seniority, remote, skills, lang, contact_email,
-    languages_required, orario, durata, salary_da, posted_at_estimated, created_at
-  ON ats_jobs FOR EACH ROW EXECUTE FUNCTION ats_content_updated_job();
-DROP TRIGGER IF EXISTS trg_wave3a_enrichment_invalidation ON ats_jobs;
-CREATE TRIGGER trg_wave3a_enrichment_invalidation
-  BEFORE UPDATE OF title, location, country, city, salary_min, salary_max,
-    salary_currency, salary_period, raw ON ats_jobs
-  FOR EACH ROW EXECUTE FUNCTION ats_wave3a_invalidate_enrichment();
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_tecnologie_ricerca_posted_at'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_tecnologie_ricerca_posted_at ON ats_jobs;
+    CREATE TRIGGER trg_tecnologie_ricerca_posted_at
+      AFTER UPDATE OF posted_at ON ats_jobs
+      FOR EACH ROW EXECUTE FUNCTION tecnologie_ricerca_aggiorna_posted_at();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_zz_content_updated'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_zz_content_updated ON ats_jobs;
+    CREATE TRIGGER trg_zz_content_updated
+      BEFORE INSERT OR UPDATE OF platform_id, slug, external_id, title, url,
+        location, country, city, posted_at, department, raw, expired_at,
+        salary_min, salary_max, salary_currency, employment_type, duplicate_key,
+        salary_period, seniority, remote, skills, lang, contact_email,
+        languages_required, orario, durata, salary_da, posted_at_estimated, created_at
+      ON ats_jobs FOR EACH ROW EXECUTE FUNCTION ats_content_updated_job();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_wave3a_enrichment_invalidation'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_wave3a_enrichment_invalidation ON ats_jobs;
+    CREATE TRIGGER trg_wave3a_enrichment_invalidation
+      BEFORE UPDATE OF title, location, country, city, salary_min, salary_max,
+        salary_currency, salary_period, raw ON ats_jobs
+      FOR EACH ROW EXECUTE FUNCTION ats_wave3a_invalidate_enrichment();
+  END IF;
+END $$;
 
-DROP TRIGGER IF EXISTS trg_delta_azienda ON ats_companies;
-DROP TRIGGER IF EXISTS trg_delta_azienda_delete ON ats_companies;
-CREATE TRIGGER trg_delta_azienda_delete
-  AFTER DELETE ON ats_companies FOR EACH ROW EXECUTE FUNCTION ats_tocca_azienda_collegata();
-DROP TRIGGER IF EXISTS trg_delta_azienda_update ON ats_companies;
-CREATE TRIGGER trg_delta_azienda_update
-  AFTER UPDATE OF company_name, site_domain, source_type ON ats_companies
-  FOR EACH ROW
-  WHEN (ROW(NEW.company_name, NEW.site_domain, NEW.source_type)
-        IS DISTINCT FROM ROW(OLD.company_name, OLD.site_domain, OLD.source_type))
-  EXECUTE FUNCTION ats_tocca_azienda_collegata();
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_delta_azienda'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_delta_azienda ON ats_companies;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_delta_azienda_delete'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_delta_azienda_delete ON ats_companies;
+    CREATE TRIGGER trg_delta_azienda_delete
+      AFTER DELETE ON ats_companies FOR EACH ROW EXECUTE FUNCTION ats_tocca_azienda_collegata();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_delta_azienda_update'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_delta_azienda_update ON ats_companies;
+    CREATE TRIGGER trg_delta_azienda_update
+      AFTER UPDATE OF company_name, site_domain, source_type ON ats_companies
+      FOR EACH ROW
+      WHEN (ROW(NEW.company_name, NEW.site_domain, NEW.source_type)
+            IS DISTINCT FROM ROW(OLD.company_name, OLD.site_domain, OLD.source_type))
+      EXECUTE FUNCTION ats_tocca_azienda_collegata();
+  END IF;
+END $$;
 DROP TRIGGER IF EXISTS trg_delta_classificazione ON job_classifications;
 CREATE TRIGGER trg_delta_classificazione
   AFTER INSERT OR DELETE OR UPDATE OF family ON job_classifications
@@ -1584,10 +2579,20 @@ DROP TRIGGER IF EXISTS trg_technology_aliases_truncate ON technology_aliases;
 CREATE TRIGGER trg_technology_aliases_truncate BEFORE TRUNCATE ON technology_aliases
   FOR EACH STATEMENT EXECUTE FUNCTION technology_aliases_guard_truncate();
 
-DROP TRIGGER IF EXISTS trg_opensearch_jobs ON ats_jobs;
-CREATE TRIGGER trg_opensearch_jobs
-  AFTER INSERT OR UPDATE OR DELETE ON ats_jobs
-  FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_cambia();
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_jobs'::regclass
+      AND pg_trigger.tgname = 'trg_opensearch_jobs'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_opensearch_jobs ON ats_jobs;
+    CREATE TRIGGER trg_opensearch_jobs
+      AFTER INSERT OR UPDATE OR DELETE ON ats_jobs
+      FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_cambia();
+  END IF;
+END $$;
 DROP TRIGGER IF EXISTS trg_opensearch_classificazione ON job_classifications;
 CREATE TRIGGER trg_opensearch_classificazione
   AFTER INSERT OR DELETE OR UPDATE OF family ON job_classifications
@@ -1611,18 +2616,48 @@ CREATE TRIGGER trg_opensearch_dettagli
     valid_through, state, postal_code, latitude, longitude, geo_da,
     applicants_count, is_easy_apply
   ON offerte_dettagli FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_collegato();
-DROP TRIGGER IF EXISTS trg_opensearch_azienda ON ats_companies;
-DROP TRIGGER IF EXISTS trg_opensearch_azienda_insert_delete ON ats_companies;
-CREATE TRIGGER trg_opensearch_azienda_insert_delete
-  AFTER INSERT OR DELETE ON ats_companies
-  FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_azienda();
-DROP TRIGGER IF EXISTS trg_opensearch_azienda_update ON ats_companies;
-CREATE TRIGGER trg_opensearch_azienda_update
-  AFTER UPDATE OF company_name, site_domain, source_type ON ats_companies
-  FOR EACH ROW
-  WHEN (ROW(NEW.company_name, NEW.site_domain, NEW.source_type)
-        IS DISTINCT FROM ROW(OLD.company_name, OLD.site_domain, OLD.source_type))
-  EXECUTE FUNCTION ats_jobs_search_azienda();
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_opensearch_azienda'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_opensearch_azienda ON ats_companies;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_opensearch_azienda_insert_delete'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_opensearch_azienda_insert_delete ON ats_companies;
+    CREATE TRIGGER trg_opensearch_azienda_insert_delete
+      AFTER INSERT OR DELETE ON ats_companies
+      FOR EACH ROW EXECUTE FUNCTION ats_jobs_search_azienda();
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE pg_trigger.tgrelid = 'public.ats_companies'::regclass
+      AND pg_trigger.tgname = 'trg_opensearch_azienda_update'
+      AND NOT pg_trigger.tgisinternal
+  ) THEN
+    DROP TRIGGER IF EXISTS trg_opensearch_azienda_update ON ats_companies;
+    CREATE TRIGGER trg_opensearch_azienda_update
+      AFTER UPDATE OF company_name, site_domain, source_type ON ats_companies
+      FOR EACH ROW
+      WHEN (ROW(NEW.company_name, NEW.site_domain, NEW.source_type)
+            IS DISTINCT FROM ROW(OLD.company_name, OLD.site_domain, OLD.source_type))
+      EXECUTE FUNCTION ats_jobs_search_azienda();
+  END IF;
+END $$;
 DROP TRIGGER IF EXISTS trg_job_technologies_propaga ON job_technologies;
 CREATE TRIGGER trg_job_technologies_propaga
   AFTER INSERT OR DELETE OR UPDATE OF job_id, technology_id ON job_technologies

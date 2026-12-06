@@ -754,7 +754,7 @@ def test_indici_ats_dismessi_non_ricreati():
             f"CREATE INDEX IF NOT EXISTS {nome}",
             f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {nome}",
             f"ALTER INDEX IF EXISTS {nome}")
-        require(not any(migrate._sql_code(s).lstrip().startswith(prefissi)
+        require(not any(any(prefisso in s for prefisso in prefissi)
                         for s in istruzioni),
                 f"indice dismesso ancora ricreato dalla migrazione: {nome}")
 
@@ -763,8 +763,7 @@ def test_tecnologie_ricerca_normalizzata():
     istruzioni = _istruzioni_ats_runtime()
 
     def ddl(inizio):
-        return next(s for s in istruzioni
-                    if migrate._sql_code(s).lstrip().startswith(inizio))
+        return next(s for s in istruzioni if inizio in s)
 
     primo = "00000000-0000-0000-0000-000000000001"
     secondo = "00000000-0000-0000-0000-000000000002"
@@ -801,12 +800,13 @@ def test_tecnologie_ricerca_normalizzata():
                 "CREATE INDEX IF NOT EXISTS tecnologie_ricerca_ordine_idx",
                 "CREATE INDEX IF NOT EXISTS ats_jobs_attive_platform_country_v2_idx",
                 "CREATE INDEX IF NOT EXISTS ats_jobs_attive_country_v2_idx"):
-            istruzione = ddl(inizio)
+            istruzione = ddl(inizio).replace(
+                "'public.ats_jobs'::regclass", "'ats_jobs'::regclass")
             if inizio.startswith("CREATE OR REPLACE FUNCTION tecnologie_ricerca_sincronizza_v1"):
                 istruzione = istruzione.replace(
                     "PERFORM tecnologie_ricerca_rigenera_job",
                     "PERFORM pg_temp.tecnologie_ricerca_rigenera_job")
-            if inizio.startswith("CREATE TRIGGER trg_tecnologie_ricerca"):
+            if "trg_tecnologie_ricerca" in inizio:
                 istruzione = istruzione.replace(
                     "EXECUTE FUNCTION tecnologie_ricerca_",
                     "EXECUTE FUNCTION pg_temp.tecnologie_ricerca_")
