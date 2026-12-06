@@ -227,7 +227,7 @@ def main() -> int:
 
         rep.section("migrazioni")
         expected = {
-            m.version for m in migrate.discover()
+            m.version for m in migrate.for_scope(migrate.discover(), "engine")
             if not migrate.missing_required_table(conn, m)
         }
         cur.execute("SELECT version FROM schema_migrations")

@@ -19,8 +19,8 @@ import psycopg
 
 
 def _connetti():
-    """Il database delle offerte col ruolo `nivult` (la tabella e' sua, e
-    deve poterla creare): stessa strada della sentinella.
+    """Il database delle offerte col ruolo `nivult`: stessa strada della
+    sentinella.
 
     Parametri separati e non una URL: una stringa `postgresql://utente:…@`
     scritta in codice fa scattare lo scanner dei segreti in CI — a ragione,
@@ -38,39 +38,14 @@ def _connetti():
     raise SystemExit("POSTGRES_PASSWORD assente")
 
 
-def _prepara(db) -> None:
-    # `IF NOT EXISTS` non protegge da due creazioni SIMULTANEE: Postgres
-    # alza una violazione di unicita' su pg_type, e chi crea la tabella a
-    # ogni giro puo' morire per questo (successo alla sentinella il
-    # 06/09). Qui si tollera: se c'e' gia', va bene comunque.
-    try:
-        _crea(db)
-    except psycopg.errors.UniqueViolation:
-        pass
-
-
-def _crea(db) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS medico_visite (
-        id        bigserial PRIMARY KEY,
-        at        timestamptz NOT NULL DEFAULT now(),
-        tipo      text NOT NULL CHECK (tipo IN ('visita', 'chat', 'guardiano', 'officina')),
-        motivo    text NOT NULL,
-        esito     text,
-        durata_s  int,
-        rivista   boolean NOT NULL DEFAULT false)""")
-    db.execute("GRANT SELECT ON medico_visite TO nivult_app")
-
-
 def registra(tipo: str, motivo: str, esito: str, durata_s: int | None = None) -> int:
     with _connetti() as db:
-        _prepara(db)
         return db.execute("INSERT INTO medico_visite (tipo, motivo, esito, durata_s) VALUES (%s,%s,%s,%s) RETURNING id",
                           (tipo, motivo[:2000], esito[-8000:] if esito else None, durata_s)).fetchone()[0]
 
 
 def ultime(n: int = 10) -> list[tuple]:
     with _connetti() as db:
-        _prepara(db)
         return db.execute("SELECT at, tipo, motivo, esito, durata_s FROM medico_visite ORDER BY at DESC LIMIT %s", (n,)).fetchall()
 
 
@@ -78,7 +53,6 @@ def settimana() -> str:
     """Il materiale per la revisione: visite degli ultimi 7 giorni non ancora
     riviste, con motivo ed esito, e gli incidenti che le hanno causate."""
     with _connetti() as db:
-        _prepara(db)
         vis = db.execute("SELECT id, at, tipo, motivo, esito FROM medico_visite "
                          "WHERE at > now()-interval '7 days' AND NOT rivista ORDER BY at").fetchall()
         inc = db.execute("SELECT chiave, count(*), sum((risolto_da='pronto soccorso')::int), "

@@ -125,9 +125,8 @@ class _Cursore:
 
 
 class _Connessione:
-    def __init__(self, righe=(), companies_presente=True):
+    def __init__(self, righe=()):
         self.righe = righe
-        self.companies_presente = companies_presente
         self.operazioni = []
         self.staging = []
         self.chiusura = None
@@ -144,8 +143,6 @@ class _Connessione:
     def execute(self, sql, parametri=None):
         tipo = "execute_delete" if sql.startswith("DELETE FROM") else "execute"
         self.operazioni.append((tipo, sql))
-        if "information_schema.columns" in sql:
-            return _Risultato((1,) if self.companies_presente else None)
         return _Risultato()
 
     def cursor(self, name=None):
@@ -185,15 +182,17 @@ def test_staging_e_swap_sono_una_sola_transazione_senza_truncate(monkeypatch):
     assert "FROM pg_temp.stipendi_benchmark_staging" in swap
 
 
-def test_ddl_companies_eseguito_solo_se_la_colonna_manca(monkeypatch):
-    conn = _Connessione(companies_presente=False)
+def test_aggiorna_non_esegue_ddl_persistenti(monkeypatch):
+    conn = _Connessione()
     _installa_connessione(monkeypatch, conn)
 
     benchmark.aggiorna("postgresql://test")
 
-    alter = [sql for _, sql in conn.operazioni if "ALTER TABLE stipendi_benchmark" in sql]
-    assert len(alter) == 1
-    assert "ADD COLUMN companies int NOT NULL DEFAULT 0" in alter[0]
+    ddl = [
+        sql for _, sql in conn.operazioni
+        if "ALTER TABLE" in sql.upper() or "CREATE TABLE IF NOT EXISTS" in sql.upper()
+    ]
+    assert ddl == []
 
 
 class _CursoreCheFallisce(_Cursore):

@@ -22,20 +22,11 @@ import time
 import httpx
 import psycopg
 
-from nivult.ats.registri_imprese import DDL_REGISTRO, _tabella_ce, scrivi_scheda
+from nivult.ats.registri_imprese import scrivi_scheda
 
 log = logging.getLogger("nivult.ats.gleif")
 _UA = "nivult-ats/1.0 (schede societarie da GLEIF; contact: ops@nivult.com)"
 _LEI_RX = re.compile(r"^[A-Z0-9]{18}[0-9]{2}$")
-
-DDL_ELF = """
-CREATE TABLE IF NOT EXISTS elf_codes (
-  codice text PRIMARY KEY,
-  paese  text,
-  nome   text,
-  letto_at timestamptz NOT NULL DEFAULT now());
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS gleif_checked_at timestamptz;
-"""
 
 
 def _indirizzo(a: dict | None) -> dict:
@@ -71,12 +62,6 @@ def applica(dsn: str, limite: int = 500) -> dict:
     st = {"viste": 0, "schede": 0, "errori": 0}
     cli = httpx.Client(timeout=25, headers={"User-Agent": _UA, "Accept": "application/vnd.api+json"})
     with psycopg.connect(dsn, autocommit=True) as c:
-        if not _tabella_ce(c, "aziende_registro"):
-            c.execute(DDL_REGISTRO)
-        if not _tabella_ce(c, "elf_codes"):
-            c.execute("SET lock_timeout = '10s'")
-            c.execute(DDL_ELF)
-            c.execute("RESET lock_timeout")
         righe = c.execute("""
             SELECT id, lei FROM ats_companies
              WHERE lei IS NOT NULL AND job_count > 0

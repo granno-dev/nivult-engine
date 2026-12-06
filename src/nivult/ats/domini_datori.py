@@ -34,26 +34,10 @@ from .registri_imprese import _combacia
 log = logging.getLogger("nivult.ats.domini")
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
-def prepara(c) -> None:
-    if _colonna_manca(c, "ats_companies", "site_domain"):
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "site_domain text")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "site_domain_source text")
-
-
 def da_vanity(dsn: str) -> dict:
     """Strato 1: l'host dell'offerta, quando non e' un ATS noto."""
     n = 0
     with psycopg.connect(dsn, autocommit=True) as c:
-        prepara(c)
         righe = c.execute("""
             SELECT DISTINCT ON (j.platform_id, j.slug)
                    j.platform_id, j.slug, j.url
@@ -86,7 +70,6 @@ def da_brandfetch(dsn: str, limite: int = 2000) -> dict:
     stats = {"esaminate": 0, "brandfetch": 0}
     cli = httpx.Client(timeout=15)
     with psycopg.connect(dsn, autocommit=True) as c:
-        prepara(c)
         righe = c.execute("""
             SELECT platform_id, slug, company_name FROM ats_companies
              WHERE is_active AND job_count >= 3
@@ -177,13 +160,6 @@ def da_linkedin(dsn: str, limite: int = 500) -> dict:
              "settore": 0}
     cli = httpx.Client(timeout=30)
     with psycopg.connect(dsn, autocommit=True) as c:
-        prepara(c)
-        c.execute("ALTER TABLE ats_companies "
-                  "ADD COLUMN IF NOT EXISTS li_employees integer")
-        c.execute("ALTER TABLE ats_companies "
-                  "ADD COLUMN IF NOT EXISTS li_industry text")
-        c.execute("ALTER TABLE ats_companies "
-                  "ADD COLUMN IF NOT EXISTS li_checked_at timestamptz")
         righe = c.execute("""
             SELECT platform_id, slug, company_name FROM ats_companies
              WHERE is_active AND job_count > 1

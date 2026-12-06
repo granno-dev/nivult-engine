@@ -170,19 +170,10 @@ def estrai(testo: str, titolo: str | None = None) -> list[str]:
     return trovate[:5]
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s",
-        (tabella, colonna)).fetchone() is None
-
-
 def passa(dsn: str, tetto: int = 300000, rifai: bool = False) -> dict:
     """Scorre le offerte attive non ancora esaminate (tutte, con --rifai)."""
     st = {"viste": 0, "con_lingue": 0}
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_jobs", "languages_required"):
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS languages_required text[]")
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS lingue_at timestamptz")
         ultimo = None
         while st["viste"] < tetto:
             righe = c.execute("""
@@ -265,7 +256,9 @@ _PROVE = [
 
 
 def main() -> int:
-    import argparse, json
+    import argparse
+    import json
+
     from .runner import ATS_DSN
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="nivult.ats.lingue_richieste")

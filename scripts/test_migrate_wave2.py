@@ -69,3 +69,34 @@ def test_indice_invalido_viene_eliminato_prima_della_ricostruzione():
     migrate._gestisci_indice_concorrente(cur, statement, dopo=True)
     assert cur.valid is True
     assert any(sql.startswith("DROP INDEX CONCURRENTLY") for sql in cur.calls)
+
+
+def test_scope_default_direttive_e_costruttore_compatibile():
+    migration = migrate.Migration(1, "test", Path("x"), "SELECT 1", "", True, None)
+    assert migration.scope == "engine"
+    assert migrate.migration_scope("SELECT 1") == "engine"
+    assert migrate.migration_scope("-- nivult:scope ATS\nSELECT 1") == "ats"
+    with pytest.raises(ValueError, match="piu' direttive"):
+        migrate.migration_scope("-- nivult:scope ats\n-- nivult:scope engine")
+    with pytest.raises(ValueError, match="scope migrazione non valido"):
+        migrate.migration_scope("-- nivult:scope altro")
+
+
+def test_discover_valida_contiguita_globale_prima_dello_scope(tmp_path):
+    (tmp_path / "0001_engine.sql").write_text("SELECT 1")
+    (tmp_path / "0002_ats.sql").write_text("-- nivult:scope ats\nSELECT 2")
+    migrations = migrate.discover(tmp_path)
+    assert [m.version for m in migrate.for_scope(migrations, "engine")] == [1]
+    assert [m.version for m in migrate.for_scope(migrations, "ats")] == [2]
+    (tmp_path / "0004_altra_ats.sql").write_text("-- nivult:scope ats\nSELECT 4")
+    with pytest.raises(SystemExit, match="versioni non contigue"):
+        migrate.discover(tmp_path)
+
+
+def test_scope_sconosciuto_e_dsn_separati(monkeypatch):
+    with pytest.raises(ValueError, match="scope migrazione non valido"):
+        migrate.for_scope([], "altro")
+    monkeypatch.setattr(migrate, "migrator_database_url", lambda: "engine-dsn")
+    monkeypatch.setattr(migrate, "ats_migrator_database_url", lambda: "ats-dsn")
+    assert migrate.database_url_for_scope("engine") == "engine-dsn"
+    assert migrate.database_url_for_scope("ats") == "ats-dsn"

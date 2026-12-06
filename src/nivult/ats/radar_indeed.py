@@ -304,18 +304,6 @@ def cerca(mestiere: str, citta: str, iso: str, ore: int = 168, quanti: int = 100
     return out
 
 
-def _tabella(db) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS radar_indeed (
-        chiave text PRIMARY KEY,          -- 'sito:acme.it' | 'tenant:workday/acme' | 'sospetto:jobs4u.it'
-        tipo text NOT NULL,
-        dominio text, platform_id text, slug text,
-        azienda text, paese text,
-        url_esempio text,
-        viste integer NOT NULL DEFAULT 1,
-        primo_visto timestamptz NOT NULL DEFAULT now(),
-        ultimo_visto timestamptz NOT NULL DEFAULT now())""")
-
-
 def _registra(db, c: dict, azienda: str | None, iso: str, url: str, stats: dict) -> None:
     if c["tipo"] == "tenant":
         chiave = f"tenant:{c['platform_id']}/{c['slug']}"
@@ -374,7 +362,6 @@ def giro(dsn: str, limite: int = 250, ore: int = 168, paese: str | None = None, 
     seg = _leggi_segnalibro()
     pos = int(seg.get("pos", 0)) % max(1, len(tutte)) if not paese else 0
     with psycopg.connect(dsn, autocommit=True) as db:
-        _tabella(db)
         carica_pattern(db)
         for i in range(min(limite, len(tutte))):
             mestiere, citta, iso = tutte[(pos + i) % len(tutte)]
@@ -408,7 +395,6 @@ def ripulisci(dsn: str) -> dict:
     (solo se ce l'aveva messo il radar)."""
     esito = {"riclassificati": 0, "tolti_da_coda": 0}
     with psycopg.connect(dsn, autocommit=True) as db:
-        _tabella(db)
         carica_pattern(db)
         for chiave, dominio, url in db.execute(
                 "SELECT chiave, dominio, url_esempio FROM radar_indeed WHERE tipo IN ('sito','sospetto')").fetchall():

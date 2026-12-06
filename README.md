@@ -24,7 +24,15 @@ ssh -L 5432:127.0.0.1:5432 <utente>@<host>
 python -m nivult.migrate status
 python -m nivult.migrate up --dry-run
 python -m nivult.migrate up
+
+# Solo il database ATS, senza mai usare DATABASE_URL come fallback
+python -m nivult.migrate status --scope ats
+python -m nivult.migrate up --scope ats --dry-run
+python -m nivult.migrate up --scope ats
 ```
+
+Lo scope predefinito è `engine`. Per `--scope ats` il runner richiede
+`ATS_MIGRATOR_DATABASE_URL` o `ATS_DATABASE_URL`.
 
 File SQL numerati in `migrations/`, applicati in ordine, uno per transazione,
 sotto advisory lock. Una migrazione già applicata **non si modifica**: il runner

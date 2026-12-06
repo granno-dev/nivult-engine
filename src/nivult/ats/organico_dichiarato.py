@@ -26,13 +26,6 @@ import psycopg
 log = logging.getLogger("nivult.ats.organico")
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
 # «oltre/über/more than/plus de/più di/mais de/meer dan» + numero + parola
 _NUM = r"([0-9][0-9.,  ]{0,8}[0-9]|[0-9])"
 _RX = re.compile(
@@ -101,11 +94,6 @@ def estrai(dsn: str) -> dict:
     stats = {"lette": 0, "con_dichiarazione": 0, "aziende": 0}
     dichiarazioni: dict[tuple, list[int]] = {}
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_companies", "employees_self"):
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS employees_self int")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS employees_self_n int")
         ultimo = None
         while True:
             filtro = "AND id > %s" if ultimo is not None else ""

@@ -196,7 +196,9 @@ def _pulizia_gin(conn) -> None:
     for name in ("ats_jobs_search_covering_idx", "ats_jobs_search_us_v3_idx"):
         row = conn.execute(
             "SELECT reloptions FROM pg_class WHERE relname=%s", (name,)).fetchone()
-        options = row["reloptions"] or [] if row else []
+        if row is None:
+            continue
+        options = row["reloptions"] or []
         if "fastupdate=off" not in options and "fastupdate=false" not in options:
             conn.execute("SELECT gin_clean_pending_list(%s::regclass)", (f"public.{name}",))
 

@@ -192,8 +192,19 @@ def test_nightly_non_ha_runner_generale_attivo():
     root = Path(__file__).resolve().parents[1]
     testo = (root / "deploy/ats-nightly.sh").read_text().splitlines()
     attive = [line for line in testo if not line.lstrip().startswith("#")]
-    assert any("nivult.ats.runner --schema" in line for line in attive)
+    assert not any("nivult.ats.runner --schema" in line for line in attive)
     assert not any("--thread 6 --limite 5000" in line for line in attive)
+
+
+def test_runner_schema_rimanda_al_migrator(capsys):
+    try:
+        runner.main(["--schema"])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("runner --schema non e' fallito")
+
+    assert "python -m nivult.migrate up --scope ats" in capsys.readouterr().err
 
 
 def test_guardrail_ingresso_titolo_e_citta():

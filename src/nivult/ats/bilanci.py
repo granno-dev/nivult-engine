@@ -39,7 +39,7 @@ import httpx
 import psycopg
 
 from nivult.ats.jsonld import _dsn
-from nivult.ats.registri_imprese import _colonna_manca, _norm
+from nivult.ats.registri_imprese import _norm
 from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.bilanci")
@@ -60,25 +60,6 @@ CONCETTI = {
     "dipendenti": ["ifrs-full:AverageNumberOfEmployees", "ifrs-full:NumberOfEmployees"],
 }
 _DIM_BASE = {"concept", "entity", "period", "unit", "language"}
-
-
-def prepara(c) -> None:
-    c.execute("""CREATE TABLE IF NOT EXISTS bilanci (
-        lei text NOT NULL, periodo_fine date NOT NULL, fonte text NOT NULL,
-        nome text, paese text, valuta text,
-        ricavi numeric, utile numeric, attivo numeric, patrimonio numeric, dipendenti integer,
-        periodo_inizio date, fxo_id text, fatti integer,
-        aggiornato timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (lei, periodo_fine, fonte))""")
-    c.execute("CREATE INDEX IF NOT EXISTS bilanci_paese_idx ON bilanci (paese)")
-    if _colonna_manca(c, "bilanci", "dominio"):
-        c.execute("ALTER TABLE bilanci ADD COLUMN dominio text")
-    if _colonna_manca(c, "ats_companies", "lei"):
-        c.execute("ALTER TABLE ats_companies ADD COLUMN lei text, ADD COLUMN lei_source text")
-        c.execute("CREATE INDEX IF NOT EXISTS ats_companies_lei_idx ON ats_companies (lei)")
-    if _colonna_manca(c, "company_domains", "lei"):
-        c.execute("ALTER TABLE company_domains ADD COLUMN lei text, ADD COLUMN lei_source text")
-        c.execute("CREATE INDEX IF NOT EXISTS company_domains_lei_idx ON company_domains (lei)")
 
 
 _HOST_TASSONOMIA_NO = ("xbrl.org", "esma.europa.eu", "ifrs.org", "w3.org", "example.com", "xbrl.ifrs.org")
@@ -262,7 +243,6 @@ def esef(dsn: str, paese: str | None = None, limite: int = 300, pausa: float = 0
              "con_dominio": 0, "agganciati": 0}
     indici: dict = {}
     with psycopg.connect(dsn, autocommit=True) as c, httpx.Client(timeout=120, headers=UA, follow_redirects=True) as cli:
-        prepara(c)
         gia = set() if rifai else {r[0] for r in c.execute("SELECT fxo_id FROM bilanci WHERE fonte='esef' AND fxo_id IS NOT NULL")}
         visti_lei: set[str] = set()
         for d in depositi(cli, paese):
@@ -315,7 +295,6 @@ def esef(dsn: str, paese: str | None = None, limite: int = 300, pausa: float = 0
 
 def stato(dsn: str) -> None:
     with psycopg.connect(dsn) as c:
-        prepara(c)
         for r in c.execute("SELECT paese, count(*), count(ricavi), count(dipendenti) FROM bilanci GROUP BY 1 ORDER BY 2 DESC"):
             print(f"  {r[0]:3} bilanci={r[1]:5} con_ricavi={r[2]:5} con_dipendenti={r[3]:5}")
         n = c.execute("SELECT count(*) FROM ats_companies WHERE lei IS NOT NULL").fetchone()[0]

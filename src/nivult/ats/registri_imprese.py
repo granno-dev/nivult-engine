@@ -38,13 +38,6 @@ log = logging.getLogger("nivult.ats.registri")
 _UA = "nivult-ats/1.0 (firmographics da registri pubblici; contact: ops@nivult.com)"
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
 def _tabella_ce(c, tabella: str) -> bool:
     return c.execute("SELECT to_regclass(%s)",
                      (tabella,)).fetchone()[0] is not None
@@ -719,28 +712,6 @@ _FONTI = {"FR": "sirene", "NO": "brreg", "FI": "prh", "DK": "cvr",
           "ES": "borme_openmercantil", "AT": "finapu"}
 
 
-DDL_REGISTRO = """
-CREATE TABLE IF NOT EXISTS aziende_registro (
-  company_id      uuid NOT NULL REFERENCES ats_companies(id) ON DELETE CASCADE,
-  fonte           text NOT NULL,      -- sirene / brreg / prh / cvr / edgar / gleif
-  legal_name      text,
-  registro_id     text,               -- SIREN, org.nr, Y-tunnus, CVR, CIK, LEI
-  legal_form_code text,
-  legal_form      text,
-  street          text,
-  postal_code     text,
-  city            text,
-  region          text,
-  country         text,
-  latitude        real,
-  longitude       real,
-  founded         date,
-  website         text,
-  categoria       text,               -- INSEE: PME / ETI / GE (solo Francia)
-  status          text,
-  fetched_at      timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (company_id, fonte));
-"""
 SQL_SCHEDA = """
 INSERT INTO aziende_registro (company_id, fonte, legal_name, registro_id, legal_form_code, legal_form, street, postal_code,
                               city, region, country, latitude, longitude, founded, website, categoria, status)
@@ -790,24 +761,6 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None) -> bool:
     return True
 
 
-def prepara(c) -> None:
-    if not _tabella_ce(c, "aziende_registro"):
-        c.execute("SET lock_timeout = '10s'")
-        c.execute(DDL_REGISTRO)
-        c.execute("RESET lock_timeout")
-    if _colonna_manca(c, "ats_companies", "reg_checked_at"):
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "industry_reg text")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "employees_reg int")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "employees_reg_band text")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "reg_source text")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS "
-                  "reg_checked_at timestamptz")
-
-
 def arricchisci(dsn: str, limite: int = 1000,
                 paesi: list[str] | None = None, rifai: bool = False) -> dict:
     """`rifai`: ripassa le aziende GIA' trovate in un registro ma senza
@@ -820,7 +773,6 @@ def arricchisci(dsn: str, limite: int = 1000,
     ammessi = set(paesi or list(_PAESI) + ["US"])
     global _DB_LOCALE
     with psycopg.connect(dsn, autocommit=True) as c:
-        prepara(c)
         _DB_LOCALE = c            # per i registri caricati in tabella (BE, CA)
         # il paese: quello dell'azienda, o quello dove pubblica di piu'
         con_geo = _tabella_ce(c, "azienda_paese")
@@ -905,12 +857,6 @@ def settore_dal_mix(dsn: str) -> dict:
     dichiarato, e` il loro mestiere). La quota (n/tot) va in
     industry_mix_share, cosi' chi compra vede la forza del segnale."""
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_companies", "industry_mix"):
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS industry_mix text")
-        if _colonna_manca(c, "ats_companies", "industry_mix_share"):
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS industry_mix_share real")
         cte = """
             WITH mix AS (
               SELECT j.platform_id, j.slug, jc.family,

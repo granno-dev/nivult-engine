@@ -6,8 +6,12 @@ comunque un op.execute() di SQL grezzo, quindi si otterrebbe la dipendenza
 senza il beneficio. Qui i file .sql sono la fonte di verità.
 
 Uso:
-    python -m nivult.migrate status
-    python -m nivult.migrate up [--target N] [--dry-run]
+    python -m nivult.migrate status [--scope engine|ats]
+    python -m nivult.migrate up [--scope engine|ats] [--target N] [--dry-run]
+
+Lo scope predefinito engine preserva i comandi storici. Le migrazioni ATS
+dichiarano `-- nivult:scope ats` nelle prime cinque righe e usano soltanto
+ATS_MIGRATOR_DATABASE_URL o ATS_DATABASE_URL, mai DATABASE_URL.
 
 Una migrazione può disattivare l'incapsulamento in transazione mettendo
     -- nivult:no-transaction
@@ -30,10 +34,16 @@ from pathlib import Path
 
 import psycopg
 
-from nivult.config import MIGRATIONS_DIR, migrator_database_url, safe_dsn
+from nivult.config import (
+    MIGRATIONS_DIR,
+    ats_migrator_database_url,
+    migrator_database_url,
+    safe_dsn,
+)
 
 FILENAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 LOCK_KEY = 8_246_113_907_431_552  # arbitrario, costante: nivult migrations
+SCOPES = frozenset({"engine", "ats"})
 
 BOOTSTRAP = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -55,6 +65,7 @@ class Migration:
     checksum: str
     transactional: bool
     required_table: str | None
+    scope: str = "engine"
 
     @property
     def label(self) -> str:
@@ -149,6 +160,34 @@ _REQUIRE_TABLE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_SCOPE = re.compile(
+    r"^\s*--\s*nivult:scope\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def migration_scope(sql: str) -> str:
+    matches = _SCOPE.findall(sql)
+    if len(matches) > 1:
+        raise ValueError("piu' direttive nivult:scope nello stesso file")
+    scope = matches[0].lower() if matches else "engine"
+    if scope not in SCOPES:
+        raise ValueError(f"scope migrazione non valido: {scope}")
+    return scope
+
+
+def for_scope(migrations: list[Migration], scope: str) -> list[Migration]:
+    if scope not in SCOPES:
+        raise ValueError(f"scope migrazione non valido: {scope}")
+    return [migration for migration in migrations if migration.scope == scope]
+
+
+def database_url_for_scope(scope: str) -> str:
+    if scope == "ats":
+        return ats_migrator_database_url()
+    if scope == "engine":
+        return migrator_database_url()
+    raise ValueError(f"scope migrazione non valido: {scope}")
 
 
 def has_transaction_control(sql: str) -> bool:
@@ -202,6 +241,7 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
             transactional=("-- nivult:no-transaction" not in head
                            and not has_transaction_control(sql)),
             required_table=tabella_richiesta(sql),
+            scope=migration_scope(head),
         )
 
     migrations = [found[v] for v in sorted(found)]
@@ -240,13 +280,15 @@ def missing_required_table(conn: psycopg.Connection, migration: Migration) -> st
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    migrations = discover()
-    with psycopg.connect(migrator_database_url(), autocommit=True) as conn:
+    scope = getattr(args, "scope", "engine")
+    migrations = for_scope(discover(), scope)
+    dsn = database_url_for_scope(scope)
+    with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(BOOTSTRAP)
         state = applied_state(conn)
 
-    print(f"database: {safe_dsn(migrator_database_url())}\n")
+    print(f"database: {safe_dsn(dsn)}\nscope: {scope}\n")
     pending = 0
     for m in migrations:
         if m.version in state:
@@ -266,9 +308,10 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_up(args: argparse.Namespace) -> int:
-    migrations = discover()
-    dsn = migrator_database_url()
-    print(f"database: {safe_dsn(dsn)}")
+    scope = getattr(args, "scope", "engine")
+    migrations = for_scope(discover(), scope)
+    dsn = database_url_for_scope(scope)
+    print(f"database: {safe_dsn(dsn)}\nscope: {scope}")
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.cursor() as cur:
@@ -398,9 +441,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nivult.migrate", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="mostra cosa è applicato e cosa manca")
+    status = sub.add_parser("status", help="mostra cosa è applicato e cosa manca")
+    status.add_argument("--scope", choices=sorted(SCOPES), default="engine")
 
     up = sub.add_parser("up", help="applica le migrazioni mancanti")
+    up.add_argument("--scope", choices=sorted(SCOPES), default="engine")
     up.add_argument("--target", type=int, help="fermati a questa versione inclusa")
     up.add_argument("--dry-run", action="store_true", help="elenca senza applicare")
 

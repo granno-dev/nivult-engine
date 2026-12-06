@@ -46,13 +46,6 @@ TEXT:
 {t}"""
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
 def _pagina(cli: httpx.Client, url: str) -> str | None:
     """None = guasto di trasporto (rete o 5xx): non un esito, si riprova.
     "" = risposta vera senza contenuto utile (404, non-HTML): esito."""
@@ -118,8 +111,8 @@ def _testo_azienda(cli: httpx.Client, dominio: str, meta: dict | None = None) ->
 
 
 def arricchisci(dsn: str, limite: int = 300) -> dict:
-    from .profilo import _glm_flash
     from .organico_dichiarato import _numeri
+    from .profilo import _glm_flash
     from .registri_imprese import _norm
     stats = {"esaminate": 0, "con_testo": 0, "organico": 0,
              "settore": 0, "errori_glm": 0}
@@ -133,24 +126,6 @@ def arricchisci(dsn: str, limite: int = 300) -> dict:
     # e citazione restano vuoti, e GLM non si chiama piu' finche' non torna.
     solo_regex = False
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_companies", "site_checked_at"):
-            # lock_timeout come nel blocco sotto: ADD COLUMN IF NOT EXISTS
-            # prende il lock esclusivo anche se la colonna esiste gia'
-            c.execute("SET lock_timeout = '10s'")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS employees_site int")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS industry_site text")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS site_evidence text")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT "
-                      "EXISTS site_checked_at timestamptz")
-            c.execute("RESET lock_timeout")
-        if _colonna_manca(c, "ats_companies", "site_description"):
-            c.execute("SET lock_timeout = '10s'")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description text")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description_at timestamptz")
-            c.execute("RESET lock_timeout")
         righe = c.execute("""
             SELECT platform_id, slug,
                    coalesce(logo_domain, site_domain), company_name,
@@ -257,11 +232,6 @@ def descrizioni(dsn: str, limite: int = 1500) -> dict:
     stats = {"esaminate": 0, "descrizioni": 0}
     cli = httpx.Client(timeout=12, headers={"User-Agent": _UA}, follow_redirects=True)
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_companies", "site_description"):
-            c.execute("SET lock_timeout = '10s'")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description text")
-            c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description_at timestamptz")
-            c.execute("RESET lock_timeout")
         righe = c.execute("""
             SELECT platform_id, slug, coalesce(site_domain, logo_domain)
               FROM ats_companies
@@ -290,6 +260,7 @@ def descrizioni(dsn: str, limite: int = 1500) -> dict:
 
 def main() -> int:
     import argparse
+
     from .runner import ATS_DSN
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="nivult.ats.scheda_sito")

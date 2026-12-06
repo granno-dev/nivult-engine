@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Azzera il database, riapplica tutte le migrazioni da zero, verifica.
+"""Azzera il database engine, riapplica le migrazioni in scope, verifica.
 
     python scripts/reset_and_verify.py
 
@@ -9,7 +9,7 @@ ferma alla prima che fallisce:
   1. DROP SCHEMA public CASCADE  — via anche le estensioni e le impostazioni di
      database, così 0001 viene messa alla prova davvero e non trova il lavoro
      già fatto da un giro precedente;
-  2. python -m nivult.migrate up  — tutte le migrazioni dalla tabella vuota;
+  2. python -m nivult.migrate up  — migrazioni engine dalla tabella vuota;
   3. verify_schema + check_constraints + check_modules + check_roles —
      struttura, vincoli, strato Python, privilegi del ruolo applicativo.
 

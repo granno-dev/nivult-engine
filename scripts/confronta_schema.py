@@ -1,15 +1,8 @@
-"""`schema.sql` sa ricostruire il database ATS, o si e' allontanato dalla realta'?
+"""Confronta le colonne di un ATS ricostruito con quelle di riferimento.
 
-Lo schema e' il documento che dice com'e' fatto l'archivio. Se le colonne vere
-sono state aggiunte a mano o da moduli sparsi, il file mente — e il giorno che
-serve ricostruire da zero (un disastro, un secondo ambiente, una prova) ci si
-accorge che non funziona.
-
-Sospetto concreto: `expired_at` non compare in `schema.sql`, ne' nella CREATE
-TABLE ne' in un ALTER, eppure ogni query del motore ci filtra sopra.
-
-Si applica lo schema a un database vuoto, si confrontano le colonne con quelle
-di produzione, e si stampa cosa manca.
+La baseline canonica è `migrations/0117_ats_runtime_consolidation.sql`, applicata
+con `python -m nivult.migrate up --scope ats`. Questo script confronta un database
+ricostruito con quello indicato da ATS_DATABASE_URL e stampa le differenze.
 """
 import os
 import subprocess

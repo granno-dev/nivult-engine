@@ -20,22 +20,6 @@ import psycopg
 log = logging.getLogger("nivult.ats.estrai_extra")
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    """Un ALTER TABLE, anche IF NOT EXISTS, chiede il lock esclusivo: in
-    coda dietro una transazione lunga CONGELA tutto cio' che arriva dopo
-    (successo: mezz'ora di sistema fermo, dashboard compresa). Il DDL
-    nei cicli caldi si esegue SOLO se serve davvero: prima si guarda il
-    catalogo, che non chiede lock a nessuno."""
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
-def _tabella_manca(c, tabella: str) -> bool:
-    return c.execute("SELECT to_regclass(%s)",
-                     (tabella,)).fetchone()[0] is None
-
 # campi strutturati per piattaforma/standard -> nostro vocabolario
 _MAPPA = {
     "full-time": "full_time", "full_time": "full_time",
@@ -97,11 +81,6 @@ def _tipo_da_testo(titolo: str, testo: str) -> str | None:
 def arricchisci(dsn: str, limite: int = 100000) -> dict:
     stats = {"esaminate": 0, "tipo": 0}
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_jobs", "extra_checked_at"):
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS "
-                      "employment_type text")
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS "
-                      "extra_checked_at timestamptz")
         righe = c.execute(f"""
             SELECT id, title, raw, {_DESCR}
               FROM ats_jobs
@@ -161,15 +140,13 @@ def glm_residuo(dsn: str, limite: int = 2000) -> dict:
     resta NULL. Marcatore suo (glm_extra_at); chiamata fallita = riga
     NON marcata (bruciarla la toglierebbe dai ritenti per sempre)."""
     import json as _json
-    from .profilo import _glm_flash, _descrizione
+
+    from .profilo import _descrizione, _glm_flash
     stats = {"esaminate": 0, "contratto": 0, "seniority": 0,
              "unknown": 0, "errori": 0}
     modello = _glm_flash()
     ko_di_fila = 0
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _colonna_manca(c, "ats_jobs", "glm_extra_at"):
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS "
-                      "glm_extra_at timestamptz")
         righe = c.execute("""
             SELECT id, title, raw FROM ats_jobs
              WHERE expired_at IS NULL AND glm_extra_at IS NULL

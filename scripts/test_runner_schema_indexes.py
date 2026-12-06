@@ -1,11 +1,11 @@
-import logging
-
+import psycopg
 import pytest
 
-from nivult.ats.runner import _esegui_indice_concorrente
+from nivult import migrate
 
-DDL = ("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "
-       "ats_jobs_search_covering_idx ON ats_jobs USING gin (raw)")
+DDL = """-- nivult:drop-invalid-index public.ats_jobs_search_us_v3_idx
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_search_us_v3_idx
+ON ats_jobs USING gin (raw)"""
 
 
 class CursorFinto:
@@ -21,32 +21,50 @@ class CursorFinto:
         return self.row
 
 
-def test_indice_valido_salta_ddl():
-    cur = CursorFinto((True, True, False))
+def test_indice_invalido_rimosso_solo_con_direttiva_esplicita():
+    cur = CursorFinto((False,))
 
-    assert _esegui_indice_concorrente(cur, DDL) is True
+    migrate._gestisci_indice_concorrente(cur, DDL, dopo=False)
+
+    assert len(cur.calls) == 2
+    assert "pg_index" in cur.calls[0][0]
+    assert cur.calls[0][1] == ("public.ats_jobs_search_us_v3_idx",)
+    assert cur.calls[1][0] == (
+        "DROP INDEX CONCURRENTLY IF EXISTS public.ats_jobs_search_us_v3_idx"
+    )
+
+
+def test_indice_valido_non_viene_rimosso():
+    cur = CursorFinto((True,))
+
+    migrate._gestisci_indice_concorrente(cur, DDL, dopo=False)
+
+    assert len(cur.calls) == 1
+    assert not any("DROP INDEX" in sql for sql, _ in cur.calls)
+
+
+def test_indice_creato_valido_viene_verificato():
+    cur = CursorFinto((True,))
+
+    migrate._gestisci_indice_concorrente(cur, DDL, dopo=True)
+
     assert len(cur.calls) == 1
     assert "pg_index" in cur.calls[0][0]
-    assert "pg_stat_progress_create_index" in cur.calls[0][0]
-    assert "current_schema()" in cur.calls[0][0]
-    assert cur.calls[0][1] == (None, "ats_jobs_search_covering_idx")
+    assert cur.calls[0][1] == ("public.ats_jobs_search_us_v3_idx",)
 
 
-def test_indice_assente_esegue_ddl():
-    cur = CursorFinto(None)
+@pytest.mark.parametrize("row", [None, (False,)])
+def test_indice_non_valido_dopo_create_fallisce(row):
+    cur = CursorFinto(row)
 
-    assert _esegui_indice_concorrente(cur, DDL) is True
-    assert len(cur.calls) == 2
-    assert cur.calls[1][0] == DDL
-
-
-@pytest.mark.parametrize("in_corso", [False, True])
-def test_indice_invalido_segnalato_senza_drop(caplog, in_corso):
-    cur = CursorFinto((False, False, in_corso))
-    with caplog.at_level(logging.ERROR), pytest.raises(
-            RuntimeError, match="invalido o non pronto"):
-        _esegui_indice_concorrente(cur, DDL)
+    with pytest.raises(psycopg.Error, match="indice concorrente non valido"):
+        migrate._gestisci_indice_concorrente(cur, DDL, dopo=True)
 
     assert len(cur.calls) == 1
-    assert f"build_in_corso={in_corso}" in caplog.text
-    assert "nessun drop automatico" in caplog.text
+    assert not any("DROP INDEX" in sql for sql, _ in cur.calls)
+
+
+def test_indice_us_v3_escluso_dalle_nuove_migrazioni():
+    for version in (117, 118):
+        path = next(migrate.MIGRATIONS_DIR.glob(f"{version:04d}_*.sql"))
+        assert "ats_jobs_search_us_v3_idx" not in path.read_text()

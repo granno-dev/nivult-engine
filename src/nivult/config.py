@@ -56,6 +56,18 @@ def migrator_database_url() -> str:
     return os.environ.get(MIGRATOR_ENV_VAR) or database_url()
 
 
+def ats_migrator_database_url() -> str:
+    """Connessione DDL al solo database ATS, senza fallback al motore."""
+    load_dotenv()
+    url = os.environ.get("ATS_MIGRATOR_DATABASE_URL") or os.environ.get("ATS_DATABASE_URL")
+    if not url:
+        raise SystemExit(
+            "ATS_MIGRATOR_DATABASE_URL o ATS_DATABASE_URL non impostata; "
+            "DATABASE_URL non viene usata per le migrazioni ATS."
+        )
+    return url
+
+
 def database_name(url: str | None = None) -> str:
     """Nome del database dalla stringa di connessione.
 

@@ -92,24 +92,10 @@ def _iso2() -> dict[str, str]:
     return m
 
 
-def prepara(c) -> None:
-    # Il ruolo dell'operaio sul N5 scrive ma non crea: `IF NOT EXISTS` chiede
-    # comunque CREATE sullo schema. La tabella la crea Hetzner (ruolo nivult)
-    # con --stato; qui si salta il DDL se c'e' gia'.
-    if c.execute("SELECT to_regclass('aziende_pdl')").fetchone()[0] is not None:
-        return
-    c.execute("""CREATE TABLE IF NOT EXISTS aziende_pdl (
-        dominio text PRIMARY KEY, pdl_id text, nome text, fondata integer, fascia text,
-        localita text, regione text, paese text, paese_nome text, settore text, linkedin_url text,
-        fonte text NOT NULL, aggiornato timestamptz NOT NULL DEFAULT now())""")
-    c.execute("CREATE INDEX IF NOT EXISTS aziende_pdl_paese_idx ON aziende_pdl (paese)")
-
-
 def aggancia(dsn: str, memoria: str = "6GB", thread: int = 4) -> dict:
     t0 = time.time()
     con = _duck(memoria, thread)
     with psycopg.connect(dsn) as c:
-        prepara(c); c.commit()
         nostri = {r[0] for r in c.execute("SELECT domain FROM company_domains")}
         nostri |= {r[0] for r in c.execute("SELECT site_domain FROM ats_companies WHERE site_domain IS NOT NULL")}
         nostri |= {r[0] for r in c.execute("SELECT logo_domain FROM ats_companies WHERE logo_domain IS NOT NULL")}
@@ -150,7 +136,6 @@ def aggancia(dsn: str, memoria: str = "6GB", thread: int = 4) -> dict:
 
 def stato(dsn: str) -> None:
     with psycopg.connect(dsn) as c:
-        prepara(c)
         for r in c.execute("SELECT paese, count(*), count(settore), count(fondata) FROM aziende_pdl "
                            "GROUP BY 1 ORDER BY 2 DESC LIMIT 15"):
             print(f"  {str(r[0]):4} {r[1]:7} settore={r[2]:7} fondata={r[3]:7}")

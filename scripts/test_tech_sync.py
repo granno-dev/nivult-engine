@@ -611,3 +611,21 @@ def test_legacy_matched_at_solo_match_e_cursore_alias_persistito():
     upsert = next(call[1] for call in conn.calls if "INSERT INTO job_technologies" in call[1])
     assert "IS DISTINCT FROM ROW(EXCLUDED" not in upsert
     assert "LEAST(job_technologies.first_posted_at" in upsert
+
+
+def test_pulizia_gin_ignora_indici_assenti():
+    class Conn:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, sql, params=None):
+            self.calls.append((sql, params))
+            return self
+
+        def fetchone(self):
+            return None
+
+    conn = Conn()
+    backfill_wave3b._pulizia_gin(conn)
+    assert len(conn.calls) == 2
+    assert not any("gin_clean_pending_list" in sql for sql, _ in conn.calls)

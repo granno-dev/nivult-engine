@@ -53,7 +53,6 @@ from nivult.ingestion.sources.france_travail import (  # noqa: E402
 from nivult.ingestion.sources.indeed import IndeedClient, _query  # noqa: E402
 from nivult.ingestion.sources.linkedin import LinkedInClient  # noqa: E402
 from nivult.ats.adapters import Join, Taleez, Vincere  # noqa: E402
-from nivult.ats.runner import _spezza_sql as _spezza_sql_ats  # noqa: E402
 from nivult.ponte_ats import _come_rawjob  # noqa: E402
 
 PASSED: list[str] = []
@@ -737,9 +736,13 @@ def test_taleez_risposte_valide_e_fallite():
         require(False, "Taleez ha trasformato un errore di rete in zero offerte")
 
 
+def _istruzioni_ats_runtime():
+    schema = (ROOT / "migrations" / "0117_ats_runtime_consolidation.sql").read_text()
+    return migrate._split_sql(schema)
+
+
 def test_indici_ats_dismessi_non_ricreati():
-    schema = (ROOT / "src" / "nivult" / "ats" / "schema.sql").read_text()
-    istruzioni = _spezza_sql_ats(schema)
+    istruzioni = _istruzioni_ats_runtime()
     for nome in (
             "ats_jobs_title_idx",
             "ats_jobs_search_idx",
@@ -751,16 +754,17 @@ def test_indici_ats_dismessi_non_ricreati():
             f"CREATE INDEX IF NOT EXISTS {nome}",
             f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {nome}",
             f"ALTER INDEX IF EXISTS {nome}")
-        require(not any(s.startswith(prefissi) for s in istruzioni),
-                f"indice dismesso ancora ricreato dallo schema: {nome}")
+        require(not any(migrate._sql_code(s).lstrip().startswith(prefissi)
+                        for s in istruzioni),
+                f"indice dismesso ancora ricreato dalla migrazione: {nome}")
 
 
 def test_tecnologie_ricerca_normalizzata():
-    schema = (ROOT / "src" / "nivult" / "ats" / "schema.sql").read_text()
-    istruzioni = _spezza_sql_ats(schema)
+    istruzioni = _istruzioni_ats_runtime()
 
     def ddl(inizio):
-        return next(s for s in istruzioni if s.startswith(inizio))
+        return next(s for s in istruzioni
+                    if migrate._sql_code(s).lstrip().startswith(inizio))
 
     primo = "00000000-0000-0000-0000-000000000001"
     secondo = "00000000-0000-0000-0000-000000000002"
@@ -774,6 +778,17 @@ def test_tecnologie_ricerca_normalizzata():
                     "expired_at timestamptz) ON COMMIT DROP")
         cur.execute("CREATE TEMP TABLE tecnologie_v1 ("
                     "job_id uuid PRIMARY KEY, tecnologie jsonb NOT NULL) ON COMMIT DROP")
+        cur.execute("CREATE TEMP TABLE job_technologies ("
+                    "job_id uuid, technology_id bigint) ON COMMIT DROP")
+        cur.execute("CREATE TEMP TABLE technology_catalog ("
+                    "technology_id bigint PRIMARY KEY, public_slug text, status text) ON COMMIT DROP")
+        cur.execute("CREATE TEMP TABLE technology_aliases ("
+                    "technology_id bigint, alias_fold text) ON COMMIT DROP")
+        cur.execute("INSERT INTO technology_catalog VALUES "
+                    "(1, 'sap', 'published'), (2, 'sapui5', 'published'), "
+                    "(3, 'snowflake', 'published')")
+        cur.execute("INSERT INTO technology_aliases VALUES "
+                    "(1, 'sap'), (2, 'sapui5'), (3, 'snowflake')")
         for inizio in (
                 "CREATE TABLE IF NOT EXISTS tecnologie_ricerca",
                 "CREATE OR REPLACE FUNCTION tecnologie_ricerca_rigenera_job",

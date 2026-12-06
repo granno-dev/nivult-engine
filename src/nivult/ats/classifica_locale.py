@@ -10,24 +10,23 @@ passa dal modello una volta sola.
 Lotti da 8 e 2 thread: la RAM del server e' stretta (7,6GB), un lotto
 da 32 accanto allo sprint e' andato in OOM. Scritture a lotti ordinati
 con retry, regola di casa."""
-import os, sys, time, psycopg
+import os
+import sys
+import time
+
+import psycopg
+
 from nivult.ats.modello_locale import ModelloLocale
 
 SOGLIA = float(os.environ.get("SOGLIA_LOCALE", "0.9"))
 TETTO = int(sys.argv[1]) if len(sys.argv) > 1 else 50000
 LOTTO = 8
 
-def _colonna_manca(c, t, col):
-    return c.execute("SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s",
-                     (t, col)).fetchone() is None
-
 def main():
     m = ModelloLocale()
     st = {"viste": 0, "fam_scritte": 0, "sen_scritte": 0, "incerte": 0}
     t0 = time.time()
     with psycopg.connect(os.environ["ATS_DATABASE_URL"], autocommit=True) as c:
-        if _colonna_manca(c, "ats_jobs", "locale_at"):
-            c.execute("ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS locale_at timestamptz")
         while st["viste"] < TETTO:
             righe = c.execute("""
                 SELECT j.id, j.title, coalesce(j.location, j.city, ''),

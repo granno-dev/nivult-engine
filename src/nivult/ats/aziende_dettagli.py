@@ -46,37 +46,6 @@ from .geografia import iso_da_nome_paese
 
 log = logging.getLogger("nivult.ats.aziende_dettagli")
 
-DDL = """
-CREATE TABLE IF NOT EXISTS aziende_dettagli (
-  company_id     uuid PRIMARY KEY REFERENCES ats_companies(id) ON DELETE CASCADE,
-  size_range     text,
-  size_da        text,
-  employees_best integer,
-  employees_scope text,      -- group / legal_entity / self_declared
-  legal_name     text,
-  legal_form     text,
-  legal_form_code text,
-  registration_id text,
-  founded        date,
-  hq_latitude    real,
-  hq_longitude   real,
-  locations      jsonb,       -- [{city, country, state, offerte, is_primary}]
-  n_locations    integer,
-  hq_country     text,
-  hq_state       text,
-  hq_city        text,
-  hq_street      text,
-  hq_zipcode     text,
-  hq_full_address text,
-  hq_da          text,        -- gleif / sirene / brreg / prh / cvr / edgar / offerte
-  description    text,
-  description_da text,        -- jsonld hiringOrganization / smartrecruiters companyDescription / sito (meta description)
-  external_urls  jsonb,
-  keywords       jsonb,       -- {famiglie: [...], tecnologie: [...]}
-  calcolato_at   timestamptz NOT NULL DEFAULT now());
-ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS dettagli_at timestamptz;
-"""
-
 FASCE = ((1, 10, "1-10"), (11, 50, "11-50"), (51, 200, "51-200"), (201, 500, "201-500"), (501, 1000, "501-1000"),
          (1001, 5000, "1001-5000"), (5001, 10000, "5001-10000"), (10001, 10**9, "10001+"))
 
@@ -309,42 +278,11 @@ def _boilerplate_azienda(c, pid: str, slug: str, nome: str | None) -> str | None
     return None
 
 
-def _schema(c) -> None:
-    """Il DDL solo se manca qualcosa: `ALTER TABLE ... ADD COLUMN IF NOT
-    EXISTS` prende il lock esclusivo su ats_companies anche quando la
-    colonna c'e' gia' (vedi dettagli._schema, 21/09)."""
-    tabella = c.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'aziende_dettagli'").fetchone()
-    colonna = c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'ats_companies' AND column_name = 'dettagli_at'").fetchone()
-    c.execute("SET lock_timeout = '10s'")
-    if not (tabella and colonna):
-        c.execute(DDL)
-    # le colonne aggiunte il 21/09 sera (scheda di registro): solo su
-    # aziende_dettagli, che nessun demone legge
-    presenti = {r[0] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'aziende_dettagli'")}
-    for col, tipo in (("employees_scope", "text"), ("legal_name", "text"), ("legal_form", "text"), ("legal_form_code", "text"),
-                      ("registration_id", "text"), ("founded", "date"), ("hq_latitude", "real"), ("hq_longitude", "real"),
-                      ("founded_da", "text")):
-        if col not in presenti:
-            c.execute(f"ALTER TABLE aziende_dettagli ADD COLUMN {col} {tipo}")
-    # site_description la scrive scheda_sito; se non e' ancora passato, la
-    # colonna si crea qui (lock_timeout 10s: se la tabella e' occupata si
-    # rinuncia e si riprova al prossimo giro)
-    if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'ats_companies' AND column_name = 'site_description'").fetchone():
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description text")
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS site_description_at timestamptz")
-    # la fonte del paese azienda (26/09/2026): PDL scrive pdl_country ma
-    # country restava vuoto — la propagazione la dichiara qui
-    if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'ats_companies' AND column_name = 'country_source'").fetchone():
-        c.execute("ALTER TABLE ats_companies ADD COLUMN IF NOT EXISTS country_source text")
-    c.execute("RESET lock_timeout")
-
-
 def applica(dsn: str, limite: int = 20000) -> dict:
     st = {"viste": 0, "fascia": 0, "sedi": 0, "descrizione": 0, "keywords": 0,
           "paese_pdl": 0}
     t0 = time.time()
     with psycopg.connect(dsn, autocommit=True) as c:
-        _schema(c)
         tenants = c.execute(SQL_TENANT, (limite,)).fetchall()
         for cid, e_reg, e_site, e_self, e_wd, band, paese, descr_sito in tenants:
             pid, slug, nome_az, logo_domain, pdl_size, pdl_founded, az_country, pdl_country = c.execute(

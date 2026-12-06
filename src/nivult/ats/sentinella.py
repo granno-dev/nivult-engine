@@ -544,7 +544,6 @@ def _controlli() -> list[Condizione]:
                              shell=True, capture_output=True, text=True, timeout=20).stdout.strip()
         m = re.search(r"notAfter=(.+)", out)
         if m:
-            import email.utils
             scad = time.mktime(time.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z"))
             giorni = (scad - time.time()) / 86400
             if giorni < 10:
@@ -693,29 +692,6 @@ def _controlli() -> list[Condizione]:
 
 # ── la scheda degli incidenti ──────────────────────────────────────────
 
-def _prepara(db) -> None:
-    """`IF NOT EXISTS` non protegge da due creazioni SIMULTANEE: Postgres
-    alza una violazione di unicita' su `pg_type`, e la sentinella moriva
-    lì — proprio nel giro in cui c'erano due esecuzioni sovrapposte, cioe'
-    quando si sta lavorando sul server. Il guardiano non deve poter
-    morire per una corsa fra due copie di se stesso."""
-    import psycopg
-    try:
-        _crea(db)
-    except psycopg.errors.UniqueViolation:
-        pass
-
-
-def _crea(db) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS incidenti (
-        id bigserial PRIMARY KEY, chiave text NOT NULL, gravita text NOT NULL, titolo text NOT NULL,
-        dettaglio text, stato text NOT NULL DEFAULT 'aperto',
-        aperto_at timestamptz NOT NULL DEFAULT now(), aggiornato_at timestamptz NOT NULL DEFAULT now(),
-        risolto_at timestamptz, risolto_da text, cura text, telegram_id text, escalato boolean NOT NULL DEFAULT false)""")
-    db.execute("CREATE INDEX IF NOT EXISTS incidenti_aperti_idx ON incidenti (chiave) WHERE stato <> 'risolto'")
-    db.execute("GRANT SELECT ON incidenti TO nivult_app")
-
-
 def _telegram(titolo: str, righe: list[str]) -> str | None:
     from nivult.ats import pronto_soccorso as ps
     return ps.telegram_id(titolo, righe)
@@ -766,7 +742,6 @@ def main() -> int:
     if _in_silenzio():
         cond = {k: c for k, c in cond.items() if c.gravita == "critica"}
     with _db() as db:
-        _prepara(db)
         _battito(db)
         aperti = {r[0]: dict(zip(("chiave", "id", "gravita", "titolo", "dettaglio", "stato", "aperto_at", "telegram_id", "escalato", "cura"), r))
                   for r in db.execute("SELECT chiave, id, gravita, titolo, dettaglio, stato, aperto_at, telegram_id, escalato, cura "
@@ -804,7 +779,6 @@ def main() -> int:
                     inc["telegram_id"] = mid
             if c.gravita == "critica":
                 _manda_mail(f"[Nivult] {c.titolo}", f"{c.titolo}\n\n{c.dettaglio}\n\nCruscotto: /cruscotto")
-            testo_vecchio = c.chiave  # per il pronto soccorso, che ragiona sui prefissi
             fatte = ps.cura([_prefisso_cura(c)]) if ps.curabile(_prefisso_cura(c)) else []
             if fatte:
                 db.execute("UPDATE incidenti SET cura=%s, stato='in_cura' WHERE id=%s", ("; ".join(fatte), inc["id"]))

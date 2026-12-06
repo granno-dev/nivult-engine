@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
-import json
 import logging
 import os
 
@@ -31,51 +30,14 @@ import psycopg
 log = logging.getLogger("nivult.ats.segnali")
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    """Un ALTER TABLE, anche IF NOT EXISTS, chiede il lock esclusivo: in
-    coda dietro una transazione lunga CONGELA tutto cio' che arriva dopo
-    (successo: mezz'ora di sistema fermo, dashboard compresa). Il DDL
-    nei cicli caldi si esegue SOLO se serve davvero: prima si guarda il
-    catalogo, che non chiede lock a nessuno."""
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna)).fetchone() is None
-
-
-def _tabella_manca(c, tabella: str) -> bool:
-    return c.execute("SELECT to_regclass(%s)",
-                     (tabella,)).fetchone()[0] is None
-
-
-def prepara(dsn: str) -> None:
-    with psycopg.connect(dsn, autocommit=True) as c:
-        if not _tabella_manca(c, "azienda_skill"):
-            return
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS azienda_skill (
-                platform_id text NOT NULL,
-                slug        text NOT NULL,
-                skill       text NOT NULL,
-                mentions    int  NOT NULL,
-                mentions_title int NOT NULL DEFAULT 0,
-                first_seen  timestamptz NOT NULL DEFAULT now(),
-                last_seen   timestamptz NOT NULL DEFAULT now(),
-                PRIMARY KEY (platform_id, slug, skill))""")
-
-
 def aggiorna(dsn: str) -> dict:
     """Un refresh: le competenze delle offerte attive entrano in memoria.
     Una INSERT..SELECT sola: niente lotti, niente deadlock — la tabella
     e' nostra e nessun demone la tocca."""
-    prepara(dsn)
     with psycopg.connect(dsn, autocommit=True) as c:
         # fiducia v2, come i grandi: una menzione NEL TITOLO pesa piu'
         # di dieci nella descrizione — «Senior React Developer» e' una
         # dichiarazione, «react» a meta' testo puo' essere contorno.
-        if _colonna_manca(c, "azienda_skill", "mentions_title"):
-            c.execute("ALTER TABLE azienda_skill ADD COLUMN IF NOT "
-                      "EXISTS mentions_title int NOT NULL DEFAULT 0")
         n = c.execute("""
             INSERT INTO azienda_skill (platform_id, slug, skill,
                                        mentions, mentions_title,
@@ -102,16 +64,6 @@ def aggiorna_paesi(dsn: str) -> dict:
     un'azienda gia' nota e' un segnale di espansione — per chi vende
     servizi alle aziende vale quanto l'adozione di una tecnologia."""
     with psycopg.connect(dsn, autocommit=True) as c:
-        if _tabella_manca(c, "azienda_paese"):
-            c.execute("""
-            CREATE TABLE IF NOT EXISTS azienda_paese (
-                platform_id text NOT NULL,
-                slug        text NOT NULL,
-                country     text NOT NULL,
-                jobs        int  NOT NULL,
-                first_seen  timestamptz NOT NULL DEFAULT now(),
-                last_seen   timestamptz NOT NULL DEFAULT now(),
-                PRIMARY KEY (platform_id, slug, country))""")
         n = c.execute("""
             INSERT INTO azienda_paese (platform_id, slug, country,
                                        jobs, first_seen, last_seen)

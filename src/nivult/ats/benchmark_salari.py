@@ -24,18 +24,6 @@ _PERIODI = {
     "day": (240, 40, 3000),
 }
 
-_SQL_CREA = """
-    CREATE TABLE IF NOT EXISTS stipendi_benchmark (
-        country   text NOT NULL,
-        currency  text NOT NULL,
-        family    text NOT NULL,
-        seniority text NOT NULL DEFAULT '',
-        p25 int NOT NULL, p50 int NOT NULL, p75 int NOT NULL,
-        n int NOT NULL,
-        companies int NOT NULL DEFAULT 0,
-        aggiornato timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (country, currency, family, seniority))"""
-
 _SQL_STAGING = """
     CREATE TEMP TABLE stipendi_benchmark_staging
     (LIKE stipendi_benchmark INCLUDING DEFAULTS) ON COMMIT DROP"""
@@ -114,15 +102,6 @@ def _query_osservati() -> str:
 SQL_OSSERVATI = _query_osservati()
 
 
-def _colonna_manca(c, tabella: str, colonna: str) -> bool:
-    """Evita il lock esclusivo di ALTER TABLE quando la colonna esiste gia'."""
-    return c.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = %s AND column_name = %s",
-        (tabella, colonna),
-    ).fetchone() is None
-
-
 def _percentile(ordinati: list[float], quantile: float) -> float:
     """Equivalente deterministico di percentile_cont su valori ordinati."""
     posizione = (len(ordinati) - 1) * quantile
@@ -188,12 +167,6 @@ def aggiorna(dsn: str) -> dict:
     # La tabella pubblica viene toccata solo dopo aver completato lo staging:
     # commit o rollback lasciano ai lettori sempre una versione intera.
     with psycopg.connect(dsn, autocommit=False) as c:
-        c.execute(_SQL_CREA)
-        if _colonna_manca(c, "stipendi_benchmark", "companies"):
-            c.execute(
-                "ALTER TABLE stipendi_benchmark "
-                "ADD COLUMN companies int NOT NULL DEFAULT 0"
-            )
         c.execute(_SQL_STAGING)
         celle = 0
         with c.cursor() as scrittura:

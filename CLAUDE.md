@@ -1507,7 +1507,7 @@ python scripts/check_canarino.py         # controlli operativi e notifiche (senz
 python scripts/check_backup_stream.py    # backup CMS grandi, senza dati reali
 python scripts/check_prescore.py         # contratto 0–100 del pre-scorer, senza rete
 python scripts/delete_user.py --user-id <uuid>
-python -m nivult.ats.runner --schema      # applica schema.sql dell'ATS (una volta a notte; MAI a ogni lotto: lock esclusivi, 47 deadlock/giorno il 07/09)
+python -m nivult.migrate up --scope ats   # baseline e indici ATS; usa ATS_MIGRATOR_DATABASE_URL/ATS_DATABASE_URL
 python scripts/ponte_ats.py --dry-run     # travaso ATS -> funnel, senza scrivere
 python scripts/ponte_ats.py               # travasa
 python scripts/purge_jobs.py --dry-run    # retention offerte morte

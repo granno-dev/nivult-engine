@@ -34,32 +34,6 @@ import psycopg
 
 log = logging.getLogger("nivult.ats.dettagli")
 
-DDL = """
-CREATE TABLE IF NOT EXISTS offerte_dettagli (
-  job_id              uuid PRIMARY KEY REFERENCES ats_jobs(id) ON DELETE CASCADE,
-  management_level    text,        -- executive / manager / individual_contributor
-  is_decision_maker   boolean,
-  shift_schedule      text,        -- day / night / rotating / weekend / flexible
-  shift_testo         text,        -- la frase o il campo da cui viene
-  work_hours          text,        -- ore dichiarate ("37.5", "32-36", "9am-5pm")
-  is_urgently_hiring  boolean,
-  benefits            jsonb,       -- etichette canoniche trovate
-  benefits_dichiarati text,        -- il campo benefit della piattaforma, com'e'
-  salary_text         text,        -- la frase del testo con la cifra
-  valid_through       date,
-  state               text,        -- stato / regione / provincia
-  postal_code         text,
-  latitude            real,
-  longitude           real,
-  geo_da              text,        -- dichiarato / geonames
-  applicants_count    integer,
-  is_easy_apply       boolean,
-  recruiter           jsonb,       -- {nome, email, profilo}
-  calcolato_at        timestamptz NOT NULL DEFAULT now());
-ALTER TABLE ats_jobs ADD COLUMN IF NOT EXISTS dettagli_at timestamptz;
-CREATE INDEX IF NOT EXISTS ats_jobs_dettagli_idx ON ats_jobs (dettagli_at) WHERE dettagli_at IS NULL AND expired_at IS NULL;
-"""
-
 CAMPI_TESTO = ("description", "content", "descriptionHtml", "descriptionPlain", "externalDescription",
                "jobDescription", "job_description", "Job_Description", "body", "content_html",
                "description_html", "descriptionBody", "text", "ShortDescriptionStr")
@@ -459,21 +433,6 @@ SQL_SCRIVI = ("INSERT INTO offerte_dettagli (" + ", ".join(COLONNE) + ") VALUES 
 ADMIN1: dict[str, str] = {}      # «DE.07» -> «North Rhine-Westphalia», da geo_admin1 (migrazione 2026-09-21)
 
 
-def _schema(c) -> None:
-    """Il DDL solo se manca qualcosa. `ALTER TABLE ... ADD COLUMN IF NOT
-    EXISTS` prende il lock ESCLUSIVO su ats_jobs anche quando la colonna
-    c'e' gia': il 21/09 e' rimasto in coda dietro una lettura lunga e ha
-    messo in fila demoni, API ed export per quattro minuti. Se il DDL
-    serve davvero, non aspetta piu' di dieci secondi."""
-    tabella = c.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'offerte_dettagli'").fetchone()
-    colonna = c.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'ats_jobs' AND column_name = 'dettagli_at'").fetchone()
-    if tabella and colonna:
-        return
-    c.execute("SET lock_timeout = '10s'")
-    c.execute(DDL)
-    c.execute("RESET lock_timeout")
-
-
 def applica(dsn: str, limite: int = 200_000, lotto: int = 2000, dry: bool = False) -> dict:
     st = {"viste": 0, "urgenti": 0, "turni": 0, "benefit": 0, "salario_testo": 0, "scadenza": 0, "geo": 0, "recruiter": 0,
           # calculate senza testo (resa dei 7 giorni): i campi dal raw ci
@@ -481,7 +440,6 @@ def applica(dsn: str, limite: int = 200_000, lotto: int = 2000, dry: bool = Fals
           "senza_testo": 0}
     t0 = time.time()
     with psycopg.connect(dsn, autocommit=True) as c:
-        _schema(c)
         try:
             ADMIN1.update(dict(c.execute("SELECT codice, nome FROM geo_admin1").fetchall()))
         except psycopg.errors.UndefinedTable:
