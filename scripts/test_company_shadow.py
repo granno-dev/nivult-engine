@@ -40,7 +40,7 @@ def _clean(conn):
     )
     conn.execute(
         "TRUNCATE ats_companies, company_domains, aziende_vendibili, "
-        "aziende_dettagli, aziende_registro, organizations, aziende_pdl, "
+        "aziende_dettagli, aziende_registro, organizations, aziende_pdl, bilanci, "
         "ats_platforms CASCADE"
     )
     conn.execute(
@@ -169,24 +169,24 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
     assert dry["duckdb"]["temp_dir"].startswith(str(duckdb_parent))
     assert not os.path.exists(dry["duckdb"]["temp_dir"])
     assert dry["golden"] == {
-        "total": 2,
-        "active": 1,
-        "quarantined": 1,
+        "total": 3,
+        "active": 3,
+        "quarantined": 0,
         "merged": 0,
-        "multi_tenant_entities": 2,
-        "compression_ratio": 2.0,
+        "multi_tenant_entities": 1,
+        "compression_ratio": 1.3333,
     }
     assert dry["domain_policies"]["blocked"] == 1
     assert dry["domain_policies"]["top10"][0]["domain"] == "conflict.com"
     assert dry["domain_policies"]["top10"][0]["policy"] == "holding"
     assert set(dry["coverage"]) == {
         "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
-        "headcount", "founded_date", "linkedin_url", "lei", "logo_url",
+        "headcount", "size_range", "founded_date", "linkedin_url", "lei", "logo_url",
     }
-    assert dry["coverage"]["primary_domain"]["present"] == 1
+    assert dry["coverage"]["primary_domain"]["present"] == 3
     assert dry["coverage"]["primary_domain"]["pct"] == 100.0
-    assert dry["coverage"]["primary_domain"]["winning_sources"] == {"ats": 1}
-    assert dry["legacy_diff"]["ats_companies"]["linked"] == 2
+    assert dry["coverage"]["primary_domain"]["winning_sources"] == {"ats": 3}
+    assert dry["legacy_diff"]["ats_companies"]["linked"] == 4
     assert dry["legacy_diff"]["aziende_vendibili"]["linked"] == 2
     assert dry["legacy_diff"]["aziende_dettagli"]["linked"] == 1
     with psycopg.connect(DSN, autocommit=True) as conn:
@@ -205,8 +205,8 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
     ]) == 0
     first = json.loads(real_report_path.read_text())
     assert "Shadow run completato" in capsys.readouterr().out
-    assert first["writes"]["golden"]["written"] == 2
-    assert first["writes"]["members"]["written"] == 5
+    assert first["writes"]["golden"]["written"] == 3
+    assert first["writes"]["members"]["written"] == 6
     assert first["writes"]["domain_policies"]["written"] == 2
     assert first["writes"]["claims"]["written"] > 0
     assert first == json.loads(real_report_path.read_text())
@@ -216,7 +216,7 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
     for stats in second["writes"].values():
         assert stats["written"] == 0
     with psycopg.connect(DSN, autocommit=True) as conn:
-        assert _new_counts(conn)["companies_golden"] == 2
+        assert _new_counts(conn)["companies_golden"] == 3
         assert _legacy_snapshot(conn) == before
         _clean(conn)
 
@@ -450,4 +450,109 @@ def test_non_mergeable_domain_golden_unique_and_postgres_sync(migrated, tmp_path
         assert conn.execute(
             "SELECT count(*) FROM company_entity_members WHERE linked_at IS NULL"
         ).fetchone()[0] == 0
+        _clean(conn)
+
+
+def test_linkedin_without_scheme_and_size_range_coverage(migrated, tmp_path):
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO ats_companies "
+                "(id, platform_id, slug, company_name, site_domain, pdl_linkedin_url, source_type) "
+                "VALUES (%s, 'oracle', %s, %s, %s, %s, 'direct')",
+                [
+                    (IDS[0], "linkedin-one", "ATS One", "linkedin-one.com",
+                     "linkedin.com/company/one"),
+                    (IDS[1], "linkedin-two", "ATS Two", "linkedin-two.com", None),
+                ],
+            )
+            cur.executemany(
+                "INSERT INTO aziende_pdl "
+                "(dominio, pdl_id, nome, fascia, linkedin_url, fonte) "
+                "VALUES (%s, %s, %s, '51-200', %s, 'fixture')",
+                [
+                    ("linkedin-one.com", "pdl-li-one", "PDL One",
+                     "https://www.linkedin.com/company/one/?trk=fixture"),
+                    ("linkedin-two.com", "pdl-li-two", "PDL Two",
+                     "www.linkedin.com/company/two"),
+                ],
+            )
+    output = tmp_path / "linkedin.json"
+    assert main(["--ats-dsn", DSN, "--output", str(output)]) == 0
+    report = json.loads(output.read_text())
+    assert report["coverage"]["linkedin_url"] == {
+        "present": 2, "pct": 100.0,
+        "winning_sources": {"ats": 1, "pdl": 1},
+    }
+    assert report["coverage"]["size_range"] == {
+        "present": 2, "pct": 100.0, "winning_sources": {"pdl": 2},
+    }
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT trade_name,linkedin_url,size_range FROM companies_golden ORDER BY trade_name"
+        ).fetchall()
+        assert rows == [
+            ("ATS One", "https://www.linkedin.com/company/one", "51-200"),
+            ("ATS Two", "https://www.linkedin.com/company/two", "51-200"),
+        ]
+        _clean(conn)
+
+
+def test_carlsberg_lei_conflict_separates_golden_and_blocks_domain(migrated, tmp_path):
+    old_lei = "5299001O0WJQYB5GYZ19"
+    new_lei = "5493008YL42784DMWN61"
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO ats_companies "
+                "(id, platform_id, slug, company_name, lei, source_type) "
+                "VALUES (%s, 'oracle', %s, %s, %s, 'direct')",
+                [
+                    (IDS[0], "carlsberg", "Carlsberg", old_lei),
+                    (IDS[1], "carlsberg-breweries", "Carlsberg Breweries A/S", new_lei),
+                ],
+            )
+            cur.executemany(
+                "INSERT INTO bilanci "
+                "(fxo_id, lei, periodo_fine, fonte, nome, paese, dominio) "
+                "VALUES (%s, %s, %s, 'esef', %s, 'DK', 'carlsberggroup.com')",
+                [
+                    ("esef-old", old_lei, "2026-06-30", "CARLSBERG A/S"),
+                    ("esef-new", new_lei, "2025-12-31", "CARLSBERG BREWERIES A/S"),
+                ],
+            )
+        conn.execute(
+            "INSERT INTO company_domains (id, domain, company_name, country, lei, source) "
+            "VALUES (%s, 'carlsberggroup.com', 'Carlsberg Breweries A/S', 'DK', %s, 'wikidata')",
+            [DOMAIN_ID, old_lei],
+        )
+    output = tmp_path / "carlsberg.json"
+    assert main(["--ats-dsn", DSN, "--output", str(output)]) == 0
+    report = json.loads(output.read_text())
+    assert report["golden"]["total"] == 2
+    assert report["golden"]["active"] == 2
+    assert report["domain_policies"]["blocked"] == 1
+    assert report["domain_policies"]["top10"][0] == {
+        "domain": "carlsberggroup.com", "policy": "holding",
+        "reason": "strong_id_conflict",
+        "evidence": report["domain_policies"]["top10"][0]["evidence"],
+    }
+    assert set(report["domain_policies"]["top10"][0]["evidence"]["conflicts"]["lei"]) == {
+        old_lei, new_lei,
+    }
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT canonical_key,lei,legal_name FROM companies_golden ORDER BY canonical_key"
+        ).fetchall()
+        assert rows == [
+            (f"lei:{old_lei}", old_lei, "CARLSBERG A/S"),
+            (f"lei:{new_lei}", new_lei, "CARLSBERG BREWERIES A/S"),
+        ]
+        policy = conn.execute(
+            "SELECT policy,merge_allowed,reason FROM company_domain_policies "
+            "WHERE domain='carlsberggroup.com'"
+        ).fetchone()
+        assert policy == ("holding", False, "strong_id_conflict")
         _clean(conn)

@@ -471,7 +471,7 @@ def claims_from_gleif(rows: Iterable[Mapping[str, Any]], snapshot: str | None = 
         lei = normalize_lei(record_id)
         raw_domain = row.get("website") or row.get("dominio")
         d_key, evidence = _row_domain_key(row, raw_domain)
-        entity_key = d_key or (f"lei:{lei}" if lei else f"gleif:{record_id}")
+        entity_key = (f"lei:{lei}" if lei else None) or d_key or f"gleif:{record_id}"
         _emit(output, entity_key=entity_key, source="gleif", record_id=record_id,
               snapshot=snapshot, status="active" if lei else "quarantined",
               evidence=evidence, row=row, values=(
@@ -523,7 +523,7 @@ def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None
         registry_key = f"registry:{normalized[0]}:{normalized[1]}" if normalized else None
         fallback = registry_key or f"registry-invalid:{_record_id(row, 'registro_id', 'registry_id')}"
         record_id = f"{source}:{_record_id(row, 'registro_id', 'registry_id')}"
-        _emit(output, entity_key=d_key or fallback, source=source, record_id=record_id,
+        _emit(output, entity_key=fallback if normalized else d_key or fallback, source=source, record_id=record_id,
               snapshot=snapshot, status="active" if normalized else "quarantined",
               evidence=evidence, row=row, values=(
                 ("registry_key", f"{normalized[0]}:{normalized[1]}" if normalized else None, None),
@@ -549,7 +549,7 @@ def claims_from_ats(rows: Iterable[Mapping[str, Any]], snapshot: str | None = No
         raw_domain = row.get("site_domain") or row.get("logo_domain")
         d_key, evidence = _row_domain_key(row, raw_domain)
         lei = normalize_lei(row.get("lei")) if row.get("lei") else None
-        entity_key = d_key or (f"lei:{lei}" if lei else f"tenant:{platform}:{slug}")
+        entity_key = (f"lei:{lei}" if lei else None) or d_key or f"tenant:{platform}:{slug}"
         domain = d_key.removeprefix("domain:") if d_key else None
         common = {"entity_key": entity_key, "record_id": company_id,
                   "snapshot": snapshot, "status": "active", "evidence": evidence, "row": row}
@@ -577,7 +577,7 @@ def claims_from_bilanci(rows: Iterable[Mapping[str, Any]], snapshot: str | None 
         lei = normalize_lei(row.get("lei"))
         raw_domain = row.get("dominio")
         d_key, evidence = _row_domain_key(row, raw_domain)
-        entity_key = d_key or (f"lei:{lei}" if lei else f"esef:{record_id}")
+        entity_key = (f"lei:{lei}" if lei else None) or d_key or f"esef:{record_id}"
         _emit(output, entity_key=entity_key, source="esef", record_id=record_id,
               snapshot=snapshot, status="active" if lei else "quarantined",
               evidence={**evidence, "periodo_fine": str(row.get("periodo_fine") or "")},

@@ -195,10 +195,13 @@ def _create_priority_rules(con) -> None:
 
 
 def _linkedin(expression: str) -> str:
-    return f"""CASE WHEN regexp_matches(lower({expression}),
-        '^https?://(?:[a-z0-9-]+\\.)*linkedin\\.com/company/[a-z0-9][a-z0-9_-]*/?$')
-        THEN 'https://www.linkedin.com/company/' || regexp_extract(lower({expression}),
-        '^https?://(?:[a-z0-9-]+\\.)*linkedin\\.com/company/([a-z0-9][a-z0-9_-]*)/?$', 1)
+    pattern = (
+        "^(?:https?://|//)?(?:[a-z0-9-]+\\.)*linkedin\\.com/company/"
+        "([a-z0-9][a-z0-9_-]{0,99})/?(?:[?#].*)?$"
+    )
+    normalized = f"lower(trim({expression}))"
+    return f"""CASE WHEN regexp_matches({normalized}, '{pattern}')
+        THEN 'https://www.linkedin.com/company/' || regexp_extract({normalized}, '{pattern}', 1)
         ELSE NULL END"""
 
 
@@ -297,8 +300,8 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     ats_linkedin = _linkedin("s.linkedin_url")
     ats_entity = f"""
         COALESCE(
-          CASE WHEN COALESCE(s.source_type,'direct')='direct' THEN d.domain_key END,
           'lei:' || ln.lei,
+          CASE WHEN COALESCE(s.source_type,'direct')='direct' THEN d.domain_key END,
           'linkedin:' || regexp_extract({ats_linkedin}, '/company/([^/]+)$', 1),
           'tenant:' || s.platform_id || ':' || s.slug
         )
@@ -326,7 +329,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     """
     _write_claims(con, source="company_domains", family="company_domains",
                   from_sql=domain_from, record_expr="s.domain_id",
-                  entity_expr="COALESCE(d.domain_key, 'lei:' || ln.lei, 'company-domain:' || s.domain_id)",
+                  entity_expr="COALESCE('lei:' || ln.lei, d.domain_key, 'company-domain:' || s.domain_id)",
                   observed_expr="COALESCE(s.checked_at,s.created_at)", values=[
                       ("primary_domain", "replace(d.domain_key,'domain:','')"),
                       ("trade_name", "s.company_name"), ("hq_country", "s.country"),
@@ -371,7 +374,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     )
     _write_claims(con, source="s.source", family="registry", from_sql=registry_from,
                   record_expr="s.source || ':' || s.registro_id",
-                  entity_expr="COALESCE(d.domain_key,rn.registry_key,'registry-invalid:' || s.registro_id)",
+                  entity_expr="COALESCE(rn.registry_key,d.domain_key,'registry-invalid:' || s.registro_id)",
                   observed_expr="s.observed_at", values=[
                       ("registry_key", "replace(rn.registry_key,'registry:','')"),
                       ("primary_domain", "replace(d.domain_key,'domain:','')"),
@@ -382,7 +385,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     gleif_where = registry_where.replace("s.source <> 'gleif'", "s.source = 'gleif'")
     _write_claims(con, source="'gleif'", family="gleif", from_sql=registry_from,
                   record_expr="s.registro_id",
-                  entity_expr="COALESCE(d.domain_key,'lei:' || ln.lei,'gleif:' || s.registro_id)",
+                  entity_expr="COALESCE('lei:' || ln.lei,d.domain_key,'gleif:' || s.registro_id)",
                   observed_expr="s.observed_at", values=[
                       ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
                       ("legal_name", "s.legal_name"), ("hq_country", "s.country"),
@@ -395,7 +398,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     """
     _write_claims(con, source="esef", family="esef", from_sql=bilanci_from,
                   record_expr="COALESCE(s.fxo_id,s.lei)",
-                  entity_expr="COALESCE(d.domain_key,'lei:' || ln.lei,'esef:' || s.fxo_id)",
+                  entity_expr="COALESCE('lei:' || ln.lei,d.domain_key,'esef:' || s.fxo_id)",
                   observed_expr="s.observed_at", values=[
                       ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
                       ("legal_name", "s.nome"), ("hq_country", "s.paese"),
@@ -450,6 +453,48 @@ def _rows(con, sql: str, batch_size: int = 5000):
 
 
 def _resolution(con, scope: str):
+    conflict_rows = []
+    if con.execute("SELECT EXISTS(SELECT 1 FROM lei_norm WHERE lei IS NOT NULL)").fetchone()[0]:
+        conflict_rows = con.execute("""
+            WITH raw_domains AS (
+              SELECT COALESCE(site_domain,logo_domain) AS raw_domain,lei AS raw_lei
+                FROM src_ats_companies
+              UNION ALL SELECT domain,lei FROM src_company_domains
+              UNION ALL SELECT website,registro_id FROM src_aziende_registro
+              UNION ALL SELECT dominio,lei FROM src_bilanci
+              UNION ALL SELECT dominio,NULL FROM src_aziende_pdl
+              UNION ALL SELECT website,NULL FROM src_organizations
+            ), normalized AS (
+              SELECT r.raw_domain,d.domain_key,ln.lei
+                FROM raw_domains r
+                JOIN domain_lookup d ON d.raw_domain=r.raw_domain
+                LEFT JOIN lei_norm ln ON ln.raw_lei=r.raw_lei
+               WHERE d.domain_key IS NOT NULL
+            ), conflicts AS (
+              SELECT domain_key FROM normalized
+               WHERE lei IS NOT NULL GROUP BY domain_key
+              HAVING count(DISTINCT lei) > 1
+            )
+            SELECT raw_domain,domain_key,lei FROM normalized
+            WHERE domain_key IN (SELECT domain_key FROM conflicts)
+        """).fetchall()
+    raw_to_domain = {}
+    domain_leis = defaultdict(set)
+    for raw, key, lei in conflict_rows:
+        raw_to_domain[raw] = key
+        raw_to_domain[key.removeprefix("domain:")] = key
+        if lei:
+            domain_leis[key].add(lei)
+
+    def contextualize(subject, subject_registries=None):
+        key = raw_to_domain.get(subject.domain)
+        leis = tuple(sorted(domain_leis.get(key, ()))) if key else ()
+        return replace_subject_registries(
+            subject,
+            subject.registries if subject_registries is None else subject_registries,
+            leis,
+        )
+
     registries = defaultdict(list)
     for row in _rows(con, "SELECT company_id,country,registro_id FROM src_aziende_registro"):
         if row["company_id"] and row["country"] and row["registro_id"]:
@@ -463,7 +508,9 @@ def _resolution(con, scope: str):
         if row.get("_domain_key"):
             row["site_domain"] = row["_domain_key"].removeprefix("domain:")
         subject = subjects_from_ats_rows([row])[0]
-        subjects.append(replace_subject_registries(subject, registries.get(str(row["company_id"]), [])))
+        subjects.append(contextualize(
+            subject, registries.get(str(row["company_id"]), [])
+        ))
     domain_sql = "SELECT * FROM src_company_domains"
     if scope == "ats-linked":
         domain_sql = """
@@ -474,18 +521,45 @@ def _resolution(con, scope: str):
              OR ln.lei IN (SELECT lei FROM target_leis)
         """
     for row in _rows(con, domain_sql):
-        subjects.append(Subject(
+        subjects.append(contextualize(Subject(
             subject_key=f"company-domain:{row['domain_id']}", domain=row["domain"],
             lei=row.get("lei"), member_key=f"domain_record:{row['domain_id']}",
             domain_id=str(row["domain_id"]), evidence={"source": row.get("source")},
-        ))
+        )))
+    registry_sql = "SELECT * FROM src_aziende_registro"
+    if scope == "ats-linked":
+        registry_sql += " WHERE company_id IN (SELECT company_id FROM src_ats_companies)"
+    for row in _rows(con, registry_sql):
+        source = str(row["source"])
+        record = str(row["registro_id"])
+        key = f"{source}:{row.get('country')}:{record}"
+        subject_registries = ((str(row["country"]), record),) if row.get("country") else ()
+        subjects.append(contextualize(Subject(
+            subject_key=f"registry:{key}", domain=row.get("website"),
+            lei=record if source == "gleif" else None,
+            registries=subject_registries, member_key=f"registry:{key}",
+        )))
+    bilanci_sql = "SELECT s.* FROM src_bilanci s"
+    if scope == "ats-linked":
+        bilanci_sql += """
+          LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio
+          LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+          WHERE d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)
+             OR ln.lei IN (SELECT lei FROM target_leis)
+        """
+    for row in _rows(con, bilanci_sql):
+        key = f"{row['lei']}:{row['periodo_fine']}:{row['fonte']}"
+        subjects.append(contextualize(Subject(
+            subject_key=f"esef:{key}", domain=row.get("dominio"),
+            lei=row.get("lei"), member_key=f"esef:{key}",
+        )))
     if scope == "all":
         for row in _rows(con, "SELECT * FROM src_organizations"):
             qid = str(row["wikidata_qid"])
-            subjects.append(Subject(
+            subjects.append(contextualize(Subject(
                 subject_key=f"wikidata:{qid}", domain=row.get("website"),
                 wikidata_qid=qid, member_key=f"wikidata:{qid}",
-            ))
+            )))
         pdl_tables = ["src_aziende_pdl"]
         if con.execute(
             "SELECT count(*) FROM duckdb_tables() WHERE table_name='src_pdl_parquet'"
@@ -494,37 +568,26 @@ def _resolution(con, scope: str):
         for table in pdl_tables:
             for row in _rows(con, f"SELECT * FROM {table}"):
                 record = str(row["id"])
-                subjects.append(Subject(
+                subjects.append(contextualize(Subject(
                     subject_key=f"pdl:{record}", domain=row.get("dominio"),
                     linkedin=row.get("linkedin_url"), member_key=f"pdl:{record}",
-                ))
-        for row in _rows(con, "SELECT * FROM src_aziende_registro"):
-            source = str(row["source"])
-            record = str(row["registro_id"])
-            key = f"{source}:{row.get('country')}:{record}"
-            registries = ((str(row["country"]), record),) if row.get("country") else ()
-            subjects.append(Subject(
-                subject_key=f"registry:{key}", domain=row.get("website"),
-                lei=record if source == "gleif" else None,
-                registries=registries, member_key=f"registry:{key}",
-            ))
-        for row in _rows(con, "SELECT * FROM src_bilanci"):
-            key = f"{row['lei']}:{row['periodo_fine']}:{row['fonte']}"
-            subjects.append(Subject(
-                subject_key=f"esef:{key}", domain=row.get("dominio"),
-                lei=row.get("lei"), member_key=f"esef:{key}",
-            ))
+                )))
     return resolve_subjects(subjects)
 
 
-def replace_subject_registries(subject, registries):
+def replace_subject_registries(subject, registries, domain_leis=()):
+    conflict = len(domain_leis) > 1
+    evidence = dict(subject.evidence)
+    if conflict:
+        evidence["domain_leis"] = list(domain_leis)
     return Subject(
         subject_key=subject.subject_key, domain=subject.domain, lei=subject.lei,
         wikidata_qid=subject.wikidata_qid, linkedin=subject.linkedin,
         registries=tuple(registries), member_key=subject.member_key,
         ats_company_id=subject.ats_company_id, domain_id=subject.domain_id,
-        domain_policy=subject.domain_policy, merge_allowed=subject.merge_allowed,
-        entity_kind=subject.entity_kind, evidence=subject.evidence,
+        domain_policy="holding" if conflict else subject.domain_policy,
+        merge_allowed=False if conflict else subject.merge_allowed,
+        entity_kind=subject.entity_kind, evidence=evidence,
     )
 
 
@@ -787,7 +850,7 @@ def _report(con, scope: str, pdl_parquet: str | None, dry_run: bool, settings: d
     coverage = {}
     fields = (
         "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
-        "headcount", "founded_date", "linkedin_url", "lei", "logo_url",
+        "headcount", "size_range", "founded_date", "linkedin_url", "lei", "logo_url",
     )
     for field in fields:
         present = con.execute(f"""

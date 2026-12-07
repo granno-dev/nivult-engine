@@ -14,6 +14,7 @@ from nivult.ats.company_resolution import (
     resolve_subjects,
     stable_uuid,
 )
+from nivult.domain_guard import DomainReject, inspect_domain
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +58,33 @@ def test_domain_guard_valid_and_rejected_with_evidence():
     )
 
 
+@pytest.mark.parametrize("domain", [
+    "adp.com", "applicantstack.com", "catsone.com", "crelate.com", "csod.com",
+    "freshteam.com", "greenhouse.io", "heavenhr.com", "hirehive.com",
+    "hiringthing.com", "homerun.co", "hr4you.org", "inhire.app", "intervieweb.it",
+    "jobbnorge.no", "jobscore.com", "jobsoid.com", "pinpointhq.com", "pyjamahr.com",
+    "rippling.com", "softgarden.de", "softgarden.io", "taleez.com", "traffit.com",
+    "trakstar.com", "ultipro.com", "zohorecruit.eu",
+])
+def test_platform_domains_never_merge_tenants(domain):
+    result = inspect_domain(domain)
+    assert result.domain is None
+    assert result.reject == (
+        DomainReject.JOB_BOARD if domain == "jobbnorge.no" else DomainReject.HOSTED_ATS
+    )
+
+
+def test_hiringthing_tenants_stay_separate():
+    result = resolve_subjects([
+        Subject("tenant:hiringthing:sharon-cutwell", domain="hiringthing.com"),
+        Subject("tenant:hiringthing:carefieldpleasanton", domain="hiringthing.com"),
+    ])
+    assert len(result.entities) == 2
+    assert {entity.canonical_key for entity in result.entities} == {
+        "tenant:hiringthing:sharon-cutwell", "tenant:hiringthing:carefieldpleasanton",
+    }
+
+
 def test_real_lei_mod_97_10_does_not_require_00_in_positions_5_6():
     real = "7LTWFZYICNSX8D621K86"
     assert real[4:6] != "00"
@@ -68,7 +96,13 @@ def test_real_lei_mod_97_10_does_not_require_00_in_positions_5_6():
 
 
 def test_linkedin_only_company_and_qid_exact():
-    assert normalize_linkedin_slug("https://www.linkedin.com/company/Acme/") == "acme"
+    for value in (
+        "https://www.linkedin.com/company/Acme/",
+        "linkedin.com/company/acme",
+        "www.linkedin.com/company/acme/?trk=test",
+        "https://linkedin.com/company/acme#about",
+    ):
+        assert normalize_linkedin_slug(value) == "acme"
     assert linkedin_url("acme") == "https://www.linkedin.com/company/acme"
     for path in ("school", "jobs", "showcase"):
         assert normalize_linkedin_slug(f"https://www.linkedin.com/{path}/acme") is None

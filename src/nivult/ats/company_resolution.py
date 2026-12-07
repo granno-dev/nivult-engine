@@ -413,8 +413,18 @@ def resolve_subjects(subjects: Iterable[Subject]) -> ResolutionResult:
                 continue
             domain = item.domain_key.removeprefix("domain:")
             source = item.source
-            if conflicts:
-                policy = "holding" if "lei" in conflicts or "registries" in conflicts else "shared"
+            domain_leis = source.evidence.get("domain_leis", ())
+            domain_conflict = len(domain_leis) > 1
+            if conflicts or domain_conflict:
+                policy = (
+                    "holding"
+                    if domain_conflict or "lei" in conflicts or "registries" in conflicts
+                    else "shared"
+                )
+                evidence = conflict_evidence or {
+                    "conflicts": {"lei": list(domain_leis)},
+                    "subjects": [source.subject_key],
+                }
                 candidate = DomainPolicy(
                     domain=domain,
                     policy=policy,
@@ -422,7 +432,7 @@ def resolve_subjects(subjects: Iterable[Subject]) -> ResolutionResult:
                     status="quarantined",
                     reason="strong_id_conflict",
                     source="resolver",
-                    evidence=conflict_evidence,
+                    evidence=evidence,
                 )
             else:
                 candidate = DomainPolicy(

@@ -45,7 +45,7 @@ from .company_sync import sync_build
 
 COVERAGE_FIELDS = (
     "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
-    "headcount", "founded_date", "linkedin_url", "lei", "logo_url",
+    "headcount", "size_range", "founded_date", "linkedin_url", "lei", "logo_url",
 )
 _EMPTY_WRITES = {
     name: {"input": 0, "written": 0, "unchanged": 0}
