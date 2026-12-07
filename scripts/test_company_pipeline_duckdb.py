@@ -6,6 +6,7 @@ import pytest
 
 from nivult.ats.company_claims import (
     Claim,
+    claims_to_duckdb,
     load_ats_snapshot,
     load_gleif_snapshot,
     load_pdl_parquet,
@@ -13,6 +14,7 @@ from nivult.ats.company_claims import (
     load_wikidata_snapshot,
 )
 from nivult.ats.company_golden import build_golden
+from nivult.ats.company_outcore import _dedupe_claims
 from nivult.ats.company_resolution import resolve_subjects, subjects_from_ats_rows
 from nivult.ats.company_shadow import DuckDBConfig, configure_duckdb
 
@@ -178,3 +180,29 @@ def test_snapshot_pipeline_full_incremental_and_lineage(snapshots):
     )
     assert empty.golden == ()
     assert empty.members == ()
+
+
+def test_claim_natural_key_dedupe_is_deterministic():
+    common = {
+        "entity_key": "registry:FR:123456789", "attribute": "legal_name",
+        "value": "Registry legal", "source": "sirene",
+        "source_record_id": "sirene:123456789:tenant-a",
+    }
+    low = Claim.create(
+        **common, confidence=0.1, observed_at="2020-01-01T00:00:00Z",
+        evidence={"winner": "low"},
+    )
+    high = Claim.create(
+        **common, confidence=0.9, observed_at="2027-01-01T00:00:00Z",
+        evidence={"winner": "high"},
+    )
+    for claims in ([low, high], [high, low]):
+        with duckdb.connect() as con:
+            claims_to_duckdb(con, claims)
+            assert _dedupe_claims(con) == 1
+            row = con.execute(
+                "SELECT confidence,evidence,observed_at FROM company_claims"
+            ).fetchone()
+            assert row[0] == pytest.approx(0.9)
+            assert json.loads(row[1]) == {"winner": "high"}
+            assert row[2].year == 2027

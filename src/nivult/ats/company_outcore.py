@@ -283,6 +283,31 @@ def _write_claims(
     """, [family, snapshot, verification, NORMALIZATION_VERSION, family, family, source])
 
 
+def _dedupe_batch(con, table: str, key: str, order: str) -> int:
+    before = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    con.execute(f"""
+        CREATE TABLE {table}_dedup AS
+        SELECT * FROM {table}
+        QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY {order})=1
+    """)
+    after = con.execute(f"SELECT count(*) FROM {table}_dedup").fetchone()[0]
+    con.execute(f"DROP TABLE {table}")
+    con.execute(f"ALTER TABLE {table}_dedup RENAME TO {table}")
+    return before - after
+
+
+def _dedupe_claims(con, log=None) -> int:
+    removed = _dedupe_batch(
+        con, "company_claims", "entity_key,attribute,source,source_record_id,value_hash",
+        """confidence DESC,completeness DESC,observed_at DESC NULLS LAST,
+        ingested_at DESC NULLS LAST,priority DESC,verification ASC,
+        source_snapshot ASC NULLS LAST,status ASC,CAST(evidence AS VARCHAR) ASC,claim_id ASC""",
+    )
+    if log:
+        log("dedupe", removed)
+    return removed
+
+
 def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     for name, path in paths.items():
         con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
@@ -373,7 +398,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
         "s.source <> 'gleif' AND s.company_id IN (SELECT company_id FROM src_ats_companies)"
     )
     _write_claims(con, source="s.source", family="registry", from_sql=registry_from,
-                  record_expr="s.source || ':' || s.registro_id",
+                  record_expr="s.source || ':' || s.registro_id || ':' || COALESCE(s.company_id,'-')",
                   entity_expr="COALESCE(rn.registry_key,d.domain_key,'registry-invalid:' || s.registro_id)",
                   observed_expr="s.observed_at", values=[
                       ("registry_key", "replace(rn.registry_key,'registry:','')"),
@@ -384,7 +409,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
                   ], where=registry_where, snapshot="postgres:aziende_registro")
     gleif_where = registry_where.replace("s.source <> 'gleif'", "s.source = 'gleif'")
     _write_claims(con, source="'gleif'", family="gleif", from_sql=registry_from,
-                  record_expr="s.registro_id",
+                  record_expr="s.registro_id || ':' || COALESCE(s.company_id,'-')",
                   entity_expr="COALESCE('lei:' || ln.lei,d.domain_key,'gleif:' || s.registro_id)",
                   observed_expr="s.observed_at", values=[
                       ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
@@ -397,7 +422,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
     """
     _write_claims(con, source="esef", family="esef", from_sql=bilanci_from,
-                  record_expr="COALESCE(s.fxo_id,s.lei)",
+                  record_expr="COALESCE(s.fxo_id,s.lei,'') || ':' || COALESCE(s.periodo_fine,'-') || ':' || COALESCE(s.fonte,'-')",
                   entity_expr="COALESCE('lei:' || ln.lei,d.domain_key,'esef:' || s.fxo_id)",
                   observed_expr="s.observed_at", values=[
                       ("lei", "ln.lei"), ("primary_domain", "replace(d.domain_key,'domain:','')"),
@@ -659,6 +684,12 @@ def _insert_resolution(con, resolution) -> None:
             for m in resolution.members
         ),
     )
+    _dedupe_batch(
+        con, "members", "member_key",
+        """confidence DESC,golden_id ASC,entity_key ASC,
+        ats_company_id ASC NULLS LAST,domain_id ASC NULLS LAST,
+        link_method ASC,link_status ASC,CAST(evidence AS VARCHAR) ASC""",
+    )
     con.execute("""
         CREATE TABLE policies (
           domain VARCHAR, policy VARCHAR, merge_allowed BOOLEAN, status VARCHAR,
@@ -673,6 +704,12 @@ def _insert_resolution(con, resolution) -> None:
              json.dumps(dict(p.evidence)), None)
             for p in resolution.domain_policies
         ),
+    )
+    _dedupe_batch(
+        con, "policies", "domain",
+        """merge_allowed ASC,CASE status WHEN 'quarantined' THEN 0
+        WHEN 'active' THEN 1 ELSE 2 END,policy ASC,reason ASC NULLS LAST,
+        source ASC,CAST(evidence AS VARCHAR) ASC""",
     )
 
 
@@ -1027,6 +1064,7 @@ def run_outcore(
             _create_parquet_claims(con, pdl_parquet, scope)
             if log:
                 log("claims", con.execute("SELECT count(*) FROM company_claims").fetchone()[0])
+        claim_duplicates_removed = _dedupe_claims(con, log=log)
         resolution = _resolution(con, scope)
         if log:
             log("resolution", len(resolution.entities))
@@ -1038,6 +1076,7 @@ def run_outcore(
             log("golden", con.execute("SELECT count(*) FROM companies_golden").fetchone()[0])
             log("diff")
         report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
+        report["input"]["claim_duplicates_removed"] = claim_duplicates_removed
         if log:
             log("report", report["input"]["claims"])
         exports = {}

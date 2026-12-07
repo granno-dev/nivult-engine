@@ -79,13 +79,14 @@ def _seed(conn):
         "VALUES (%s, 'Legacy legal', 'IT', 'Milano', '1998-02-03', 'Legacy description')",
         (IDS[0],),
     )
-    conn.execute(
-        "INSERT INTO aziende_registro "
-        "(company_id, fonte, legal_name, registro_id, country, region, city, founded, website) "
-        "VALUES (%s, 'sirene', 'Registry legal', '123456789', 'FR', 'IDF', "
-        "'Paris', '1998-02-03', 'example.com')",
-        (IDS[0],),
-    )
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO aziende_registro "
+            "(company_id, fonte, legal_name, registro_id, country, region, city, founded, website) "
+            "VALUES (%s, 'sirene', 'Registry legal', '123456789', 'FR', 'IDF', "
+            "'Paris', '1998-02-03', 'example.com')",
+            [(IDS[0],), (IDS[1],)],
+        )
     conn.execute(
         "INSERT INTO organizations "
         "(name, wikidata_id, employees, industry, website, country, logo_url) "
@@ -131,6 +132,20 @@ def _new_counts(conn):
             "company_domain_policies",
         )
     }
+
+
+def _xmin_snapshot(conn):
+    snapshot = {}
+    for table, key in (
+        ("company_claims", "claim_id"),
+        ("companies_golden", "golden_id"),
+        ("company_entity_members", "member_key"),
+        ("company_domain_policies", "domain"),
+    ):
+        snapshot[table] = conn.execute(
+            f"SELECT {key},xmin::text FROM {table} ORDER BY {key}"
+        ).fetchall()
+    return snapshot
 
 
 def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
@@ -210,6 +225,8 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
     assert first["writes"]["domain_policies"]["written"] == 2
     assert first["writes"]["claims"]["written"] > 0
     assert first == json.loads(real_report_path.read_text())
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        first_xmin = _xmin_snapshot(conn)
 
     assert main(["--ats-dsn", DSN, "--pdl-parquet", str(pdl_path)]) == 0
     second = json.loads(capsys.readouterr().out)
@@ -217,6 +234,7 @@ def test_cli_dry_run_real_idempotent_and_report(migrated, tmp_path, capsys):
         assert stats["written"] == 0
     with psycopg.connect(DSN, autocommit=True) as conn:
         assert _new_counts(conn)["companies_golden"] == 3
+        assert _xmin_snapshot(conn) == first_xmin
         assert _legacy_snapshot(conn) == before
         _clean(conn)
 

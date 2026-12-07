@@ -144,15 +144,10 @@ def sync_golden(conn, golden: Iterable[Mapping[str, Any]]) -> dict[str, int]:
         update_columns = tuple(column for column in GOLDEN_COLUMNS if column != "golden_id")
         assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in update_columns)
         assignments += ", updated_at = now()"
-        changed = """
-            (companies_golden.canonical_key, companies_golden.status,
-             companies_golden.entity_kind, companies_golden.merged_into,
-             companies_golden.builder_version, companies_golden.content_hash,
-             companies_golden.built_at)
+        changed = f"""
+            ({', '.join('companies_golden.' + column for column in update_columns)})
             IS DISTINCT FROM
-            (EXCLUDED.canonical_key, EXCLUDED.status, EXCLUDED.entity_kind,
-             EXCLUDED.merged_into, EXCLUDED.builder_version, EXCLUDED.content_hash,
-             EXCLUDED.built_at)
+            ({', '.join('EXCLUDED.' + column for column in update_columns)})
         """
         written = cur.execute(f"""
             INSERT INTO companies_golden ({', '.join(GOLDEN_COLUMNS)})
@@ -389,13 +384,10 @@ def sync_build_csv(conn, exports: Mapping[str, str]) -> dict[str, dict[str, int]
     golden_updates = tuple(column for column in golden_columns if column != "golden_id")
     golden_assignments = ", ".join(f"{column}=EXCLUDED.{column}" for column in golden_updates)
     golden_assignments += ", updated_at=now()"
-    golden_changed = """
-        (companies_golden.canonical_key,companies_golden.status,
-         companies_golden.entity_kind,companies_golden.merged_into,
-         companies_golden.builder_version,companies_golden.content_hash,companies_golden.built_at)
+    golden_changed = f"""
+        ({', '.join('companies_golden.' + column for column in golden_updates)})
         IS DISTINCT FROM
-        (EXCLUDED.canonical_key,EXCLUDED.status,EXCLUDED.entity_kind,EXCLUDED.merged_into,
-         EXCLUDED.builder_version,EXCLUDED.content_hash,EXCLUDED.built_at)
+        ({', '.join('EXCLUDED.' + column for column in golden_updates)})
     """
     member_assignments = ", ".join(f"{column}=EXCLUDED.{column}" for column in _MEMBER_CONFLICT)
     member_assignments += ", updated_at=now()"

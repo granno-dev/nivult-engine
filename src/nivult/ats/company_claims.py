@@ -468,11 +468,12 @@ def claims_from_gleif(rows: Iterable[Mapping[str, Any]], snapshot: str | None = 
     output = []
     for row in rows:
         record_id = _record_id(row, "lei", "registro_id")
+        source_record_id = f"{record_id}:{row.get('company_id') or '-'}"
         lei = normalize_lei(record_id)
         raw_domain = row.get("website") or row.get("dominio")
         d_key, evidence = _row_domain_key(row, raw_domain)
         entity_key = (f"lei:{lei}" if lei else None) or d_key or f"gleif:{record_id}"
-        _emit(output, entity_key=entity_key, source="gleif", record_id=record_id,
+        _emit(output, entity_key=entity_key, source="gleif", record_id=source_record_id,
               snapshot=snapshot, status="active" if lei else "quarantined",
               evidence=evidence, row=row, values=(
                 ("lei", record_id, None),
@@ -522,7 +523,10 @@ def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None
         d_key, evidence = _row_domain_key(row, raw_domain)
         registry_key = f"registry:{normalized[0]}:{normalized[1]}" if normalized else None
         fallback = registry_key or f"registry-invalid:{_record_id(row, 'registro_id', 'registry_id')}"
-        record_id = f"{source}:{_record_id(row, 'registro_id', 'registry_id')}"
+        record_id = (
+            f"{source}:{_record_id(row, 'registro_id', 'registry_id')}"
+            f":{row.get('company_id') or '-'}"
+        )
         _emit(output, entity_key=fallback if normalized else d_key or fallback, source=source, record_id=record_id,
               snapshot=snapshot, status="active" if normalized else "quarantined",
               evidence=evidence, row=row, values=(
@@ -573,7 +577,10 @@ def claims_from_ats(rows: Iterable[Mapping[str, Any]], snapshot: str | None = No
 def claims_from_bilanci(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
-        record_id = _record_id(row, "fxo_id", "lei")
+        record_id = (
+            f"{_record_id(row, 'fxo_id', 'lei')}:{row.get('periodo_fine') or '-'}"
+            f":{row.get('fonte') or '-'}"
+        )
         lei = normalize_lei(row.get("lei"))
         raw_domain = row.get("dominio")
         d_key, evidence = _row_domain_key(row, raw_domain)
