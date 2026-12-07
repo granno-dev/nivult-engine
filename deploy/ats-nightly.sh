@@ -316,6 +316,22 @@ echo "── ponte verso il motore"
 /opt/nivult/engine/deploy/ponte-ats.sh >> "$LOG_DIR/ats-nightly.log" 2>&1 \
   && echo "   ok" || echo "   FALLITO"
 
+# Golden shadow best effort: l'export legacy non deve mai dipendere da qui.
+echo "── company shadow (best effort)"
+shadow_tmp=$(mktemp -d /var/tmp/nivult-company-shadow.XXXXXX)
+if nice -n 15 ionice -c3 "$PY" -m nivult.ats.company_shadow \
+  --scope ats-linked --duckdb-memory-limit 2GB --duckdb-threads 3 \
+  --golden-batch-size 25000 --duckdb-temp-dir "$shadow_tmp" \
+  --duckdb-max-temp-size 10GB \
+  --output "$STATE/company-shadow-report.json" \
+  --log-file "$LOG_DIR/company-shadow.log" \
+  >> "$LOG_DIR/ats-nightly.log" 2>&1; then
+  echo "   ok"
+else
+  echo "   AVVISO: company shadow non riuscito; continuo con legacy"
+fi
+rm -rf "$shadow_tmp"
+
 # 26/09/2026: prima si usciva sempre 0 — un giro con passi morti era
 # «andato bene» per chiunque leggesse l'exit code. Ora i FALLITO si
 # contano (solo quelli di questo giro: il log e' append) e l'exit code

@@ -33,6 +33,7 @@ def _legacy_rows():
         rows.append({
             "ats": ats, "company_slug": slug, "company": name, "country": "IT",
             "industry": "software", "employees": 100, "active_jobs": jobs,
+            "open_jobs_count": jobs,
             "technologies": [], "size_range": "51-200", "legal_name": name,
             "domain": slug + ".com", "website": slug + ".com", "logo": name + ".png",
         })
@@ -91,6 +92,14 @@ def _projection(legacy_path):
             ("quarantine-b", QUARANTINED, QUARANTINED, "quarantined"),
         ):
             con.execute("INSERT INTO company_entity_members VALUES (?,?,?)", [slug, golden, link])
+        con.execute("CREATE TABLE ats_jobs(id VARCHAR,platform_id VARCHAR,slug VARCHAR,duplicate_key VARCHAR,expired_at VARCHAR)")
+        con.executemany("INSERT INTO ats_jobs VALUES (?,?,?,?,NULL)", [
+            ("a-1", "workday", "acme-a", None),
+            ("a-2", "workday", "acme-a", None),
+            ("a-shared", "workday", "acme-a", "shared-job"),
+            ("b-shared", "greenhouse", "acme-b", "shared-job"),
+            ("m-1", "workday", "acme-old", None),
+        ])
         return build_shadow_projection(_DuckConn(con), str(legacy_path))
 
 
@@ -112,7 +121,8 @@ def _build_api_db(tmp_path, projection):
         files.update({"golden_companies": "golden.jsonl.gz", "aliases": "aliases.jsonl.gz"})
     manifest = {
         "state": "ready", "rows": len(jobs), "companies_rows": len(legacy),
-        "coverage_aziende": {"country": 100.0}, "coverage_shadow": {"country": 100.0},
+        "coverage_aziende": {"country": 100.0},
+        "coverage_shadow": projection["coverage_shadow"] if projection else {},
         "technology_source": "tecnologie_v1", "files": files,
     }
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps(manifest))
@@ -155,26 +165,49 @@ def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatc
     try:
         override.write_text("legacy")
         legacy = dati.azienda("greenhouse", "acme-b")
+        legacy_list = dati.aziende({}, None, 50)
+        legacy_coverage = dati.copertura()
+        legacy_export_count = dati.stima_export_aziende({"min_active_jobs": 2})
         assert legacy["company"] == "Acme B"
+        assert legacy["open_jobs_count"] == legacy["active_jobs"] == 1
         assert legacy.get("golden_id") is None
         override.write_text("shadow")
         shadow = dati.azienda("greenhouse", "acme-b")
         assert shadow["golden_id"] == GOLDEN
-        assert shadow["open_jobs_count"] == 4
+        assert shadow["open_jobs_count"] == shadow["active_jobs"] == 4
+        assert shadow["trade_name"] == "Acme Golden"
+        assert shadow["legal_name"] == "Acme Legal"
+        assert shadow["primary_domain"] == "acme.com"
+        assert shadow["hq_country"] == "IT"
+        assert shadow["size_range"] == "1-10"
+        assert shadow["linkedin_url"] == "https://www.linkedin.com/company/acme"
+        assert shadow["lei"] == "LEI"
+        assert shadow["logo_url"] == "logo.png"
+        assert shadow["company"] == "Acme A"
+        assert shadow["domain"] == "acme-a.com"
+        assert shadow["logo"] == "Acme A.png"
         assert dati.azienda("workday", "acme-old")["golden_id"] == GOLDEN
         assert dati.azienda("workday", "quarantine-a")["company"] == "Quarantine A"
         assert dati.azienda("workday", "quarantine-b")["company"] == "Quarantine B"
-        assert dati.copertura()["aziende"]["country"] == 100.0
+        assert dati.copertura()["aziende"]["golden_id"] == 25.0
         assert dati.stima_export_aziende({"min_active_jobs": 4}) == 1
+        export_path = tmp_path / "shadow-export.jsonl.gz"
+        assert dati.scrivi_export_aziende({"min_active_jobs": 4}, str(export_path)) == 1
+        with gzip.open(export_path, "rt", encoding="utf-8") as source:
+            assert json.loads(source.readline())["open_jobs_count"] == 4
 
         replacement = tmp_path / "source-new.txt"
         replacement.write_text("compare")
         os.replace(replacement, override)
         monkeypatch.setattr(dati, "_azienda_shadow", lambda *args: (_ for _ in ()).throw(RuntimeError("compare")))
         assert dati.azienda("greenhouse", "acme-b") == legacy
-        assert dati.aziende({}, None, 50)[0]
+        assert dati.aziende({}, None, 50) == legacy_list
+        assert dati.copertura() == legacy_coverage
         override.write_text("legacy")
         assert dati.azienda("greenhouse", "acme-b") == legacy
+        assert dati.aziende({}, None, 50) == legacy_list
+        assert dati.copertura() == legacy_coverage
+        assert dati.stima_export_aziende({"min_active_jobs": 2}) == legacy_export_count
     finally:
         if dati._con is not None:
             dati._con.close()
@@ -199,3 +232,58 @@ def test_shadow_absent_or_empty_is_safe(tmp_path, monkeypatch):
         dati._con.close()
         dati._con = None
         dati._con_mtime = None
+
+
+def test_openapi_31_matches_runtime_additive_payloads(tmp_path, monkeypatch):
+    openapi = json.loads((Path(__file__).parents[1] / "vetrina" / "openapi.json").read_text())
+    assert openapi["openapi"] == "3.1.0"
+    properties = openapi["components"]["schemas"]["Company"]["properties"]
+    additive = {
+        "golden_id", "open_jobs_count", "trade_name", "legal_name", "primary_domain",
+        "hq_country", "size_range", "linkedin_url", "lei", "logo_url",
+    }
+    assert additive <= set(properties)
+    for field in additive:
+        assert "nullable" not in properties[field]
+        assert isinstance(properties[field]["type"], list)
+        assert "null" in properties[field]["type"]
+
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    projection = _projection(legacy_path)
+    db = _build_api_db(tmp_path, projection)
+    dati.apri(str(db))
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "shadow")
+    monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
+    try:
+        payloads = [
+            dati.azienda("greenhouse", "acme-b"),
+            dati.azienda("workday", "acme-old"),
+            dati.azienda("workday", "quarantine-a"),
+        ]
+        for payload in payloads:
+            assert payload is not None
+            assert isinstance(payload["open_jobs_count"], int)
+            assert payload["open_jobs_count"] == payload["active_jobs"]
+            for field, value in payload.items():
+                if field in properties and value is not None:
+                    expected = set(properties[field]["type"])
+                    if "string" in expected:
+                        assert isinstance(value, str), field
+                    if "integer" in expected:
+                        assert isinstance(value, int), field
+    finally:
+        dati._con.close()
+        dati._con = None
+        dati._con_mtime = None
+
+
+def test_nightly_shadow_is_ordered_and_non_fatal():
+    script = (Path(__file__).parents[1] / "deploy" / "ats-nightly.sh").read_text()
+    ponte = script.index("/opt/nivult/engine/deploy/ponte-ats.sh")
+    shadow = script.index("nivult.ats.company_shadow")
+    assert ponte < shadow
+    assert "nice -n 15 ionice -c3" in script
+    block = script[shadow:]
+    assert "AVVISO: company shadow non riuscito" in block
+    assert "systemd-run" not in block

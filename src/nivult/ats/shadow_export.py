@@ -30,9 +30,15 @@ def _minimal_row(tenant: dict[str, Any], golden: dict[str, Any]) -> dict[str, An
 
 
 def _coverage(rows: list[dict[str, Any]]) -> dict[str, float]:
-    fields = ("country", "industry", "employees", "size_range", "legal_name", "lei")
+    fields = (
+        "country", "domain", "website", "industry", "size_range", "employees",
+        "legal_name", "legal_form", "registration_id", "founded", "headquarters",
+        "description", "technologies", "top_skills", "locations", "external_urls",
+        "lei", "languages", "linkedin_url", "hq_country", "logo_url",
+        "primary_domain", "trade_name", "golden_id",
+    )
     return {
-        field: round(100 * sum(row.get(field) is not None for row in rows) / max(len(rows), 1), 1)
+        field: round(100 * sum(bool(row.get(field)) for row in rows) / max(len(rows), 1), 1)
         for field in fields
     }
 
@@ -63,6 +69,23 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     if not rows:
         return None
     legacy = _legacy_rows(legacy_path)
+    job_rows = conn.execute("""
+        SELECT DISTINCT COALESCE(o.merged_into,o.golden_id)::text AS golden_id,
+               a.id::text AS tenant_id,COALESCE(j.duplicate_key,j.id::text) AS job_key
+          FROM company_entity_members m
+          JOIN companies_golden o ON o.golden_id=m.golden_id
+          JOIN companies_golden g ON g.golden_id=COALESCE(o.merged_into,o.golden_id)
+          JOIN ats_companies a ON a.id=m.ats_company_id
+          JOIN ats_jobs j ON j.platform_id=a.platform_id AND j.slug=a.slug
+         WHERE j.expired_at IS NULL
+           AND ((o.status='active' AND g.status='active')
+                OR (o.status='merged' AND g.status='active'))
+    """).fetchall()
+    golden_job_keys = defaultdict(set)
+    tenant_job_keys = defaultdict(set)
+    for golden_id, tenant_id, job_key in job_rows:
+        golden_job_keys[golden_id].add(job_key)
+        tenant_job_keys[tenant_id].add(job_key)
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     quarantined = []
     for values in rows:
@@ -88,14 +111,20 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         if len(members) > 1:
             multi_tenant += 1
         for member in members:
-            member["jobs"] = int((member["legacy"] or {}).get("active_jobs") or 0)
+            member["jobs"] = len(tenant_job_keys.get(member["ats_company_id"], set()))
         primary = min(
             members, key=lambda member: (-member["jobs"], member["ats"], member["company_slug"])
         )
         row = deepcopy(primary["legacy"]) if primary["legacy"] else _minimal_row(primary, primary["golden"])
         row["golden_id"] = golden_id
-        row["open_jobs_count"] = sum(member["jobs"] for member in members)
+        row["open_jobs_count"] = len(golden_job_keys.get(golden_id, set()))
         row["active_jobs"] = row["open_jobs_count"]
+        golden = primary["golden"]
+        for field in (
+            "trade_name", "legal_name", "primary_domain", "hq_country",
+            "size_range", "linkedin_url", "lei", "logo_url",
+        ):
+            row[field] = golden.get(field)
         golden_rows.append(row)
         for member in members:
             covered.add((member["ats"], member["company_slug"]))
@@ -145,4 +174,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         "unmapped_legacy": unmapped,
         "aliases": len(aliases),
     }
-    return {"golden": golden_rows, "aliases": aliases, "summary": summary}
+    return {
+        "golden": golden_rows, "aliases": aliases, "summary": summary,
+        "coverage_shadow": shadow_coverage,
+    }

@@ -159,9 +159,11 @@ def _compare_sample() -> float:
 
 
 def _table_exists(table: str, cursor=None) -> bool:
-    target = cursor or _conn()
     try:
-        return target.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+        if cursor is None:
+            with _lock:
+                return _conn().execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+        return cursor.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
     except duckdb.CatalogException:
         return False
 
@@ -178,15 +180,16 @@ def _compare_shadow(kind: str, legacy, shadow_call) -> None:
         return
     started = time.monotonic()
     try:
-        cursor = _conn().cursor()
+        with _lock:
+            cursor = _conn().cursor()
         shadow = shadow_call(cursor)
         elapsed = time.monotonic() - started
         delta = {"kind": kind, "shadow_latency_s": round(elapsed, 4)}
-        if isinstance(legacy, dict) and isinstance(shadow, dict):
+        if isinstance(legacy, dict) or isinstance(shadow, dict):
             delta["presence"] = [legacy is not None, shadow is not None]
             for field in ("open_jobs_count", "golden_id"):
-                legacy_value = legacy.get(field)
-                shadow_value = shadow.get(field)
+                legacy_value = legacy.get(field) if isinstance(legacy, dict) else None
+                shadow_value = shadow.get(field) if isinstance(shadow, dict) else None
                 if legacy_value != shadow_value:
                     delta[field] = [legacy_value, shadow_value]
         elif isinstance(legacy, tuple) and isinstance(shadow, tuple):

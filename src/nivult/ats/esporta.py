@@ -599,7 +599,8 @@ def aziende(dsn: str, campione: int | None = None) -> int:
             ats=canon["ats"], company_slug=canon["company_slug"], company=company,
             country=country, domain=dominio, logo=r[5],
             source_type=classifica(canon["ats"], canon["company_slug"]),
-            active_jobs=canon["active_jobs"], employees=dip_best,
+            active_jobs=canon["active_jobs"], open_jobs_count=canon["active_jobs"],
+            employees=dip_best,
             employees_scope=dip_scope, employees_source=dip_da, industry=r[8],
             employees_legal_entity=e_reg, employees_legal_entity_band=r[9],
             employees_legal_entity_source=r[11], industry_source=r[12],
@@ -651,15 +652,15 @@ def aziende(dsn: str, campione: int | None = None) -> int:
     return n
 
 
-def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict]:
+def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict]:
     suffisso = "-campione" if campione else ""
     legacy_path = _ultimo_file(CARTELLA, "aziende-segnali" + suffisso)
     if not legacy_path:
-        return {}, {}
+        return {}, {}, {}
     with psycopg.connect(dsn, autocommit=True) as conn:
         projection = build_shadow_projection(conn, legacy_path)
     if projection is None:
-        return {}, {}
+        return {}, {}, {}
     names = {}
     for key, prefix in (("golden_companies", "aziende-golden"),
                         ("aliases", "aziende-aliases")):
@@ -669,7 +670,7 @@ def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, 
         count = len(projection["golden" if key == "golden_companies" else "aliases"])
         _chiudi(percorso, output, count)
         names[key] = os.path.basename(percorso)
-    return names, projection["summary"]
+    return names, projection["summary"], projection["coverage_shadow"]
 
 
 def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
@@ -680,12 +681,13 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         CARTELLA = staging
         n_jobs = attive(dsn, campione)
         n_aziende = aziende(dsn, campione)
-        extra_files, shadow_summary = proiezione_shadow(dsn, campione)
+        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn, campione)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
             manifest = json.load(f)
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
+            manifest["coverage_shadow"] = coverage_shadow
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
         pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
