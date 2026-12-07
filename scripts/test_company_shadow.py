@@ -389,6 +389,7 @@ def test_linked_scope_prefilters_orphan_domains(migrated, tmp_path, monkeypatch)
     }
     assert not any("orphan" in value for value in seen)
     report = json.loads(output.read_text())
+    assert report["golden"]["total"] == 50
     assert report["input"]["claims_by_source"]["company_domains"] == 105
     assert report["input"]["claims_by_source"]["pdl"] == 400
     domains_phase = next(
@@ -398,4 +399,55 @@ def test_linked_scope_prefilters_orphan_domains(migrated, tmp_path, monkeypatch)
     assert domains_phase["rows"] == 52
     with psycopg.connect(DSN, autocommit=True) as conn:
         assert set(_new_counts(conn).values()) == {0}
+        _clean(conn)
+
+
+def test_non_mergeable_domain_golden_unique_and_postgres_sync(migrated, tmp_path):
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        rows = [
+            (IDS[0], "direct-a", "Direct", "shared-platform.com", "direct"),
+            (IDS[1], "platform-a", "Platform A", "shared-platform.com", "aggregator"),
+            (IDS[2], "platform-b", "Platform B", "shared-platform.com", "aggregator"),
+            (IDS[3], "dirty\\", "Dirty", "ashby:theydo?embed=js\\", "direct"),
+        ]
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO ats_companies "
+                "(id, platform_id, slug, company_name, site_domain, country, source_type) "
+                "VALUES (%s, 'oracle', %s, %s, %s, 'IT', %s)",
+                rows,
+            )
+        conn.execute(
+            "INSERT INTO company_domains (id, domain, company_name, source) "
+            "VALUES (%s, 'shared-platform.com', 'Domain trade', 'fixture')",
+            [DOMAIN_ID],
+        )
+        conn.execute(
+            "INSERT INTO aziende_pdl "
+            "(dominio, pdl_id, nome, fondata, fascia, localita, regione, paese, settore, fonte) "
+            "VALUES ('shared-platform.com', 'pdl-shared', 'PDL trade', 2000, "
+            "'51-200', 'Milano', 'Lombardia', 'IT', 'Software', 'fixture')"
+        )
+    output = tmp_path / "unique.json"
+    assert main(["--ats-dsn", DSN, "--output", str(output)]) == 0
+    report = json.loads(output.read_text())
+    assert report["golden"]["total"] == 4
+    assert report["writes"]["golden"]["written"] == 4
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*), count(DISTINCT golden_id) FROM companies_golden"
+        ).fetchone() == (4, 4)
+        rows = conn.execute("""
+            SELECT canonical_key,trade_name FROM companies_golden
+            WHERE canonical_key LIKE 'tenant:oracle:platform-%'
+            ORDER BY canonical_key
+        """).fetchall()
+        assert rows == [
+            ("tenant:oracle:platform-a", "Platform A"),
+            ("tenant:oracle:platform-b", "Platform B"),
+        ]
+        assert conn.execute(
+            "SELECT count(*) FROM company_entity_members WHERE linked_at IS NULL"
+        ).fetchone()[0] == 0
         _clean(conn)

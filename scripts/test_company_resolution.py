@@ -178,6 +178,35 @@ def test_input_permutation_preserves_ids_and_rows():
     assert uuid.UUID(first.entities[0].golden_id).version == 5
 
 
+def test_non_mergeable_domains_have_unique_ids_and_claim_keys():
+    subjects = [
+        Subject("tenant:direct:acme", domain="HTTPS://WWW.EXAMPLE.COM/careers"),
+        Subject(
+            "tenant:platform:acme", domain="example.com", domain_policy="platform",
+            merge_allowed=False, entity_kind="platform",
+        ),
+        Subject(
+            "tenant:holding:acme", domain="example.com", domain_policy="holding",
+            merge_allowed=False, entity_kind="holding", lei=LEI_ONE,
+        ),
+    ]
+    first = resolve_subjects(subjects)
+    second = resolve_subjects(reversed(subjects))
+    assert first == second
+    assert len(first.entities) == 3
+    assert len({entity.golden_id for entity in first.entities}) == 3
+    by_subject = {
+        entity.subject_keys[0]: entity
+        for entity in first.entities
+    }
+    assert by_subject["tenant:direct:acme"].canonical_key == "domain:example.com"
+    assert by_subject["tenant:platform:acme"].canonical_key == "tenant:platform:acme"
+    assert by_subject["tenant:holding:acme"].canonical_key == f"lei:{LEI_ONE}"
+    assert "domain:example.com" in by_subject["tenant:direct:acme"].entity_keys
+    assert "domain:example.com" not in by_subject["tenant:platform:acme"].entity_keys
+    assert "domain:example.com" not in by_subject["tenant:holding:acme"].entity_keys
+
+
 def test_many_ats_members_map_to_one_golden():
     first_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, "ats-a"))
     second_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, "ats-b"))

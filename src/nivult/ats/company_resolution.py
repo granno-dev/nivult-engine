@@ -190,6 +190,14 @@ class _NormalizedSubject:
     evidence: dict[str, Any]
 
     @property
+    def domain_mergeable(self) -> bool:
+        return bool(
+            self.domain_key
+            and self.source.merge_allowed
+            and self.source.domain_policy == "normal"
+        )
+
+    @property
     def strong_keys(self) -> tuple[str, ...]:
         keys = []
         if self.lei:
@@ -204,7 +212,7 @@ class _NormalizedSubject:
     @property
     def all_keys(self) -> tuple[str, ...]:
         keys = [*self.strong_keys, self.source.subject_key, self.entity_key]
-        if self.domain_key:
+        if self.domain_mergeable:
             keys.append(self.domain_key)
         return tuple(sorted(set(keys)))
 
@@ -260,7 +268,13 @@ def _normalize_subject(subject: Subject) -> _NormalizedSubject:
         f"wikidata:{qid}" if qid else None,
         f"linkedin:{linkedin}" if linkedin else None,
     )
-    entity_key = d_key or next((key for key in strong if key), subject.subject_key)
+    domain_is_mergeable = bool(
+        d_key and subject.merge_allowed and subject.domain_policy == "normal"
+    )
+    entity_key = (
+        d_key if domain_is_mergeable
+        else next((key for key in strong if key), subject.subject_key)
+    )
     return _NormalizedSubject(
         source=subject,
         domain_key=d_key,
@@ -298,7 +312,7 @@ def _component_conflicts(component: list[_NormalizedSubject]) -> dict[str, Any]:
 
 
 def _canonical_key(component: list[_NormalizedSubject]) -> str:
-    domains = sorted({item.domain_key for item in component if item.domain_key})
+    domains = sorted({item.domain_key for item in component if item.domain_mergeable})
     if domains:
         return domains[0]
     for values in (
@@ -333,7 +347,7 @@ def resolve_subjects(subjects: Iterable[Subject]) -> ResolutionResult:
     dsu = _DisjointSet(len(normalized))
     by_key: dict[str, list[int]] = defaultdict(list)
     for index, item in enumerate(normalized):
-        if item.domain_key and item.source.merge_allowed and item.source.domain_policy == "normal":
+        if item.domain_mergeable:
             by_key[item.domain_key].append(index)
         for key in item.strong_keys:
             by_key[key].append(index)

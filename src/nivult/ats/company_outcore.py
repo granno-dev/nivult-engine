@@ -294,7 +294,15 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
       LEFT JOIN domain_lookup d ON d.raw_domain=COALESCE(s.site_domain,s.logo_domain)
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
     """
-    ats_entity = "COALESCE(d.domain_key, 'lei:' || ln.lei, 'tenant:' || s.platform_id || ':' || s.slug)"
+    ats_linkedin = _linkedin("s.linkedin_url")
+    ats_entity = f"""
+        COALESCE(
+          CASE WHEN COALESCE(s.source_type,'direct')='direct' THEN d.domain_key END,
+          'lei:' || ln.lei,
+          'linkedin:' || regexp_extract({ats_linkedin}, '/company/([^/]+)$', 1),
+          'tenant:' || s.platform_id || ':' || s.slug
+        )
+    """
     ats_values = [
         ("primary_domain", "replace(d.domain_key,'domain:','')"),
         ("trade_name", "s.company_name"), ("hq_country", "s.country"),
@@ -463,7 +471,7 @@ def _resolution(con, scope: str):
           LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
           LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
           WHERE d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)
-             OR ln.lei IN (SELECT lei FROM lei_norm WHERE lei IS NOT NULL)
+             OR ln.lei IN (SELECT lei FROM target_leis)
         """
     for row in _rows(con, domain_sql):
         subjects.append(Subject(
@@ -543,6 +551,16 @@ def _insert_batches(con, sql: str, rows, batch_size: int = 5000) -> None:
 
 
 def _insert_resolution(con, resolution) -> None:
+    seen = set()
+    duplicates = []
+    for entity in resolution.entities:
+        if entity.golden_id in seen and entity.golden_id not in duplicates:
+            duplicates.append(entity.golden_id)
+        seen.add(entity.golden_id)
+    if duplicates:
+        raise RuntimeError(
+            "resolution: golden_id duplicati: " + ", ".join(duplicates[:5])
+        )
     con.execute("""
         CREATE TABLE entities (
           golden_id UUID, canonical_key VARCHAR, status VARCHAR, entity_kind VARCHAR
@@ -722,11 +740,22 @@ def _create_golden(con, golden_batch_size: int = 50000) -> None:
             [NORMALIZATION_VERSION],
         )
         last_id = batch[-1][0]
+    duplicates = con.execute("""
+        SELECT golden_id,count(*) FROM companies_golden
+        GROUP BY golden_id HAVING count(*) > 1 LIMIT 5
+    """).fetchall()
+    if duplicates:
+        detail = ", ".join(f"{golden_id} ({count} righe)" for golden_id, count in duplicates)
+        raise RuntimeError("companies_golden: golden_id duplicati: " + detail)
     con.execute("DROP TABLE golden_winners")
     con.execute("""
         UPDATE members SET linked_at=COALESCE(
-          (SELECT built_at FROM companies_golden g WHERE g.golden_id=members.golden_id),
-          TIMESTAMP '1970-01-01')
+          companies_golden.built_at,TIMESTAMP '1970-01-01')
+        FROM companies_golden
+        WHERE members.golden_id=companies_golden.golden_id
+    """)
+    con.execute("""
+        UPDATE members SET linked_at=TIMESTAMP '1970-01-01' WHERE linked_at IS NULL
     """)
     con.execute("""
         UPDATE policies SET updated_at=COALESCE(
