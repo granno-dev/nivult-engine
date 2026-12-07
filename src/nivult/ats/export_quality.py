@@ -372,7 +372,8 @@ def _salva_manifest_precedente(destinazione: str, precedente: dict) -> None:
 
 
 def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_name: str,
-                         companies_name: str, manifest_name: str) -> dict:
+                         companies_name: str, manifest_name: str,
+                         extra_files: dict[str, str] | None = None) -> dict:
     jobs_path = os.path.join(staging, jobs_name)
     companies_path = os.path.join(staging, companies_name)
     technology_source = manifest.get("technology_source", "tecnologie_v1")
@@ -386,7 +387,8 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
         _salva_manifest_precedente(destinazione, precedente)
     spostati = []
     try:
-        for nome in (jobs_name, companies_name):
+        extra_files = extra_files or {}
+        for nome in (jobs_name, companies_name, *extra_files.values()):
             sorgente = os.path.join(staging, nome)
             if not os.path.isfile(sorgente) or os.path.getsize(sorgente) == 0:
                 raise InvariantError(f"file non pubblicabile: {nome}")
@@ -394,7 +396,8 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
             os.replace(sorgente, destinazione_file)
             spostati.append(destinazione_file)
         pronto = {k: v for k, v in manifest.items() if k != "_technology_catalog"}
-        pronto.update({"state": "ready", "files": {"jobs": jobs_name, "companies": companies_name},
+        files = {"jobs": jobs_name, "companies": companies_name, **extra_files}
+        pronto.update({"state": "ready", "files": files,
                        "invariants": invarianti, "coverage_guardrail": guardrail})
         tmp_manifest = os.path.join(destinazione, manifest_name + ".tmp")
         with open(tmp_manifest, "w", encoding="utf-8") as f:

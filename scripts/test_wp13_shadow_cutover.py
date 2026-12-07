@@ -1,0 +1,201 @@
+import gzip
+import json
+import os
+from pathlib import Path
+
+import duckdb
+
+from nivult.api_clienti import dati
+from nivult.api_clienti.aggiorna import costruisci
+from nivult.ats.shadow_export import build_shadow_projection
+
+GOLDEN = "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"
+MERGED = "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb"
+QUARANTINED = "cccccccc-cccc-5ccc-8ccc-cccccccccccc"
+
+
+def _write_jsonl(path: Path, rows):
+    with gzip.open(path, "wt", encoding="utf-8") as output:
+        for row in rows:
+            output.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+
+def _legacy_rows():
+    rows = []
+    for ats, slug, name, jobs in (
+        ("workday", "acme-a", "Acme A", 2),
+        ("greenhouse", "acme-b", "Acme B", 1),
+        ("workday", "acme-old", "Acme old", 1),
+        ("workday", "quarantine-a", "Quarantine A", 1),
+        ("workday", "quarantine-b", "Quarantine B", 1),
+        ("workday", "legacy-only", "Legacy only", 1),
+    ):
+        rows.append({
+            "ats": ats, "company_slug": slug, "company": name, "country": "IT",
+            "industry": "software", "employees": 100, "active_jobs": jobs,
+            "technologies": [], "size_range": "51-200", "legal_name": name,
+            "domain": slug + ".com", "website": slug + ".com", "logo": name + ".png",
+        })
+    return rows
+
+
+def _job(index, tenant):
+    return {
+        "id": f"job-{index}", "ats": tenant["ats"], "company_slug": tenant["company_slug"],
+        "company": tenant["company"], "country": "IT", "title": "Engineer",
+        "url": f"https://example.com/{index}", "posted_at": "2026-11-20T00:00:00+00:00",
+        "description": "A real description", "technologies": [], "active_jobs": 1,
+    }
+
+
+class _DuckConn:
+    def __init__(self, con, present=True):
+        self.con = con
+        self.present = present
+
+    def execute(self, sql, params=None):
+        if "to_regclass(" in sql:
+            value = "'companies_golden','company_entity_members'" if self.present else "NULL,NULL"
+            return self.con.execute("SELECT " + value)
+        if "SELECT count(*) FROM companies_golden" in sql:
+            return self.con.execute("SELECT 3")
+        return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
+
+
+def _projection(legacy_path):
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE ats_companies(id VARCHAR,platform_id VARCHAR,slug VARCHAR,company_name VARCHAR)")
+        con.execute("CREATE TABLE company_entity_members(ats_company_id VARCHAR,golden_id VARCHAR,link_status VARCHAR)")
+        con.execute("""
+            CREATE TABLE companies_golden(
+              golden_id VARCHAR,status VARCHAR,merged_into VARCHAR,primary_domain VARCHAR,
+              trade_name VARCHAR,legal_name VARCHAR,hq_country VARCHAR,industry VARCHAR,
+              headcount BIGINT,size_range VARCHAR,founded_date DATE,description VARCHAR,
+              linkedin_url VARCHAR,lei VARCHAR,logo_url VARCHAR,content_hash VARCHAR)
+        """)
+        legacy = _legacy_rows()
+        by_slug = {row["company_slug"]: row for row in legacy}
+        for slug, row in by_slug.items():
+            con.execute(
+                "INSERT INTO ats_companies VALUES (?,?,?,?)",
+                [slug, row["ats"], slug, row["company"]],
+            )
+        con.execute("INSERT INTO companies_golden VALUES (?, 'active', NULL, 'acme.com','Acme Golden','Acme Legal','IT','software',4,'1-10',NULL,'Description','https://www.linkedin.com/company/acme','LEI','logo.png','hash')", [GOLDEN])
+        con.execute("INSERT INTO companies_golden VALUES (?, 'merged', ?, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'merged-hash')", [MERGED, GOLDEN])
+        con.execute("INSERT INTO companies_golden VALUES (?, 'quarantined', NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'quarantined-hash')", [QUARANTINED])
+        for slug, golden, original, link in (
+            ("acme-a", GOLDEN, GOLDEN, "active"),
+            ("acme-b", GOLDEN, GOLDEN, "active"),
+            ("acme-old", MERGED, MERGED, "active"),
+            ("quarantine-a", QUARANTINED, QUARANTINED, "quarantined"),
+            ("quarantine-b", QUARANTINED, QUARANTINED, "quarantined"),
+        ):
+            con.execute("INSERT INTO company_entity_members VALUES (?,?,?)", [slug, golden, link])
+        return build_shadow_projection(_DuckConn(con), str(legacy_path))
+
+
+def _build_api_db(tmp_path, projection):
+    legacy = _legacy_rows()
+    jobs = []
+    for tenant in legacy:
+        for index in range(tenant["active_jobs"]):
+            jobs.append(_job(f"{tenant['company_slug']}-{index}", tenant))
+    _write_jsonl(tmp_path / "offerte-attive-2026-11-28.jsonl.gz", jobs)
+    _write_jsonl(tmp_path / "aziende-segnali-2026-11-28.jsonl.gz", legacy)
+    files = {
+        "jobs": "offerte-attive-2026-11-28.jsonl.gz",
+        "companies": "aziende-segnali-2026-11-28.jsonl.gz",
+    }
+    if projection:
+        _write_jsonl(tmp_path / "golden.jsonl.gz", projection["golden"])
+        _write_jsonl(tmp_path / "aliases.jsonl.gz", projection["aliases"])
+        files.update({"golden_companies": "golden.jsonl.gz", "aliases": "aliases.jsonl.gz"})
+    manifest = {
+        "state": "ready", "rows": len(jobs), "companies_rows": len(legacy),
+        "coverage_aziende": {"country": 100.0}, "coverage_shadow": {"country": 100.0},
+        "technology_source": "tecnologie_v1", "files": files,
+    }
+    (tmp_path / "manifest-ultimo.json").write_text(json.dumps(manifest))
+    db = tmp_path / "api.duckdb"
+    costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
+    return db
+
+
+def test_projection_multi_tenant_merged_quarantined_and_unmapped(tmp_path):
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    projection = _projection(legacy_path)
+    golden = next(row for row in projection["golden"] if row.get("golden_id") == GOLDEN)
+    assert golden["company_slug"] == "acme-a"
+    assert golden["open_jobs_count"] == 4
+    assert golden["active_jobs"] == 4
+    aliases = {(row["ats"], row["company_slug"]): row for row in projection["aliases"]}
+    for slug in ("acme-a", "acme-b", "acme-old"):
+        assert aliases[("workday" if slug != "acme-b" else "greenhouse", slug)]["golden_id"] == GOLDEN
+    assert aliases[("workday", "acme-old")]["target_company_slug"] == "acme-a"
+    quarantined = [row for row in projection["golden"] if row["company_slug"].startswith("quarantine-")]
+    assert len(quarantined) == 2
+    assert all(row["golden_id"] is None for row in quarantined)
+    assert projection["summary"]["multi_tenant"] == 1
+    assert projection["summary"]["quarantined"] == 1
+    assert projection["summary"]["open_jobs_delta"] == 0
+    assert projection["summary"]["unmapped_legacy"] == 1
+
+
+def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatch):
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    projection = _projection(legacy_path)
+    db = _build_api_db(tmp_path, projection)
+    dati.apri(str(db))
+    override = tmp_path / "source.txt"
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "legacy")
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE_FILE", str(override))
+    monkeypatch.setenv("NIVULT_COMPANY_COMPARE_SAMPLE", "1.0")
+    try:
+        override.write_text("legacy")
+        legacy = dati.azienda("greenhouse", "acme-b")
+        assert legacy["company"] == "Acme B"
+        assert legacy.get("golden_id") is None
+        override.write_text("shadow")
+        shadow = dati.azienda("greenhouse", "acme-b")
+        assert shadow["golden_id"] == GOLDEN
+        assert shadow["open_jobs_count"] == 4
+        assert dati.azienda("workday", "acme-old")["golden_id"] == GOLDEN
+        assert dati.azienda("workday", "quarantine-a")["company"] == "Quarantine A"
+        assert dati.azienda("workday", "quarantine-b")["company"] == "Quarantine B"
+        assert dati.copertura()["aziende"]["country"] == 100.0
+        assert dati.stima_export_aziende({"min_active_jobs": 4}) == 1
+
+        replacement = tmp_path / "source-new.txt"
+        replacement.write_text("compare")
+        os.replace(replacement, override)
+        monkeypatch.setattr(dati, "_azienda_shadow", lambda *args: (_ for _ in ()).throw(RuntimeError("compare")))
+        assert dati.azienda("greenhouse", "acme-b") == legacy
+        assert dati.aziende({}, None, 50)[0]
+        override.write_text("legacy")
+        assert dati.azienda("greenhouse", "acme-b") == legacy
+    finally:
+        if dati._con is not None:
+            dati._con.close()
+        dati._con = None
+        dati._con_mtime = None
+
+
+def test_shadow_absent_or_empty_is_safe(tmp_path, monkeypatch):
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    with duckdb.connect() as con:
+        assert build_shadow_projection(_DuckConn(con, present=False), str(legacy_path)) is None
+    db = _build_api_db(tmp_path, None)
+    dati.apri(str(db))
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "shadow")
+    monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
+    try:
+        assert dati.azienda("greenhouse", "acme-b")["company"] == "Acme B"
+        assert dati.copertura()["aziende"]["country"] == 100.0
+        assert dati.stima_export_aziende({"min_active_jobs": 1}) == 6
+    finally:
+        dati._con.close()
+        dati._con = None
+        dati._con_mtime = None

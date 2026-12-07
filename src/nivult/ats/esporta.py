@@ -56,6 +56,7 @@ from nivult.ats.normalizzazione import (
     titolo_pubblico,
 )
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
+from nivult.ats.shadow_export import build_shadow_projection
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL, classifica
 from nivult.ats.tech_projection import (
     carica_proiezione_sicura,
@@ -650,6 +651,27 @@ def aziende(dsn: str, campione: int | None = None) -> int:
     return n
 
 
+def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict]:
+    suffisso = "-campione" if campione else ""
+    legacy_path = _ultimo_file(CARTELLA, "aziende-segnali" + suffisso)
+    if not legacy_path:
+        return {}, {}
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        projection = build_shadow_projection(conn, legacy_path)
+    if projection is None:
+        return {}, {}
+    names = {}
+    for key, prefix in (("golden_companies", "aziende-golden"),
+                        ("aliases", "aziende-aliases")):
+        percorso, output = _apri(prefix + suffisso)
+        for row in projection["golden" if key == "golden_companies" else "aliases"]:
+            output.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        count = len(projection["golden" if key == "golden_companies" else "aliases"])
+        _chiudi(percorso, output, count)
+        names[key] = os.path.basename(percorso)
+    return names, projection["summary"]
+
+
 def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     global CARTELLA
     radice = CARTELLA
@@ -658,13 +680,17 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         CARTELLA = staging
         n_jobs = attive(dsn, campione)
         n_aziende = aziende(dsn, campione)
+        extra_files, shadow_summary = proiezione_shadow(dsn, campione)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
             manifest = json.load(f)
+        if shadow_summary:
+            manifest["legacy_vs_shadow"] = shadow_summary
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
         pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
-                             os.path.basename(companies_path), nome_manifest)
+                             os.path.basename(companies_path), nome_manifest,
+                             extra_files=extra_files)
         return n_jobs, n_aziende
     finally:
         CARTELLA = radice

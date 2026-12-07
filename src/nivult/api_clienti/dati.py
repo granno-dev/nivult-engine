@@ -31,6 +31,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -100,6 +101,114 @@ _lock_conn = threading.Lock()
 # duckdb-python: una connessione NON e' thread-safe. Il lock serializza
 # le query dell'API; una scansione filtrata su 800k righe di colonnare
 # si misura in millisecondi, quindi il collo di bottiglia e' altrove.
+
+_SOURCE_MODES = {"legacy", "compare", "shadow"}
+_source_file_signature = None
+_source_file_mode = None
+
+
+def _env_source() -> str:
+    value = os.environ.get("NIVULT_COMPANY_SOURCE", "legacy").strip().lower()
+    if value not in _SOURCE_MODES:
+        log.warning("NIVULT_COMPANY_SOURCE non valida: %r; uso legacy", value)
+        return "legacy"
+    return value
+
+
+def _file_source() -> str | None:
+    global _source_file_signature, _source_file_mode
+    path = os.environ.get("NIVULT_COMPANY_SOURCE_FILE")
+    if not path:
+        _source_file_signature = None
+        _source_file_mode = None
+        return None
+    try:
+        stat = os.stat(path)
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        if _source_file_signature is not None:
+            log.warning("company source file non leggibile: %s; uso env/default", path)
+        _source_file_signature = None
+        _source_file_mode = None
+        return None
+    if signature != _source_file_signature:
+        try:
+            with open(path, encoding="utf-8") as source:
+                value = source.read().strip().lower()
+        except OSError:
+            value = ""
+        if value in _SOURCE_MODES:
+            _source_file_mode = value
+        else:
+            _source_file_mode = None
+            log.warning("company source file non valido; uso env/default")
+        _source_file_signature = signature
+    return _source_file_mode
+
+
+def company_source() -> str:
+    return _file_source() or _env_source()
+
+
+def _compare_sample() -> float:
+    try:
+        return min(1.0, max(0.0, float(os.environ.get(
+            "NIVULT_COMPANY_COMPARE_SAMPLE", "1.0"))))
+    except ValueError:
+        return 1.0
+
+
+def _table_exists(table: str, cursor=None) -> bool:
+    target = cursor or _conn()
+    try:
+        return target.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+    except duckdb.CatalogException:
+        return False
+
+
+def _shadow_table(table: str, cursor=None) -> str:
+    if _table_exists(table, cursor):
+        return table
+    log.warning("tabella %s assente; fallback legacy", table)
+    return "copertura" if table == "copertura_shadow" else "aziende"
+
+
+def _compare_shadow(kind: str, legacy, shadow_call) -> None:
+    if random.random() > _compare_sample():
+        return
+    started = time.monotonic()
+    try:
+        cursor = _conn().cursor()
+        shadow = shadow_call(cursor)
+        elapsed = time.monotonic() - started
+        delta = {"kind": kind, "shadow_latency_s": round(elapsed, 4)}
+        if isinstance(legacy, dict) and isinstance(shadow, dict):
+            delta["presence"] = [legacy is not None, shadow is not None]
+            for field in ("open_jobs_count", "golden_id"):
+                legacy_value = legacy.get(field)
+                shadow_value = shadow.get(field)
+                if legacy_value != shadow_value:
+                    delta[field] = [legacy_value, shadow_value]
+        elif isinstance(legacy, tuple) and isinstance(shadow, tuple):
+            legacy_rows = legacy[0]
+            shadow_rows = shadow[0]
+            delta["rows"] = [len(legacy_rows), len(shadow_rows)]
+            legacy_jobs = sum(int(row.get("open_jobs_count") or row.get("active_jobs") or 0)
+                              for row in legacy_rows)
+            shadow_jobs = sum(int(row.get("open_jobs_count") or row.get("active_jobs") or 0)
+                              for row in shadow_rows)
+            if legacy_jobs != shadow_jobs:
+                delta["open_jobs_count"] = [legacy_jobs, shadow_jobs]
+        elif legacy != shadow:
+            delta["different"] = True
+        if delta.get("different") or len(delta) > 3:
+            log.info("company compare: %s", delta)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("company compare %s fallito: %s", kind, exc)
+
+
+def _company_table(mode: str) -> str:
+    return _shadow_table("aziende_golden") if mode == "shadow" else "aziende"
 
 
 def _conn() -> duckdb.DuckDBPyConnection:
@@ -213,11 +322,14 @@ def _leggi_cursore(cursore: str) -> list:
 
 
 def _pagina(sql: str, par: dict, limite: int,
-            chiave_di) -> tuple[list[dict], str | None]:
+            chiave_di, cursor=None) -> tuple[list[dict], str | None]:
     """Esegue chiedendo UNA riga in piu': se arriva, esiste la pagina
     dopo e il cursore punta all'ultima riga restituita."""
-    with _lock:
-        righe = _conn().execute(sql, par).fetchall()
+    if cursor is None:
+        with _lock:
+            righe = _conn().execute(sql, par).fetchall()
+    else:
+        righe = cursor.execute(sql, par).fetchall()
     prossimo = None
     if len(righe) > limite:
         righe = righe[:limite]
@@ -668,11 +780,24 @@ def _dove_export_aziende(filtri: dict) -> tuple[str, dict]:
     return " AND ".join(dove), par
 
 
-def stima_export_aziende(filtri: dict) -> int:
+def _stima_export_aziende(filtri: dict, tabella: str = "aziende", cursor=None) -> int:
     dove, par = _dove_export_aziende(filtri)
-    with _lock:
-        return _conn().execute(
-            f"SELECT count(*) FROM aziende WHERE {dove}", par).fetchone()[0]
+    if cursor is None:
+        with _lock:
+            return _conn().execute(
+                f"SELECT count(*) FROM {tabella} WHERE {dove}", par).fetchone()[0]
+    return cursor.execute(f"SELECT count(*) FROM {tabella} WHERE {dove}", par).fetchone()[0]
+
+
+def stima_export_aziende(filtri: dict) -> int:
+    mode = company_source()
+    if mode == "shadow":
+        return _stima_export_aziende(filtri, _company_table(mode))
+    legacy = _stima_export_aziende(filtri)
+    if mode == "compare":
+        _compare_shadow("companies_export_count", legacy, lambda cursor:
+            _stima_export_aziende(filtri, _shadow_table("aziende_golden", cursor), cursor))
+    return legacy
 
 
 def scrivi_export_aziende(filtri: dict, percorso: str,
@@ -683,7 +808,13 @@ def scrivi_export_aziende(filtri: dict, percorso: str,
     ordine = ("TRY_CAST(raw->>'jobs_posted_30d' AS INTEGER) DESC NULLS LAST, "
               "TRY_CAST(raw->>'active_jobs' AS INTEGER) DESC NULLS LAST, "
               "ats, company_slug")
-    return _scrivi_export("aziende", dove, par, percorso, tetto, ordine)
+    mode = company_source()
+    tabella = _company_table(mode)
+    if mode == "compare":
+        legacy_count = _stima_export_aziende(filtri)
+        _compare_shadow("companies_export", legacy_count, lambda cursor:
+            _stima_export_aziende(filtri, _shadow_table("aziende_golden", cursor), cursor))
+    return _scrivi_export(tabella, dove, par, percorso, tetto, ordine)
 
 
 def _scrivi_export(tabella: str, dove: str, par: dict, percorso: str,
@@ -758,9 +889,10 @@ def cerca_aziende_portale(filtri: dict, cursore: str | None,
             dove.append("(employees IS NULL OR employees < $emp"
                         " OR (employees = $emp AND (ats > $c_ats"
                         "     OR (ats = $c_ats AND company_slug > $c_slug))))")
+    tabella = _company_table(company_source())
     with _lock:
         totale = _conn().execute(
-            f"SELECT count(*) FROM aziende WHERE {' AND '.join(dove)}",
+            f"SELECT count(*) FROM {tabella} WHERE {' AND '.join(dove)}",
             par).fetchone()[0]
         righe = _conn().execute(
             f"""SELECT ats, company, country, industry, employees,
@@ -771,7 +903,7 @@ def cerca_aziende_portale(filtri: dict, cursore: str | None,
                        TRY_CAST(raw->>'jobs_posted_30d' AS INTEGER),
                        CAST(raw->'languages' AS VARCHAR[]) AS languages,
                        raw->>'source_type'
-                  FROM aziende
+                  FROM {tabella}
                  WHERE {' AND '.join(dove)}
                  ORDER BY employees DESC NULLS LAST, ats, company_slug
                  LIMIT {limite + 1}""", par).fetchall()
@@ -1067,8 +1199,8 @@ def cerca_chiuse_portale(filtri: dict, cursore: str | None,
              for r in righe], prossimo, totale)
 
 
-def aziende(filtri: dict, cursore: str | None,
-            limite: int) -> tuple[list[dict], str | None]:
+def _aziende(filtri: dict, cursore: str | None, limite: int,
+             tabella: str = "aziende", cursor=None) -> tuple[list[dict], str | None]:
     filtri = filtri or {}
     limite = _limite(limite)
     dove = ["TRUE"]
@@ -1099,26 +1231,69 @@ def aziende(filtri: dict, cursore: str | None,
             dove.append("company IS NULL AND (ats > $a"
                         " OR (ats = $a AND company_slug > $s))")
         else:
-            # company NULL ordinano in fondo: dopo una riga col nome ci
-            # sono anche TUTTE le senza nome, qualunque sia il cursore
             dove.append("(company IS NULL OR company > $c"
                         " OR (company = $c AND (ats > $a"
                         "     OR (ats = $a AND company_slug > $s))))")
     sql = f"""SELECT raw, company, ats, company_slug
-                FROM aziende
+                FROM {tabella}
                WHERE {' AND '.join(dove)}
                ORDER BY company, ats, company_slug
                LIMIT {limite + 1}"""
-    return _pagina(sql, par, limite, lambda r: [r[1], r[2], r[3]])
+    return _pagina(sql, par, limite, lambda r: [r[1], r[2], r[3]], cursor=cursor)
 
 
-def azienda(piattaforma: str, slug: str) -> dict | None:
+def aziende(filtri: dict, cursore: str | None,
+            limite: int) -> tuple[list[dict], str | None]:
+    mode = company_source()
+    if mode == "shadow":
+        return _aziende(filtri, cursore, limite, _company_table(mode))
+    legacy = _aziende(filtri, cursore, limite)
+    if mode == "compare":
+        _compare_shadow("companies", legacy, lambda cursor: _aziende(
+            filtri, cursore, limite, _shadow_table("aziende_golden", cursor), cursor))
+    return legacy
+
+
+def _azienda_legacy(piattaforma: str, slug: str) -> dict | None:
     with _lock:
         r = _conn().execute(
             "SELECT raw FROM aziende"
             " WHERE ats = $ats AND company_slug = $slug LIMIT 1",
             {"ats": piattaforma, "slug": slug}).fetchone()
     return _senza_pii(json.loads(r[0])) if r else None
+
+
+def _azienda_shadow(piattaforma: str, slug: str, cursor=None) -> dict | None:
+    target = cursor or _conn()
+    if not _table_exists("aziende_golden", target):
+        raise ValueError("aziende_golden assente")
+    r = target.execute(
+        "SELECT raw FROM aziende_golden WHERE ats=$ats AND company_slug=$slug LIMIT 1",
+        {"ats": piattaforma, "slug": slug}).fetchone()
+    if r is None and _table_exists("aziende_aliases", target):
+        alias = target.execute(
+            "SELECT target_ats,target_company_slug FROM aziende_aliases "
+            "WHERE ats=$ats AND company_slug=$slug LIMIT 1",
+            {"ats": piattaforma, "slug": slug}).fetchone()
+        if alias:
+            r = target.execute(
+                "SELECT raw FROM aziende_golden WHERE ats=$ats AND company_slug=$slug LIMIT 1",
+                {"ats": alias[0], "slug": alias[1]}).fetchone()
+    return _senza_pii(json.loads(r[0])) if r else None
+
+
+def azienda(piattaforma: str, slug: str) -> dict | None:
+    mode = company_source()
+    if mode == "shadow":
+        if not _table_exists("aziende_golden"):
+            log.warning("aziende_golden assente; fallback legacy")
+            return _azienda_legacy(piattaforma, slug)
+        return _azienda_shadow(piattaforma, slug)
+    legacy = _azienda_legacy(piattaforma, slug)
+    if mode == "compare":
+        _compare_shadow("company", legacy, lambda cursor: _azienda_shadow(
+            piattaforma, slug, cursor))
+    return legacy
 
 
 _CATALOGO_CAMPI = {
@@ -1522,21 +1697,34 @@ def cambiamenti(da: str, cursore: str | None,
     return _pagina(sql, par, limite, lambda r: [_iso(r[1]), r[2]])
 
 
-def copertura() -> dict:
-    """I fill-rate dichiarati dal manifest dell'export.
-
-    Forma: {campo: pct} per le offerte, piu' la chiave "aziende" col
-    fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
-    nemmeno leggendo un DuckDB generato prima della loro rimozione."""
-    with _lock:
-        righe = _conn().execute(
-            "SELECT chiave, valore FROM copertura").fetchall()
+def _copertura(tabella: str = "copertura", cursor=None) -> dict:
+    if cursor is None:
+        with _lock:
+            righe = _conn().execute(f"SELECT chiave, valore FROM {tabella}").fetchall()
+    else:
+        righe = cursor.execute(f"SELECT chiave, valore FROM {tabella}").fetchall()
     out = {k: v for k, v in righe
            if not k.startswith("az:") and k not in {"contact_email", "recruiter"}}
     az = {k[3:]: v for k, v in righe if k.startswith("az:")}
     if az:
         out["aziende"] = az
     return out
+
+
+def copertura() -> dict:
+    """I fill-rate dichiarati dal manifest dell'export.
+
+    Forma: {campo: pct} per le offerte, piu' la chiave "aziende" col
+    fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
+    nemmeno leggendo un DuckDB generato prima della loro rimozione."""
+    mode = company_source()
+    if mode == "shadow":
+        return _copertura(_shadow_table("copertura_shadow"))
+    legacy = _copertura()
+    if mode == "compare":
+        _compare_shadow("coverage", legacy, lambda cursor: _copertura(
+            _shadow_table("copertura_shadow", cursor), cursor))
+    return legacy
 
 
 def stato_export() -> dict:

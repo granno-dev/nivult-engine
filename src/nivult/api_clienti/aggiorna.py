@@ -109,11 +109,18 @@ def _crea_tabelle(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""CREATE TABLE aziende(
         ats VARCHAR, company_slug VARCHAR, company VARCHAR, country VARCHAR,
         industry VARCHAR, employees BIGINT, technologies VARCHAR[], raw VARCHAR)""")
+    con.execute("""CREATE TABLE aziende_golden(
+        ats VARCHAR, company_slug VARCHAR, company VARCHAR, country VARCHAR,
+        industry VARCHAR, employees BIGINT, technologies VARCHAR[], raw VARCHAR)""")
+    con.execute("""CREATE TABLE aziende_aliases(
+        ats VARCHAR, company_slug VARCHAR, target_ats VARCHAR,
+        target_company_slug VARCHAR, golden_id VARCHAR, raw VARCHAR)""")
     # t: l'istante dell'evento (first_seen per le new, closed_at per le
     # closed) — la chiave di ordinamento del delta feed
     con.execute("CREATE TABLE flusso(t TIMESTAMP, id VARCHAR, event VARCHAR,"
                 " raw VARCHAR)")
     con.execute("CREATE TABLE copertura(chiave VARCHAR, valore DOUBLE)")
+    con.execute("CREATE TABLE copertura_shadow(chiave VARCHAR, valore DOUBLE)")
     con.execute("CREATE TABLE meta(chiave VARCHAR, valore VARCHAR)")
 
 
@@ -173,6 +180,10 @@ _COLONNE_AZIENDE = (
     # in colonna i nomi soli (servono al filtro); il resto resta in raw
     ("technologies", 'list_transform("technologies", lambda x: x.technology)',
      ("technologies",)),
+)
+_COLONNE_ALIASES = tuple(
+    (name, f'"{name}"', (name,))
+    for name in ("ats", "company_slug", "target_ats", "target_company_slug", "golden_id")
 )
 # (nome colonna, espressione SQL o callable(set_sorgente)->SQL, colonne
 # della sorgente che servono): se NESSUNA delle colonne servite esiste nel
@@ -287,6 +298,10 @@ def _carica_copertura(con: duckdb.DuckDBPyConnection, manifest: dict) -> dict:
     if copertura_az:
         con.executemany("INSERT INTO copertura VALUES (?, ?)",
                         [("az:" + k, float(v)) for k, v in copertura_az.items()])
+    copertura_shadow = manifest.get("coverage_shadow") or {}
+    if copertura_shadow:
+        con.executemany("INSERT INTO copertura_shadow VALUES (?, ?)",
+                        [("az:" + k, float(v)) for k, v in copertura_shadow.items()])
     return manifest
 
 
@@ -370,6 +385,18 @@ def _sorgenti_export(cartella: str) -> tuple[str | None, str | None, dict]:
         log.warning("manifest ready con file assenti o vuoti: cerco una coppia valida")
     offerte, aziende = _ultima_coppia_valida(cartella)
     return offerte, aziende, {}
+
+
+def _file_manifest(cartella: str, manifest: dict, chiave: str) -> str | None:
+    if manifest.get("state") != "ready":
+        return None
+    nome = (manifest.get("files") or {}).get(chiave)
+    if not nome:
+        return None
+    if os.path.basename(nome) != nome:
+        raise ValueError("nome file non sicuro nel manifest")
+    percorso = os.path.join(cartella, nome)
+    return percorso if _file_valido(percorso) else None
 
 
 def _prepara_tech_actual(con: duckdb.DuckDBPyConnection, *,
@@ -504,6 +531,12 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                                        _COLONNE_OFFERTE) if f_offerte else 0
             n_aziende = _carica_nativa(con, f_aziende, "aziende",
                                        _COLONNE_AZIENDE) if f_aziende else 0
+            f_golden = _file_manifest(cartella, manifest, "golden_companies")
+            f_aliases = _file_manifest(cartella, manifest, "aliases")
+            n_golden = (_carica_nativa(con, f_golden, "aziende_golden", _COLONNE_AZIENDE)
+                        if f_golden else 0)
+            n_aliases = (_carica_nativa(con, f_aliases, "aziende_aliases", _COLONNE_ALIASES)
+                         if f_aliases else 0)
             con.execute("CHECKPOINT")
             con.close()
             con = duckdb.connect(tmp)
@@ -534,6 +567,8 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 "data_export": data_export or "",
                 "offerte": n_offerte,
                 "aziende": n_aziende,
+                "aziende_golden": n_golden,
+                "aziende_aliases": n_aliases,
                 "flusso": n_flusso,
                 "flusso_giorni": flusso_giorni,
                 "flusso_dal": inizio_flusso.isoformat(),
