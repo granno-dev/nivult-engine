@@ -4,12 +4,15 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import psycopg
+
+from nivult.domain_guard import normalize_source_host
 
 from .company_claims import (
     NORMALIZATION_VERSION,
@@ -30,7 +33,7 @@ from .company_sync import sync_build_csv
 
 def _csv(path: str) -> str:
     escaped = path.replace("'", "''")
-    return f"read_csv('{escaped}', header=true, all_varchar=true)"
+    return f"read_csv('{escaped}', header=true, all_varchar=true, quote='\"', escape='\"')"
 
 
 def _create_uuid5(con) -> None:
@@ -45,21 +48,99 @@ def _create_uuid5(con) -> None:
               WHEN 'c' THEN '8' WHEN 'd' THEN '9' WHEN 'e' THEN 'a' ELSE 'b'
             END || substr(h,18,3) || '-' || substr(h,21,12)
           FROM (SELECT sha1(unhex('6f3f52f481b15e62b9b1924fb72c6370') ||
-                              CAST(value AS BLOB)) h)
+                              encode(value)) h)
         )
     """)
 
 
-def _create_lookups(con, paths: dict[str, str]) -> None:
-    union_domains = f"""
-        SELECT COALESCE(site_domain, logo_domain) AS raw_domain FROM {_csv(paths['ats_companies'])}
-        UNION ALL SELECT domain FROM {_csv(paths['company_domains'])}
-        UNION ALL SELECT dominio FROM {_csv(paths['aziende_pdl'])}
-        UNION ALL SELECT website FROM {_csv(paths['aziende_registro'])}
-        UNION ALL SELECT website FROM {_csv(paths['organizations'])}
-        UNION ALL SELECT dominio FROM {_csv(paths['bilanci'])}
+def _host_matches_targets(host: str | None, targets: set[str]) -> bool:
+    if host is None:
+        return False
+    while True:
+        if host in targets:
+            return True
+        if "." not in host:
+            return False
+        host = host.split(".", 1)[1]
+
+
+def _append_linked_domains(con) -> None:
+    targets = {
+        row[0] for row in con.execute("SELECT domain FROM target_domains").fetchall()
+    }
+    union_domains = """
+        SELECT domain AS raw_domain FROM src_company_domains
+        UNION ALL SELECT dominio FROM src_aziende_pdl
+        UNION ALL SELECT website FROM src_organizations
+        UNION ALL SELECT dominio FROM src_bilanci
     """
-    create_domain_lookup(con, union_domains)
+    cursor = con.cursor().execute(f"""
+        SELECT DISTINCT raw_domain FROM ({union_domains}) AS source
+        WHERE raw_domain IS NOT NULL AND trim(raw_domain) <> ''
+    """)
+    configured_temp = con.execute(
+        "SELECT value FROM duckdb_settings() WHERE name='temp_directory'"
+    ).fetchone()[0]
+    with tempfile.TemporaryDirectory(
+        prefix="nivult-linked-domains-", dir=configured_temp or None
+    ) as directory:
+        path = Path(directory) / "candidates.csv"
+        with path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("raw_domain",))
+            while True:
+                batch = cursor.fetchmany(5000)
+                if not batch:
+                    break
+                for (raw,) in batch:
+                    if _host_matches_targets(normalize_source_host(raw), targets):
+                        writer.writerow((raw,))
+        strong_domains = """
+            SELECT s.domain AS raw_domain FROM src_company_domains s
+            JOIN lei_norm ln ON ln.raw_lei=s.lei
+            WHERE ln.lei IN (SELECT lei FROM target_leis)
+            UNION ALL
+            SELECT website AS raw_domain FROM src_aziende_registro
+            WHERE company_id IN (SELECT company_id FROM src_ats_companies)
+            UNION ALL
+            SELECT s.dominio AS raw_domain FROM src_bilanci s
+            JOIN lei_norm ln ON ln.raw_lei=s.lei
+            WHERE ln.lei IN (SELECT lei FROM target_leis)
+        """
+        candidates = f"""
+            SELECT raw_domain FROM read_csv(
+              '{str(path).replace("'", "''")}', header=true, all_varchar=true,
+              quote='"', escape='"'
+            )
+            UNION ALL {strong_domains}
+        """
+        create_domain_lookup(con, f"""
+            SELECT raw_domain FROM ({candidates}) AS candidates
+            WHERE NOT EXISTS (
+              SELECT 1 FROM domain_lookup existing
+              WHERE existing.raw_domain=candidates.raw_domain
+            )
+        """, table="linked_domain_lookup")
+    con.execute("INSERT INTO domain_lookup SELECT * FROM linked_domain_lookup")
+    con.execute("DROP TABLE linked_domain_lookup")
+
+
+def _create_lookups(con, scope: str) -> None:
+    ats_domains = """
+        SELECT COALESCE(site_domain, logo_domain) AS raw_domain FROM src_ats_companies
+    """
+    if scope == "ats-linked":
+        create_domain_lookup(con, ats_domains)
+    else:
+        union_domains = f"""
+            {ats_domains}
+            UNION ALL SELECT domain FROM src_company_domains
+            UNION ALL SELECT dominio FROM src_aziende_pdl
+            UNION ALL SELECT website FROM src_aziende_registro
+            UNION ALL SELECT website FROM src_organizations
+            UNION ALL SELECT dominio FROM src_bilanci
+        """
+        create_domain_lookup(con, union_domains)
     con.create_function(
         "nivult_lei_valid", normalize_lei, parameters=["VARCHAR"],
         return_type=str, null_handling="SPECIAL",
@@ -74,6 +155,22 @@ def _create_lookups(con, paths: dict[str, str]) -> None:
             UNION ALL SELECT lei FROM src_bilanci
           ) AS raw WHERE raw_lei IS NOT NULL
     """)
+    con.execute("""
+        CREATE TABLE target_domains AS
+        SELECT DISTINCT replace(d.domain_key, 'domain:', '') AS domain
+          FROM src_ats_companies a
+          JOIN domain_lookup d
+            ON d.raw_domain = COALESCE(a.site_domain, a.logo_domain)
+         WHERE d.domain_key IS NOT NULL
+    """)
+    con.execute("""
+        CREATE TABLE target_leis AS
+        SELECT DISTINCT ln.lei FROM src_ats_companies a
+        JOIN lei_norm ln ON ln.raw_lei=a.lei
+        WHERE ln.lei IS NOT NULL
+    """)
+    if scope == "ats-linked":
+        _append_linked_domains(con)
     con.create_function(
         "nivult_registry_valid", normalize_registry_key, parameters=["VARCHAR", "VARCHAR"],
         return_type=str, null_handling="SPECIAL",
@@ -84,14 +181,6 @@ def _create_lookups(con, paths: dict[str, str]) -> None:
                nivult_registry_valid(country, registro_id) AS registry_key
           FROM src_aziende_registro
          WHERE country IS NOT NULL AND registro_id IS NOT NULL
-    """)
-    con.execute("""
-        CREATE TABLE target_domains AS
-        SELECT DISTINCT replace(d.domain_key, 'domain:', '') AS domain
-          FROM src_ats_companies a
-          JOIN domain_lookup d
-            ON d.raw_domain = COALESCE(a.site_domain, a.logo_domain)
-         WHERE d.domain_key IS NOT NULL
     """)
 
 
@@ -194,11 +283,11 @@ def _write_claims(
 def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
     for name, path in paths.items():
         con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
-    _create_lookups(con, paths)
+    _create_lookups(con, scope)
     if log:
         log("domains", con.execute("SELECT count(*) FROM domain_lookup").fetchone()[0])
     linked_domain = "d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
-    linked_lei = "s.lei IN (SELECT lei FROM lei_norm WHERE lei IS NOT NULL)"
+    linked_lei = "ln.lei IN (SELECT lei FROM target_leis)"
     linked_scope = f"({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else "TRUE"
     ats_from = """
       src_ats_companies s
@@ -446,7 +535,10 @@ def _insert_batches(con, sql: str, rows, batch_size: int = 5000) -> None:
     escaped = str(path).replace("'", "''")
     con.execute(f"""
         INSERT INTO {table}
-        SELECT * FROM read_csv('{escaped}', header=false, all_varchar=true, nullstr='\\N')
+        SELECT * FROM read_csv(
+          '{escaped}', header=false, all_varchar=true,
+          quote='"', escape='"', nullstr='\\N'
+        )
     """)
 
 

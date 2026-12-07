@@ -1,10 +1,12 @@
 """Claim aziendali tipizzate e connettori a snapshot locali."""
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import hashlib
 import json
 import re
+import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -312,7 +314,7 @@ def iter_snapshot_rows(
     if name.endswith(".parquet"):
         relation = "read_parquet(?)"
     elif name.endswith((".csv", ".csv.gz", ".tsv", ".tsv.gz")):
-        relation = "read_csv(?, header=true, all_varchar=true)"
+        relation = "read_csv(?, header=true, all_varchar=true, quote='\"', escape='\"')"
     elif name.endswith((".jsonl", ".ndjson", ".jsonl.gz", ".ndjson.gz")):
         relation = "read_json(?, format='newline_delimited')"
     else:
@@ -342,24 +344,35 @@ def create_domain_lookup(
     con, distinct_values_sql: str, table: str = "domain_lookup", *, batch_size: int = 1000,
 ) -> int:
     _identifier(table)
-    con.execute(
-        f"CREATE TABLE {table} (raw_domain VARCHAR, domain_key VARCHAR, evidence JSON)"
-    )
     cursor = con.cursor().execute(
         f"SELECT DISTINCT raw_domain FROM ({distinct_values_sql}) AS values_to_check "
         "WHERE raw_domain IS NOT NULL AND trim(raw_domain) <> ''"
     )
-    count = 0
-    while True:
-        batch = cursor.fetchmany(batch_size)
-        if not batch:
-            break
-        values = []
-        for (raw,) in batch:
-            key, evidence = domain_key(raw)
-            values.append((raw, key, _canonical_json(evidence)))
-        con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?)", values)
-        count += len(values)
+    configured_temp = con.execute(
+        "SELECT value FROM duckdb_settings() WHERE name='temp_directory'"
+    ).fetchone()[0]
+    with tempfile.TemporaryDirectory(
+        prefix="nivult-domain-lookup-", dir=configured_temp or None
+    ) as directory:
+        path = Path(directory) / "domains.csv"
+        count = 0
+        with path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("raw_domain", "domain_key", "evidence"))
+            while True:
+                batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    break
+                for (raw,) in batch:
+                    key, evidence = domain_key(raw)
+                    writer.writerow((raw, key if key is not None else "\\N", _canonical_json(evidence)))
+                count += len(batch)
+        con.execute(f"""
+            CREATE TABLE {table} AS
+            SELECT * FROM read_csv(
+              ?, header=true, all_varchar=true, quote='"', escape='"', nullstr='\\N'
+            )
+        """, [str(path)])
     return count
 
 

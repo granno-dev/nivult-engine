@@ -270,3 +270,132 @@ def test_atomic_output_limit_tenants_and_phase_logs(migrated, tmp_path, capsys):
     with psycopg.connect(DSN, autocommit=True) as conn:
         assert set(_new_counts(conn).values()) == {0}
         _clean(conn)
+
+
+def test_dirty_csv_blob_values_end_to_end(migrated, tmp_path):
+    values = [
+        "ashby:theydo?embed=js\\",
+        "a\\b\\xZZ",
+        "trailing\\",
+        'quote".example',
+        "line\nbreak.example",
+        "ünicode-💡.com",
+    ]
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        conn.execute(
+            "INSERT INTO ats_platforms (id, name, api_type) VALUES ('ashby', 'Ashby', 'json')"
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO ats_companies "
+                "(id, platform_id, slug, company_name, site_domain, site_description, "
+                "logo_url, source_type) VALUES (%s, 'ashby', %s, %s, %s, %s, %s, 'direct')",
+                [
+                    (
+                        f"00000000-0000-4000-8000-{index:012d}", value,
+                        f'Nome {index} "quoted"\nCittà 💡', value,
+                        f"Descrizione {value}", f"https://cdn.example/{index}/logo-💡.png",
+                    )
+                    for index, value in enumerate(values, 1)
+                ],
+            )
+    output = tmp_path / "dirty.json"
+    log_file = tmp_path / "dirty-phases.jsonl"
+    assert main([
+        "--ats-dsn", DSN, "--dry-run", "--output", str(output),
+        "--log-file", str(log_file),
+    ]) == 0
+    report = json.loads(output.read_text())
+    assert report["input"]["ats_companies"] == len(values)
+    assert report["golden"]["total"] == len(values)
+    assert report["legacy_diff"]["ats_companies"]["linked"] == len(values)
+    assert {
+        json.loads(line)["phase"] for line in log_file.read_text().splitlines()
+    } >= {"extract", "domains", "claims", "resolution", "golden", "diff", "report"}
+
+    assert main(["--ats-dsn", DSN, "--output", str(output)]) == 0
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM companies_golden WHERE trade_name LIKE 'Nome %'"
+        ).fetchone()[0] == len(values)
+        assert conn.execute(
+            "SELECT count(*) FROM company_claims WHERE attribute='description' "
+            "AND source='site'"
+        ).fetchone()[0] == len(values)
+        assert conn.execute(
+            "SELECT count(*) FROM company_claims WHERE value_text LIKE '%\\xZZ%'"
+        ).fetchone()[0] >= 1
+        _clean(conn)
+
+
+def test_linked_scope_prefilters_orphan_domains(migrated, tmp_path, monkeypatch):
+    import nivult.ats.company_claims as claims_module
+
+    target_lei = "815600F25FF44EF1FA76"
+    other_lei = "7LTWFZYICNSX8D621K86"
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _clean(conn)
+        conn.execute("""
+            INSERT INTO ats_companies
+              (id, platform_id, slug, company_name, site_domain, lei, source_type)
+            SELECT gen_random_uuid(), 'oracle', 'tenant-' || g, 'Tenant ' || g,
+                   'tenant' || g || '.com',
+                   CASE WHEN g=1 THEN %s END, 'direct'
+              FROM generate_series(1, 50) AS g
+        """, [target_lei])
+        conn.execute("""
+            INSERT INTO company_domains (id, domain, company_name, source)
+            SELECT gen_random_uuid(), 'tenant' || g || '.com', 'Domain ' || g, 'fixture'
+              FROM generate_series(1, 50) AS g
+        """)
+        conn.execute("""
+            INSERT INTO company_domains (id, domain, company_name, source)
+            SELECT gen_random_uuid(), 'orphan' || g || '.com', 'Orphan ' || g, 'fixture'
+              FROM generate_series(1, 5000) AS g
+        """)
+        conn.execute(
+            "INSERT INTO company_domains (id, domain, company_name, source, lei) VALUES "
+            "(gen_random_uuid(), 'https://www.tenant1.com/path', 'Variant', 'fixture', NULL), "
+            "(gen_random_uuid(), 'strong-source.com', 'Strong', 'fixture', %s), "
+            "(gen_random_uuid(), 'other-strong.com', 'Other', 'fixture', %s)",
+            [target_lei, other_lei],
+        )
+        conn.execute("""
+            INSERT INTO aziende_pdl
+              (dominio, pdl_id, nome, fondata, fascia, localita, regione, paese, settore, fonte)
+            SELECT CASE WHEN g <= 50 THEN 'tenant' || g || '.com'
+                        ELSE 'orphan-pdl' || g || '.com' END,
+                   'pdl-' || g, 'PDL ' || g, 2000, '51-200', 'Milano',
+                   'Lombardia', 'IT', 'Software', 'fixture'
+              FROM generate_series(1, 5050) AS g
+        """)
+
+    seen = []
+    original = claims_module.domain_key
+    def counted(value):
+        seen.append(value)
+        return original(value)
+    monkeypatch.setattr(claims_module, "domain_key", counted)
+    output = tmp_path / "scoped.json"
+    log_file = tmp_path / "scoped-phases.jsonl"
+    assert main([
+        "--ats-dsn", DSN, "--dry-run", "--limit-tenants", "50",
+        "--output", str(output), "--log-file", str(log_file),
+    ]) == 0
+    assert set(seen) == {
+        *(f"tenant{index}.com" for index in range(1, 51)),
+        "https://www.tenant1.com/path", "strong-source.com",
+    }
+    assert not any("orphan" in value for value in seen)
+    report = json.loads(output.read_text())
+    assert report["input"]["claims_by_source"]["company_domains"] == 105
+    assert report["input"]["claims_by_source"]["pdl"] == 400
+    domains_phase = next(
+        json.loads(line) for line in log_file.read_text().splitlines()
+        if json.loads(line)["phase"] == "domains"
+    )
+    assert domains_phase["rows"] == 52
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        assert set(_new_counts(conn).values()) == {0}
+        _clean(conn)

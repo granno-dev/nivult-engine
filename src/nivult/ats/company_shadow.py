@@ -169,7 +169,7 @@ def configure_duckdb(con, config: DuckDBConfig) -> dict[str, Any]:
 
 def _csv(path: str | Path) -> str:
     escaped = str(path).replace("'", "''")
-    return f"read_csv('{escaped}', header=true, all_varchar=true)"
+    return f"read_csv('{escaped}', header=true, all_varchar=true, quote='\"', escape='\"')"
 
 
 def _copy_query(cur, query: str, path: Path) -> None:
