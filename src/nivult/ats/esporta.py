@@ -35,6 +35,8 @@ from dataclasses import dataclass
 import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
+from nivult.ats.export_fast import blocchi_fast, carica_companies
+from nivult.ats.export_io import PigzWriter, riga_orjson
 from nivult.ats.export_quality import (
     InvariantError,
     aggiorna_indice,
@@ -191,10 +193,12 @@ def _ultimo_file(cartella: str, prefisso: str) -> str | None:
     return max(candidati) if candidati else None
 
 
-def _apri(nome: str):
+def _apri(nome: str, fast: bool = False):
     os.makedirs(CARTELLA, exist_ok=True)
     oggi = f"{RUN_DATE}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
+    if fast:
+        return percorso, PigzWriter(percorso + ".tmp")
     return percorso, gzip.open(
         percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
 
@@ -277,7 +281,9 @@ def _benchmark(conn) -> dict:
 
 
 def _riga_attiva(r, bench: dict, proiezione=None, *,
-                 technology_source: str = "tecnologie_v1") -> dict:
+                 technology_source: str = "tecnologie_v1",
+                 precleaned: bool = False) -> dict:
+    pulisci = (lambda value: value or "") if precleaned else pulito
     stima = {}
     if r[13] is None and r[14] is None and r[6] and r[20]:
         valuta = valuta_benchmark(r[6], r[15])
@@ -311,7 +317,7 @@ def _riga_attiva(r, bench: dict, proiezione=None, *,
     return {
         "id": str(r[0]), "title": titolo_pubblico(r[1], r[5]), "ats": r[2],
         "company_slug": r[3],
-        "company": pulito(r[4]), "url": r[5],
+        "company": pulisci(r[4]), "url": r[5],
         "country": luogo["country"], "city": luogo["city"],
         "location": r[8], "language": r[9],
         "seniority": normalizza_seniority(r[10]),
@@ -323,16 +329,16 @@ def _riga_attiva(r, bench: dict, proiezione=None, *,
         "salary_max": float(r[14]) if r[14] is not None else None,
         "salary_currency": r[15], "posted_at": r[16],
         "first_seen": r[17], "last_seen": r[18],
-        "description": pulito(r[19]), "category": categoria_canonica(r[20]),
+        "description": pulisci(r[19]), "category": categoria_canonica(r[20]),
         "employment_type": normalizza_employment(r[21]),
         "languages_required": list(r[22] or []), **stima,
         "external_id": ext_id, "department": department,
         "hours_type": orario, "duration_type": durata,
         "salary_period": sal_period, "salary_source": sal_da,
-        "salary_text": pulito(sal_testo),
+        "salary_text": pulisci(sal_testo),
         "posted_at_estimated": True if posted_est else None,
         "technologies": tecnologie_export,
-        "summary": pulito(sintesi), "summary_source": sintesi_da,
+        "summary": pulisci(sintesi), "summary_source": sintesi_da,
         "management_level": mgmt,
         "is_decision_maker": True if decisore else None,
         "shift_schedule": turni, "work_hours": ore,
@@ -375,7 +381,12 @@ def _vetrina_merge(campi: dict) -> None:
     os.replace(nome + ".tmp", nome)
 
 
-def attive(dsn: str, campione: int | None = None, *, return_index: bool = False):
+def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
+           fast: bool | None = None, page_size: int = 10000,
+           selection_ids: list | None = None):
+    fast = os.environ.get("NIVULT_EXPORT_FAST") == "1" if fast is None else fast
+    if fast and campione:
+        raise ValueError("il fast path campione richiede selection_ids")
     # 09/10/2026: l'export e' morto a META' per DiskFull — la query
     # principale riversa diversi GB di temporanei in pgdata (volume) e il
     # file da ~6 GB finisce in exports (root). Il preflight misura i due
@@ -383,7 +394,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False)
     # non dopo due ore a meta' file. La sentinella allarma per l'export
     # mancante: il messaggio nel log dice il perche'.
     import shutil as _sh
-    if not campione:
+    if not campione and selection_ids is None:
         vol = _sh.disk_usage("/mnt/HC_Volume_106941692").free / 2**30
         rad = _sh.disk_usage("/").free / 2**30
         if vol < 10 or rad < 9:
@@ -392,7 +403,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False)
                 f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
                 f"sul volume e ~9 GB di file su root). Liberare spazio e "
                 f"rilanciare: l'export NON parte a meta'.")
-    percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""))
+    percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""), fast=fast)
     n = 0
     # i contatori della vetrina si accumulano nel passaggio che c'e' gia':
     # paesi e piattaforme come insiemi, le nuove dal first_seen di riga
@@ -427,7 +438,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False)
                 fs = fs.replace(tzinfo=dt.UTC)
             if fs >= soglia_24h:
                 vet_nuove += 1
-        f.write(_riga(**riga))
+        f.write(riga_orjson(riga) if fast else _riga(**riga))
         aggiorna_indice(indice, riga)
         n += 1
         if not campione and n % 2000 == 0:
@@ -457,11 +468,14 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False)
             copertura[chiave] += bool(riga.get(campo))
 
     with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute("SET enable_mergejoin = off")
         sorgente = sorgente_tecnologie(conn)
+        fast_sql = fast and sorgente.job_technologies
+        if not fast_sql:
+            conn.execute("SET enable_mergejoin = off")
         select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
+        companies = carica_companies(conn) if fast_sql else {}
         where = """j.expired_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM ats_jobs d
                                 WHERE d.duplicate_key = j.duplicate_key
@@ -474,13 +488,26 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False)
                AND btrim(j.title) <> '' AND btrim(j.url) <> ''
                AND ({COMPANY_SQL}) IS NOT NULL
                AND length({_DESCR}) >= 80""" if campione else ""
-        blocchi = _blocchi_keyset(
-            conn, select_attive, "WHERE " + where + filtri_campione,
-            chiave="j.id", massimo=campione * 4 if campione else None)
+        params = ()
+        if selection_ids is not None:
+            filtri_campione += " AND j.id=ANY(%s)"
+            params = (selection_ids,)
+        if fast_sql:
+            blocchi = blocchi_fast(
+                conn, "WHERE " + where + filtri_campione, companies, params,
+                page_size=page_size, massimo=campione * 4 if campione else None)
+        else:
+            blocchi = _blocchi_keyset(
+                conn, select_attive, "WHERE " + where + filtri_campione, params,
+                chiave="j.id", massimo=campione * 4 if campione else None)
         for blocco in blocchi:
             for r in blocco:
+                precleaned = False
+                if fast_sql:
+                    r, precleaned = r
                 riga = _riga_attiva(
-                    r, bench, proiezione, technology_source=sorgente.nome)
+                    r, bench, proiezione, technology_source=sorgente.nome,
+                    precleaned=precleaned)
                 if campione:
                     try:
                         valida_job_sample(riga, n)
