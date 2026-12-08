@@ -12,11 +12,13 @@ Fasi (default: tutte):
     python -m nivult.ats.gleif_bulk --match      # candidati T0..T6
     python -m nivult.ats.gleif_bulk --report     # report-gleif.md/json
 
-Fase A del merge (gleif_merge, stesso workdir):
+Fase A/B del merge (gleif_merge, stesso workdir):
 
     python -m nivult.ats.gleif_bulk --esporta-accettati   # export-accettati.jsonl
     python -m nivult.ats.gleif_bulk --applica             # DRY-RUN, zero scritture
     python -m nivult.ats.gleif_bulk --applica --conferma --backup-file <path>
+    python -m nivult.ats.gleif_bulk --annulla             # rollback: DRY-RUN
+    python -m nivult.ats.gleif_bulk --annulla --conferma --backup-file <path>
 
 L'applicazione scrive solo sulle tabelle sorgente (aziende_registro fonte
 'gleif', ats_companies.lei/company_domains.lei se NULL): il merge sui Golden
@@ -1005,11 +1007,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="rilegge i Golden da Postgres anche se i CSV esistono gia'")
     ap.add_argument("--dsn", default=None, help="default: ATS_DATABASE_URL o /opt/nivult/.env")
     ap.add_argument("--esporta-accettati", action="store_true",
-                    help="scrive export-accettati.jsonl (solo T1/T2/T4 accettati)")
+                    help="scrive export-accettati.jsonl (solo T1/T2/T4 accettati, "
+                         "senza i T4 con n_lei >= 5)")
     ap.add_argument("--applica", action="store_true",
                     help="DRY-RUN del merge su Postgres; scrive solo con --conferma")
+    ap.add_argument("--annulla", action="store_true",
+                    help="rollback chirurgico del merge: DRY-RUN di default, "
+                         "scrive solo con --conferma")
     ap.add_argument("--conferma", action="store_true",
-                    help="con --applica: scrive davvero (richiede --backup-file)")
+                    help="con --applica/--annulla: scrive davvero (richiede --backup-file)")
     ap.add_argument("--backup-file", default=None,
                     help="backup dichiarato, obbligatorio con --conferma")
     ap.add_argument("--batch-size", type=int, default=500,
@@ -1017,7 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    if args.esporta_accettati or args.applica:
+    if args.esporta_accettati or args.applica or args.annulla:
         from nivult.ats import gleif_merge
         if args.esporta_accettati:
             gleif_merge.esporta_accettati(workdir)
@@ -1025,6 +1031,9 @@ def main(argv: list[str] | None = None) -> int:
             gleif_merge.applica(workdir, args.dsn or _dsn_ats(),
                                 conferma=args.conferma, backup_file=args.backup_file,
                                 batch_size=args.batch_size)
+        if args.annulla:
+            gleif_merge.annulla(workdir, args.dsn or _dsn_ats(),
+                                conferma=args.conferma, backup_file=args.backup_file)
         return 0
     tutte = not (args.scarica or args.staging or args.match or args.report)
     if args.scarica or tutte:

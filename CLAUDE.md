@@ -1447,7 +1447,7 @@ modello, nessuna GPU, i due demoni di casa restano liberi.
 | `offerte_fonti` (vista) | migrazione 21/09 | — | le altre copie della stessa offerta per `duplicate_key` |
 | `azienda_tecnologie` (matview) | `deploy/rinfresca-viste.sh` | 07:20 | tecnologie per tenant con prima e ultima comparsa |
 | `aziende_dettagli` | `nivult.ats.aziende_dettagli` | 07:40 | fascia dimensionale, sedi, sede principale, descrizione, keywords, forma giuridica, fondazione |
-| `aziende_registro` | `nivult.ats.registri_imprese`, `nivult.ats.gleif` | 05:45, 08:35 | sede legale, forma giuridica, identificativo, costituzione, **con la fonte** |
+| `aziende_registro` | `nivult.ats.registri_imprese`, `nivult.ats.gleif`, `nivult.ats.gleif_merge` (bulk, marcata `evidence->>'merge'='gleif:bulk'`) | 05:45, 08:35 | sede legale, forma giuridica, identificativo, costituzione, **con la fonte** |
 | `kbo_imprese`, `ca_imprese` | `scripts/kbo_carica.py`, `scripts/ca_carica.py` | a mano / 15 s | i registri belga e canadese caricati in locale |
 
 Tre regole che valgono più dei campi:

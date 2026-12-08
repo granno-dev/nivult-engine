@@ -3,8 +3,10 @@
 esterno e nessuna rete. Copre normalizzazione, T0, T1, T2, T3, ambiguita'
 e disambiguazione T4, esclusione FUND, nomi generici, LAPSED/BRANCH,
 vincolo 1:1, conflitti N:1 e invarianti globali. Poi gleif_merge: export
-dei soli accettati (T3 mai esportato), rifiuto senza backup, piano di
-applicazione puro (idempotenza, guardie canonical/LEI/conflitti)."""
+dei soli accettati (T3 mai esportato, T4 con n_lei>=5 escluso), rifiuto
+senza backup, piano di applicazione puro (guardie canonical/LEI/conflitti,
+fill-only di sede/fondazione con disaccordo in evidenza, regione mai
+scritta, idempotenza al secondo giro) e rollback chirurgico (--annulla)."""
 from __future__ import annotations
 
 import json
@@ -104,6 +106,12 @@ ENTITA = [
     _entita("LEI-T19", "Nu Paints SA", "FR", "Lille", categoria="BRANCH"),
     # non ACTIVE: mai candidato
     _entita("LEI-T20", "Xi Robotics GmbH", "DE", "Berlin", status="INACTIVE"),
+    # T4 con n_lei >= 5: «Innova» con 5 omonimi in Italia — fuori dal set
+    _entita("LEI-IN1", "Innova S.r.l.", "IT", "Roma"),
+    _entita("LEI-IN2", "Innova SpA", "IT", "Milano"),
+    _entita("LEI-IN3", "Innova S.n.c.", "IT", "Torino"),
+    _entita("LEI-IN4", "Innova S.a.s.", "IT", "Napoli"),
+    _entita("LEI-IN5", "Innova", "IT", "Bologna"),
 ]
 
 GOLDEN = [
@@ -135,6 +143,8 @@ GOLDEN = [
     _golden("g20", "Xi Robotics", paese="DE", citta="Berlin"),
     _golden("g21", "Beta Software", kind="unresolved", paese="DE", citta="Berlin"),
     _golden("g22", "Piattaforma Beta", kind="platform", paese="DE"),
+    # T4 con 5 LEI omonimi: la citta' disambigua ma n_lei >= 5 -> fuori dal set
+    _golden("g23", "Innova", paese="IT", citta="Roma"),
 ]
 
 
@@ -179,7 +189,7 @@ def _match_finto(lei="LEI-X"):
 
 def _stato_base():
     return {"golden_lei": None, "canonical_key": "domain:acme.example",
-            "founded_date": None,
+            "founded_date": None, "hq_country": None, "hq_city": None,
             "tenants": [{"id": "t1", "lei": None, "site_domain": "acme.example",
                          "logo_domain": None}],
             "domini_membri": [], "domini_conflitto": set(),
@@ -190,7 +200,7 @@ def _stato_base():
 def prova_merge(con) -> None:
     print("== export accettati ==")
     righe = gleif_merge.righe_export(con, {"publish_date": "2026-12-08", "sha256": "abc"})
-    check("export: solo accettati", len(righe) == 7)
+    check("export grezzo: solo accettati (incluso il T4 con n_lei=5)", len(righe) == 8)
     check("export: T3 mai esportato", all(r["tier"] != "T3" for r in righe))
     check("export: solo tier ammessi",
           {r["tier"] for r in righe} <= set(gleif_merge.TIER_AMMESSI))
@@ -204,6 +214,13 @@ def prova_merge(con) -> None:
           r1["golden"]["canonical_key"] == "domain:g1.example"
           and r1["gleif"]["hq"]["city"] == "London"
           and r1["gleif"]["legal"]["country"] == "GB")
+    r23 = next(r for r in righe if r["golden_id"] == "g23")
+    check("export grezzo: T4 con n_lei=5 presente e marcato",
+          r23["tier"] == "T4" and r23["evidence"].get("n_lei") == 5)
+    check("guardia T4: n_lei>=5 riconosciuto, n_lei=2 no",
+          gleif_merge.t4_n_lei_alto(r23) is True
+          and gleif_merge.t4_n_lei_alto(next(r for r in righe if r["golden_id"] == "g5")) is False
+          and gleif_merge.t4_n_lei_alto(r1) is False)
 
     print("== rifiuto senza backup ==")
     with tempfile.TemporaryDirectory() as tmp:
@@ -232,19 +249,117 @@ def prova_merge(con) -> None:
         except SystemExit as exc:
             check("dry-run senza export: rifiutato senza toccare il DB",
                   "export" in str(exc).lower())
+        try:
+            gleif_merge.annulla(Path(tmp), "postgresql://127.0.0.1:1/inesistente",
+                                conferma=True, backup_file=None)
+            check("--annulla --conferma senza backup: rifiutato prima di connessione", False)
+        except SystemExit as exc:
+            check("--annulla --conferma senza backup: rifiutato prima di connessione",
+                  "backup" in str(exc).lower())
+        check("annulla: DELETE chirurgica sul marcatore del merge",
+              "fonte = 'gleif'" in gleif_merge._SQL_ANNULLA_SCHEDE
+              and "evidence ->> 'merge'" in gleif_merge._SQL_ANNULLA_SCHEDE)
+        check("annulla: azzera solo lei/lei_source marcati gleif:bulk",
+              all("lei_source = %s" in sql and "lei = NULL" in sql
+                  for sql in (gleif_merge._SQL_ANNULLA_ATS, gleif_merge._SQL_ANNULLA_DOMINI)))
 
     print("== piano di applicazione ==")
     p = gleif_merge.piano_match(_match_finto(), _stato_base())
     check("piano base: applica via tenant", p["esito"] == "applica" and p["via"] == "tenant")
     check("piano base: set lei + scheda",
           p["set_lei"] == ("ats", "t1") and p["scheda"]["registro_id"] == "LEI-X")
-    check("scheda: sede HQ, founded se NULL, website mai",
-          p["scheda"]["city"] == "London" and p["scheda"]["founded"] == "2010-05-01"
+    check("scheda: Golden NULL -> sede HQ e founded riempiti, website mai",
+          p["scheda"]["city"] == "London" and p["scheda"]["country"] == "GB"
+          and p["scheda"]["founded"] == "2010-05-01"
           and p["scheda"]["website"] is None and p["scheda"]["status"] == "active")
+    check("scheda: campi 'riempito' e marcatore del merge in evidenza",
+          p["campi"]["hq_country"] == "riempito" and p["campi"]["hq_city"] == "riempito"
+          and p["campi"]["founded_date"] == "riempito"
+          and p["scheda"]["evidence"]["merge"] == "gleif:bulk"
+          and "gleif_disaccordi" not in p["scheda"]["evidence"])
+    check("scheda: anagrafica di registro sempre da GLEIF (decisione 3)",
+          p["scheda"]["legal_name"] == "Acme Ltd"
+          and p["scheda"]["legal_form_code"] == "D1"
+          and p["scheda"]["legal_form"] == "Limited")
     s2 = _stato_base()
     s2["founded_date"] = "1999-01-01"
-    check("scheda: founded NON scritta se il Golden ce l'ha",
-          gleif_merge.piano_match(_match_finto(), s2)["scheda"]["founded"] is None)
+    p2 = gleif_merge.piano_match(_match_finto(), s2)
+    check("scheda: founded diversa NON scritta, disaccordo in evidenza",
+          p2["scheda"]["founded"] is None
+          and p2["campi"]["founded_date"] == "omesso_disaccordo"
+          and p2["scheda"]["evidence"]["gleif_disaccordi"]["founded_date"]
+          == {"golden": "1999-01-01", "gleif": "2010-05-01"})
+
+    print("== regole fase B: fill-only, disaccordi, regione ==")
+    s = _stato_base()
+    s["hq_country"] = "gb"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("paese uguale (case-insensitive): confermato e riscritto",
+          p["scheda"]["country"] == "GB" and p["campi"]["hq_country"] == "confermato")
+    s = _stato_base()
+    s["hq_country"] = "KY"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("paese diverso (sede operativa GB vs legale KY): omesso + disaccordo",
+          p["scheda"]["country"] is None
+          and p["campi"]["hq_country"] == "omesso_disaccordo"
+          and p["scheda"]["evidence"]["gleif_disaccordi"]["hq_country"]
+          == {"golden": "KY", "gleif": "GB"})
+    s = _stato_base()
+    s["hq_city"] = "LONDON"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("citta' uguale normalizzata: confermata",
+          p["scheda"]["city"] == "London" and p["campi"]["hq_city"] == "confermato")
+    s = _stato_base()
+    s["hq_city"] = "Manchester"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("citta' diversa: omessa + disaccordo, il paese NULL si riempie lo stesso",
+          p["scheda"]["city"] is None and p["scheda"]["country"] == "GB"
+          and "hq_city" in p["scheda"]["evidence"]["gleif_disaccordi"])
+    check("solo citta' omessa: via/CAP restano (il paese e' scritto)",
+          p["scheda"]["street"] == "1 Way" and p["scheda"]["postal_code"] == "E1")
+    s = _stato_base()
+    s["founded_date"] = "2010-05-01"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("fondazione stesso giorno: confermata",
+          p["scheda"]["founded"] == "2010-05-01"
+          and p["campi"]["founded_date"] == "confermato")
+    m = _match_finto()
+    m["gleif"]["hq"]["region"] = "GB-ENG"
+    p = gleif_merge.piano_match(m, _stato_base())
+    check("regione GLEIF (ISO-3166-2) mai scritta",
+          p["scheda"]["region"] is None and p["campi"]["hq_region"] == "omesso_regione")
+    s = _stato_base()
+    s["hq_country"] = "KY"
+    s["hq_city"] = "Manchester"
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("paese+citta' omessi: anche via/CAP omessi, tutto in evidenza",
+          p["scheda"]["street"] is None and p["scheda"]["postal_code"] is None
+          and set(p["scheda"]["evidence"]["gleif_disaccordi"]) == {"hq_country", "hq_city"})
+
+    print("== stretta T4 (decisione 4) ==")
+    m = _match_finto()
+    m["tier"] = "T4"
+    m["evidence"] = {"nome": "innova", "n_lei": 15}
+    check("T4 con n_lei>=5: salta anche se tutto il resto e' pulito",
+          gleif_merge.piano_match(m, _stato_base())["motivo"] == "t4_n_lei_alto")
+    m["evidence"]["n_lei"] = 4
+    check("T4 con n_lei<5: passa",
+          gleif_merge.piano_match(m, _stato_base())["esito"] == "applica")
+
+    print("== idempotenza della scheda (decisione 1) ==")
+    s = _stato_base()
+    s["hq_country"] = "GB"
+    s["hq_city"] = "London"
+    s["founded_date"] = "2010-05-01"
+    p1 = gleif_merge.piano_match(_match_finto(), _stato_base())
+    p2 = gleif_merge.piano_match(_match_finto(), s)
+    check("secondo giro (Golden gia' coi valori GLEIF): stessa scheda, zero disaccordi",
+          p2["esito"] == "applica"
+          and all(p2["scheda"][k] == p1["scheda"][k]
+                  for k in ("country", "city", "founded", "street", "postal_code",
+                            "legal_name", "registro_id", "legal_form_code"))
+          and "gleif_disaccordi" not in p2["scheda"]["evidence"]
+          and all(v == "confermato" for k, v in p2["campi"].items() if k != "hq_region"))
 
     s = _stato_base()
     s["golden_lei"] = "LEI-ALTRO"
@@ -332,10 +447,14 @@ def prova_merge(con) -> None:
         con_file.close()
         meta = gleif_merge.esporta_accettati(workdir)
         check("export file: 7 righe, 1:1", meta["righe"] == 7)
+        check("export file: il T4 con n_lei=5 e' escluso e contato",
+              meta["esclusi_t4_n_lei"] == 1)
         scritte = [json.loads(x) for x in (workdir / "export-accettati.jsonl")
                    .read_text().splitlines()]
         check("export file: T3 mai esportato",
               all(r["tier"] in ("T1", "T2", "T4") for r in scritte))
+        check("export file: g23 (Innova, 5 omonimi) non nel set",
+              all(r["golden_id"] != "g23" for r in scritte))
         check("export file: provenienza da meta",
               scritte[0]["provenienza"]["sha256"] == "deadbeef"
               and scritte[0]["provenienza"]["publish_date"] == "2026-12-08")
@@ -402,6 +521,8 @@ def main() -> int:
     check("T4 ambiguo: niente accettato", conta("golden_id = 'g4' AND status = 'accettato'") == 0)
     check("T4 disambiguato accettato", uno("g5", "LEI-T5A") == ("T4", "accettato"))
     check("T4 disambiguato: il perdente non e' ambiguo", uno("g5", "LEI-T5B") == (None, None))
+    check("T4 con 5 omonimi: il matcher accetta (n_lei=5), l'export esclude",
+          uno("g23", "LEI-IN1") == ("T4", "accettato"))
     check("FUND escluso dal match per nome", righe("g6") == [])
     check("T5 borderline", uno("g7", "LEI-T7") == ("T5", "borderline"))
     check("conflitto N:1 nome: entrambi conflitto",
