@@ -305,6 +305,26 @@ def _carica_copertura(con: duckdb.DuckDBPyConnection, manifest: dict) -> dict:
     return manifest
 
 
+def _meta_live(db_path: str) -> dict:
+    """La tabella meta del db live ({} se manca, non si apre o e' vecchia).
+
+    Serve alla guardia «gia' aggiornato»: se il db live dichiara di essere
+    stato costruito sugli STESSI file che costruiremmo ora, ricostruire e'
+    solo 20 minuti di CPU e 70 GB riscritti per un risultato identico.
+    """
+    try:
+        con = duckdb.connect(db_path, read_only=True)
+    except Exception:                            # noqa: BLE001
+        return {}
+    try:
+        return {k: v for k, v in
+                con.execute("SELECT chiave, valore FROM meta").fetchall()}
+    except Exception:                            # noqa: BLE001
+        return {}
+    finally:
+        con.close()
+
+
 def _tabella_non_vuota(db_path: str, tabella: str) -> bool:
     """La build live attuale ha righe in quella tabella? (False anche se
     il db non esiste o non si apre: in quel caso non c'e' nulla da
@@ -488,7 +508,8 @@ def _file_valido(percorso: str | None) -> bool:
 
 
 def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
-               db_path: str | None = None, attesa_minuti: int = 60) -> dict:
+               db_path: str | None = None, attesa_minuti: int = 60,
+               forza: bool = False) -> dict:
     destinazione = (db_path or os.environ.get("API_CLIENTI_DB")
                     or os.path.join(cartella, NOME_DB))
     cartella_dest = os.path.dirname(os.path.abspath(destinazione))
@@ -516,6 +537,24 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
     data_export = data_offerte or data_aziende
     if not mancanti and (not _file_valido(f_offerte) or not _file_valido(f_aziende)):
         raise FileNotFoundError("file referenziati dal manifest assenti o vuoti")
+    # Guardia «gia' aggiornato»: la rete di sicurezza del pomeriggio (cron
+    # delle 14:30) deve costare secondi, non una seconda build da 70 GB,
+    # quando la catena esporta && aggiorna ha gia' fatto il suo corso. Il
+    # confronto e' sui FILE sorgente registrati in meta alla build: un
+    # export rifatto (nuovo suffisso nel nome) o un --flusso-giorni diverso
+    # fanno ripartire la build; --forza la impone a mano. Il flusso delta
+    # resta quello della prima build del giorno: stessa freschezza di prima
+    # che la rete esistesse.
+    if not forza and _file_valido(f_offerte) and _file_valido(f_aziende):
+        live = _meta_live(destinazione)
+        if (live.get("file_offerte") == f_offerte
+                and live.get("file_aziende") == f_aziende
+                and live.get("flusso_giorni") == str(flusso_giorni)):
+            log.info("db gia' costruito su questi export (%s + %s): "
+                     "niente da fare", os.path.basename(f_offerte),
+                     os.path.basename(f_aziende))
+            live["stato"] = "saltato: db gia' aggiornato a questi export"
+            return live
     volume_temp = "/mnt/HC_Volume_106941692"
     temp_radice = os.environ.get(
         "DUCKDB_TEMP_DIR",
@@ -634,9 +673,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--attesa-export", type=int, default=60, metavar="MINUTI",
                     help="quanto aspettare gli export di oggi prima di "
                          "costruire comunque (default %(default)s; 0 = subito)")
+    ap.add_argument("--forza", action="store_true",
+                    help="ricostruisci anche se il db live risulta gia' "
+                         "costruito sugli stessi export")
     args = ap.parse_args(argv)
     print(json.dumps(costruisci(args.cartella, args.flusso_giorni,
-                                attesa_minuti=args.attesa_export),
+                                attesa_minuti=args.attesa_export,
+                                forza=args.forza),
                      ensure_ascii=False))
     return 0
 

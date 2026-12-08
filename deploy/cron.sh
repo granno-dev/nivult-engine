@@ -17,6 +17,8 @@
 #
 #   sudo deploy/cron.sh          installa o aggiorna
 #   sudo deploy/cron.sh --check  verifica e basta, esce 1 se manca qualcosa
+#   deploy/cron.sh --print       stampa la tabella che installerebbe, senza
+#                                toccare il crontab (per il diff col reale)
 #
 # Gli orari, e perche' sono quelli:
 #   01:00  ingestione — prima dei digest, cosi' il primo giro del mattino
@@ -33,6 +35,12 @@
 #          se un termine e' sbagliato i dati sono ancora nel dump della
 #          notte, e prima del ponte delle 05:00
 #   04:30  tech_sync incrementale — 05:30 CET, prima dell'export delle 05:45 UTC
+#   05:45  export + builder del DuckDB clienti IN CATENA: il builder parte
+#          a export finito, qualunque ora sia (5-8 ore misurate), non a un
+#          orario fisso che fotograferebbe l'export di ieri
+#   14:30  rete di sicurezza del builder: se la catena si e' spezzata il db
+#          clienti non resta fermo a ieri; se ha gia' costruito, la guardia
+#          «gia' aggiornato» esce in secondi
 #   23:00  jsonld --scopri — le aziende SENZA ATS che pubblicano il
 #          JobPosting sul proprio sito (70.760 mai provate al 13/09/2026,
 #          il modulo esisteva ma nessuno lo pianificava). Alle 23 perche'
@@ -91,7 +99,8 @@ RIGHE=$(cat <<'EOF'
 # da questi file, e un cliente che non legge nel weekend non deve perdere
 # i cambiamenti del sabato (23/09/2026)
 20 * * * * find /opt/nivult/exports/flusso -name "novita-*.jsonl.gz" -mmin +10080 -delete
-# Dopo il builder delle 13:30: prima archiviazione protetta, poi retention.
+# Dopo il builder del DuckDB (catena delle 05:45, o la rete delle 14:30 se
+# la catena si e' spezzata): prima archiviazione protetta, poi retention.
 # Il && impedisce alla retention di partire se i pin o l'archivio falliscono.
 30 15 * * * /opt/nivult/archivia-sul-n5.sh >> /var/log/nivult-archivio.log 2>&1 && /opt/nivult/engine/deploy/mantieni-export.sh >> /var/log/nivult-retention-export.log 2>&1
 30 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.wikidata_ditte --limite 1500 >> /var/log/nivult-esporta.log 2>&1
@@ -99,8 +108,14 @@ RIGHE=$(cat <<'EOF'
 40 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" .venv/bin/python -m nivult.ats.segnali --aggiorna --segnali >> /var/log/nivult-esporta.log 2>&1
 # Technographics: 05:30 CET = 04:30 UTC, prima dell'export delle 06:45 CET.
 # Il lock dedicato evita sync sovrapposti; CPU e memoria restano sotto-limite.
-30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply >> /var/log/nivult-tech-sync.log 2>&1
-45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1
+# I flag di pacing (batch, sleep, tetto disco, niente vacuum) sono quelli
+# collaudati l'8/12/2026 smaltendo l'arretrato di 2 giorni: non toglierli.
+30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply --batch-size 1000 --sleep-ms 50 --check-every 10 --min-free-gb 35 --disk-path / --no-vacuum >> /var/log/nivult-tech-sync.log 2>&1
+# Export e builder del DuckDB clienti in UNA catena (stato reale dall'8/12/2026):
+# l'export dura 5-8 ore e la fine varia di giorno in giorno, quindi il builder
+# parte quando l'export e' finito davvero. Il && tiene la sequenza: niente db
+# nuovo se l'export fallisce, niente chiamata di prova se il db non e' nuovo.
+45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
 # il campione gratuito per la vetrina B2B (28/09/2026): riga a parte perche'
 # --campione SOSTITUISCE il file — nella riga dell'export intero lo ridurrebbe
 # a 2.000 righe. La retention protegge sempre la coppia campione corrente.
@@ -112,14 +127,18 @@ RIGHE=$(cat <<'EOF'
 # il DuckDB dei clienti, DAGLI EXPORT appena scritti: /v1 legge da qui,
 # mai dal Postgres di produzione. Vive sul disco di root (29/10/2026: il
 # volume dedicato non regge il file da oltre 40 GB + la copia temporanea).
-# L'orario operativo e' 13:30, DOPO gli export: alle 05:55 il builder
-# fotografava l'export di IERI e l'API serviva dati vecchi di 30 ore.
 # Se l'export sfora, il builder ASPETTA il file di oggi fino a 60 minuti;
 # se manca del tutto conserva il db di ieri invece di svuotare le tabelle.
 # Un thread e 4 GB: il motore riversa sul volume invece di chiedere RAM
 # per ogni thread sulle righe JSONL piu' grandi. Il lock e' condiviso col
 # recupero manuale: mai due builder sullo stesso file temporaneo.
-30 13 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+# Rete di sicurezza delle 14:30 (8/12/2026): se la catena delle 05:45 si e'
+# spezzata (export fallito o builder mai partito) il db clienti non resta
+# fermo a ieri tutto il giorno. Se la catena ha gia' costruito dagli export
+# di oggi, la guardia «gia' aggiornato» in aggiorna.py esce in secondi
+# senza riscrivere 70 GB; se la catena e' ancora in corso il flock
+# condiviso fa attendere il turno, e poi la guardia salta.
+30 14 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 # Controlli giornalieri dei due prodotti; --no-notify resta riservato ai test.
 35 8 * * * /opt/nivult/engine/.venv/bin/python /opt/nivult/engine/deploy/canarino.py >> /var/log/canarino.log 2>&1
 30 4 * * * /opt/nivult/engine/deploy/passo-diurno.sh estrai-extra nivult.ats.estrai_extra --limite 200000
@@ -179,12 +198,6 @@ fi
 
 attuale=$(crontab -l 2>/dev/null || true)
 
-# La rete di sicurezza: la tabella di prima si salva prima di toccarla.
-if [[ -n "$attuale" ]]; then
-  copia="/opt/nivult/crontab-$(date +%Y%m%d-%H%M%S).txt"
-  printf '%s\n' "$attuale" > "$copia" 2>/dev/null && echo "tabella precedente salvata in $copia"
-fi
-
 # Le righe che non sono nostre passano intatte. Si toglie pero'
 # l'intestazione che questo script stesso scrive sopra le righe ignote,
 # o si accumulerebbe una copia a ogni esecuzione.
@@ -215,6 +228,13 @@ OBSOLETE=$(cat <<'EOF'
 30 2 * * * /opt/nivult/engine/deploy/sotto-limite.sh 10G 600% /opt/nivult/ats-nightly.sh >> /opt/nivult/engine/logs/ats-cron.log 2>&1
 45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1
 46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
+# 8/12/2026 — ibrido catena + rete: l'export standalone delle 05:45 e'
+# sostituito dalla catena esporta && aggiorna && curl; l'aggiorna fisso
+# delle 13:30 dalla rete delle 14:30 con guardia «gia' aggiornato»; il
+# tech-sync senza i flag di pacing dalla riga collaudata sull'arretrato.
+45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1
+30 13 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply >> /var/log/nivult-tech-sync.log 2>&1
 EOF
 )
 
@@ -237,6 +257,27 @@ ignote=$(grep '/opt/nivult/' <<<"$attuale" | grep -v "^#" | while IFS= read -r r
 done || true)   # su una tabella senza righe /opt/nivult/ il primo grep esce 1:
                 # con pipefail lo script moriva QUI, prima di installare (caso
                 # ripristino: proprio quando serve). Come la riga 151.
+
+# La tabella che installerebbe, senza toccare niente: serve a confrontarla
+# col crontab reale PRIMA di installare (dry-run richiesto dall'OPS-1).
+if [[ "${1:-}" == "--print" ]]; then
+  {
+    [[ -n "$altrui" ]] && printf '%s\n' "$altrui"
+    printf '%s\n' "$MARCATORE"
+    printf '%s\n' "$RIGHE"
+    if [[ -n "$ignote" ]]; then
+      printf '%s\n' "# righe Nivult non elencate in deploy/cron.sh — conservate, da riportare nello script"
+      printf '%s\n' "$ignote"
+    fi
+  }
+  exit 0
+fi
+
+# La rete di sicurezza: la tabella di prima si salva prima di toccarla.
+if [[ -n "$attuale" ]]; then
+  copia="/opt/nivult/crontab-$(date +%Y%m%d-%H%M%S).txt"
+  printf '%s\n' "$attuale" > "$copia" 2>/dev/null && echo "tabella precedente salvata in $copia"
+fi
 
 {
   [[ -n "$altrui" ]] && printf '%s\n' "$altrui"
