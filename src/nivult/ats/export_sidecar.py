@@ -26,9 +26,9 @@ RAW_DESCRIPTION_SQL = """COALESCE((SELECT v FROM unnest(ARRAY[
     j.raw->>'description_html', j.raw->>'descriptionBody', j.raw->>'text',
     j.raw->'_jobposting'->>'description', j.raw->>'ShortDescriptionStr'
 ]) v WHERE length(v) >= 80 LIMIT 1), '')"""
-CONTENT_HASH_SQL = f"""encode(sha256(jsonb_build_array(
+CONTENT_HASH_SQL = f"""encode(sha256(convert_to(jsonb_build_array(
     {RAW_COMPANY_NAME_SQL}, {RAW_COMPANY_FALLBACK_SQL}, {RAW_DESCRIPTION_SQL},
-    d.salary_text, sf.sintesi)::text::bytea), 'hex')"""
+    d.salary_text, sf.sintesi)::text, 'UTF8')), 'hex')"""
 
 _FETCH_SQL = f"""
     SELECT j.id, {CONTENT_HASH_SQL}, {RAW_COMPANY_NAME_SQL},
