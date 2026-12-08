@@ -51,7 +51,7 @@ def aggiorna_indice(indice: dict, riga: dict) -> None:
         "skills": {}, "technologies": {}, "first_seen": None, "last_seen": None,
     })
     a["active_jobs"] += 1
-    if riga.get("company") and not a["company"]:
+    if riga.get("company") and (a["company"] is None or riga["company"] < a["company"]):
         a["company"] = riga["company"]
     for field, target in (("country", "countries"), ("company_domain", "domains")):
         if riga.get(field):

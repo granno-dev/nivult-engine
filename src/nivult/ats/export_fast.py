@@ -129,7 +129,8 @@ def merge_indice(dest: dict, source: dict) -> None:
         current = dest[key]
         current["active_jobs"] += incoming["active_jobs"]
         current["jobs_posted_30d"] += incoming["jobs_posted_30d"]
-        if current["company"] is None:
+        if incoming["company"] is not None and (current["company"] is None
+                                                or incoming["company"] < current["company"]):
             current["company"] = incoming["company"]
         for field in ("countries", "domains", "skills"):
             for name, count in incoming[field].items():
