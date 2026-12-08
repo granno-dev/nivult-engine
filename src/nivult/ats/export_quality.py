@@ -111,8 +111,9 @@ def scrivi_indice(percorso: str, indice: dict) -> None:
         b["first_seen"] = a["first_seen"]
         b["last_seen"] = a["last_seen"]
         serializzato[key] = b
-    with gzip.open(percorso, "wt", encoding="utf-8") as f:
+    with gzip.open(percorso + ".tmp", "wt", encoding="utf-8") as f:
         json.dump(serializzato, f, ensure_ascii=False, default=str)
+    os.replace(percorso + ".tmp", percorso)
 
 
 def carica_indice(percorso: str) -> dict:
@@ -373,8 +374,9 @@ def _salva_manifest_precedente(destinazione: str, precedente: dict) -> None:
 
 def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_name: str,
                          companies_name: str, manifest_name: str,
-                         extra_files: dict[str, str] | None = None) -> dict:
-    jobs_path = os.path.join(staging, jobs_name)
+                         extra_files: dict[str, str] | None = None,
+                         jobs_in_place: bool = False) -> dict:
+    jobs_path = os.path.join(destinazione if jobs_in_place else staging, jobs_name)
     companies_path = os.path.join(staging, companies_name)
     technology_source = manifest.get("technology_source", "tecnologie_v1")
     invarianti = verifica_export(
@@ -388,15 +390,20 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
     spostati = []
     try:
         extra_files = extra_files or {}
-        for nome in (jobs_name, companies_name, *extra_files.values()):
-            sorgente = os.path.join(staging, nome)
+        nomi = (companies_name, *extra_files.values()) if jobs_in_place else (
+            jobs_name, companies_name, *extra_files.values())
+        for nome in nomi:
+            sorgente = nome if os.path.isabs(nome) else os.path.join(staging, nome)
             if not os.path.isfile(sorgente) or os.path.getsize(sorgente) == 0:
                 raise InvariantError(f"file non pubblicabile: {nome}")
+            if os.path.isabs(nome):
+                continue
             destinazione_file = os.path.join(destinazione, nome)
             os.replace(sorgente, destinazione_file)
             spostati.append(destinazione_file)
         pronto = {k: v for k, v in manifest.items() if k != "_technology_catalog"}
-        files = {"jobs": jobs_name, "companies": companies_name, **extra_files}
+        files = {"jobs": jobs_name, "companies": companies_name}
+        files.update({key: os.path.basename(value) for key, value in extra_files.items()})
         pronto.update({"state": "ready", "files": files,
                        "invariants": invarianti, "coverage_guardrail": guardrail})
         tmp_manifest = os.path.join(destinazione, manifest_name + ".tmp")

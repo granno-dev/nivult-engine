@@ -70,6 +70,7 @@ log = logging.getLogger("nivult.ats.esporta")
 CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
 RUN_ID = uuid.uuid4().hex[:12]
+RUN_DATE = dt.date.today().isoformat()
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
 
@@ -192,7 +193,7 @@ def _ultimo_file(cartella: str, prefisso: str) -> str | None:
 
 def _apri(nome: str):
     os.makedirs(CARTELLA, exist_ok=True)
-    oggi = f"{dt.date.today().isoformat()}-{RUN_ID}"
+    oggi = f"{RUN_DATE}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
     return percorso, gzip.open(
         percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
@@ -374,7 +375,7 @@ def _vetrina_merge(campi: dict) -> None:
     os.replace(nome + ".tmp", nome)
 
 
-def attive(dsn: str, campione: int | None = None) -> int:
+def attive(dsn: str, campione: int | None = None, *, return_index: bool = False):
     # 09/10/2026: l'export e' morto a META' per DiskFull — la query
     # principale riversa diversi GB di temporanei in pgdata (volume) e il
     # file da ~6 GB finisce in exports (root). Il preflight misura i due
@@ -497,7 +498,7 @@ def attive(dsn: str, campione: int | None = None) -> int:
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
     # seri pubblicano i fill-rate; i buchi dichiarati sono un argomento
     # di vendita, quelli scoperti dal cliente sono un rimborso.
-    manifest = {"date": dt.date.today().isoformat(), "rows": n,
+    manifest = {"date": RUN_DATE, "rows": n, "job_index": os.path.basename(percorso + ".indice.json.gz"),
                 "technology_source": sorgente.nome,
                 "technology_fallback": not sorgente.job_technologies,
                 "technology_fallback_reason": sorgente.motivo_fallback,
@@ -515,12 +516,13 @@ def attive(dsn: str, campione: int | None = None) -> int:
         _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
                         "piattaforme": len(vet_piattaforme),
                         "nuove_24h": vet_nuove})
-    return n
+    return (n, percorso + ".indice.json.gz") if return_index else n
 
 
-def aziende(dsn: str, campione: int | None = None) -> int:
+def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None) -> int:
     percorso, f = _apri("aziende-segnali" + ("-campione" if campione else ""))
-    indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
+    if indice_path is None:
+        indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
     archivio = carica_indice(indice_path)
     n = 0
     copertura: dict[str, int] = {}
@@ -639,7 +641,7 @@ def aziende(dsn: str, campione: int | None = None) -> int:
         with open(nome_manifest) as mf:
             manifest = json.load(mf)
     except (OSError, json.JSONDecodeError):
-        manifest = {"date": dt.date.today().isoformat()}
+        manifest = {"date": RUN_DATE}
     manifest["companies_rows"] = n
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
@@ -673,15 +675,65 @@ def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, 
     return names, projection["summary"], projection["coverage_shadow"]
 
 
+def companies_only(dsn: str) -> int:
+    global CARTELLA
+    radice = CARTELLA
+    with open(os.path.join(radice, "manifest-ultimo.json")) as source:
+        manifest = json.load(source)
+    files = manifest.get("files") or {}
+    jobs_name = files.get("jobs")
+    if manifest.get("state") != "ready" or not jobs_name or os.path.basename(jobs_name) != jobs_name:
+        raise FileNotFoundError("nessuna generazione jobs ready riutilizzabile")
+    jobs_path = os.path.join(radice, jobs_name)
+    if not os.path.isfile(jobs_path):
+        raise FileNotFoundError(jobs_path)
+    index_name = files.get("job_index")
+    if index_name and os.path.basename(index_name) != index_name:
+        raise ValueError("job_index non sicuro nel manifest")
+    index_path = os.path.join(radice, index_name) if index_name else None
+    staging = tempfile.mkdtemp(prefix=".staging-companies-", dir=radice)
+    try:
+        CARTELLA = staging
+        with open(os.path.join(staging, "manifest-ultimo.json"), "w") as output:
+            json.dump(manifest, output, indent=1, default=str)
+        if index_path is None or not os.path.isfile(index_path):
+            indice = indice_nuovo()
+            with gzip.open(jobs_path, "rt", encoding="utf-8") as source:
+                for linea in source:
+                    aggiorna_indice(indice, json.loads(linea))
+            index_path = os.path.join(radice, jobs_name + ".indice.json.gz")
+            scrivi_indice(index_path, indice)
+        n_aziende = aziende(dsn, indice_path=index_path)
+        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn)
+        extra_files["job_index"] = index_path
+        with open(os.path.join(staging, "manifest-ultimo.json")) as source:
+            manifest = json.load(source)
+        if shadow_summary:
+            manifest["legacy_vs_shadow"] = shadow_summary
+            manifest["coverage_shadow"] = coverage_shadow
+        companies_path = _ultimo_file(staging, "aziende-segnali")
+        pubblica_generazione(
+            staging, radice, manifest, jobs_name, os.path.basename(companies_path),
+            "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
+        )
+        return n_aziende
+    finally:
+        CARTELLA = radice
+        if os.path.isdir(staging):
+            import shutil
+            shutil.rmtree(staging)
+
+
 def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     global CARTELLA
     radice = CARTELLA
     staging = tempfile.mkdtemp(prefix=".staging-", dir=radice)
     try:
         CARTELLA = staging
-        n_jobs = attive(dsn, campione)
-        n_aziende = aziende(dsn, campione)
+        n_jobs, indice_path = attive(dsn, campione, return_index=True)
+        n_aziende = aziende(dsn, campione, indice_path=indice_path)
         extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn, campione)
+        extra_files["job_index"] = os.path.basename(indice_path)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
             manifest = json.load(f)
@@ -1005,6 +1057,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nivult.ats.esporta")
     ap.add_argument("--attive", action="store_true")
     ap.add_argument("--aziende", action="store_true")
+    ap.add_argument("--companies-only", action="store_true",
+                    help="rigenera aziende/golden/aliases riusando jobs e indice ready")
     ap.add_argument("--scadute", action="store_true")
     ap.add_argument("--flusso", action="store_true")
     ap.add_argument("--dry-run", action="store_true",
@@ -1015,7 +1069,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="per --attive/--aziende: solo N righe, in un file "
                          "«-campione» a parte (collaudo o assaggio)")
     args = ap.parse_args(argv)
-    serve_lock = args.attive or args.aziende or args.scadute
+    if args.companies_only and (args.attive or args.aziende or args.scadute or args.flusso):
+        ap.error("--companies-only non è combinabile con gli altri task")
+    serve_lock = args.attive or args.aziende or args.scadute or args.companies_only
     lock_fd = _acquisisci_lock() if serve_lock else None
     if serve_lock and lock_fd is None:
         log.info("export già in corso: questo lancio si ferma (%s)", LOCK_PATH)
@@ -1024,7 +1080,9 @@ def main(argv: list[str] | None = None) -> int:
         dsn = os.environ.get(
             "ATS_DATABASE_URL",
             "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
-        if args.attive and args.aziende:
+        if args.companies_only:
+            print("aziende:", companies_only(dsn))
+        elif args.attive and args.aziende:
             print("attive e aziende:", esporta_coppia(dsn, args.campione))
         else:
             if args.attive:
