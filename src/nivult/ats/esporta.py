@@ -383,7 +383,7 @@ def _vetrina_merge(campi: dict) -> None:
 
 def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
            fast: bool | None = None, page_size: int = 10000,
-           selection_ids: list | None = None):
+           selection_ids: list | None = None, snapshot: str | None = None):
     fast = os.environ.get("NIVULT_EXPORT_FAST") == "1" if fast is None else fast
     if fast and campione:
         raise ValueError("il fast path campione richiede selection_ids")
@@ -468,6 +468,9 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             copertura[chiave] += bool(riga.get(campo))
 
     with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute("SET TRANSACTION SNAPSHOT %s", (snapshot,))
         sorgente = sorgente_tecnologie(conn)
         fast_sql = fast and sorgente.job_technologies
         if not fast_sql:
@@ -520,6 +523,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 break
         if campione and n < campione:
             raise InvariantError(f"sample: solo {n} righe valide su {campione}")
+        if snapshot:
+            conn.execute("COMMIT")
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
