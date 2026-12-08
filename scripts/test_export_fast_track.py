@@ -42,9 +42,11 @@ def test_fallback_and_clean_company_resolution():
     misses = {"job": ("Raw Co", "Fallback", "raw description", "raw salary", "raw summary")}
     row, clean = export_fast._complete_row(_row(False), misses, companies, {}, {})
     assert clean and row[4] == "Live Co" and row[19] == "raw description"
-    row, clean = export_fast._complete_row(_row(True), misses, companies, {}, {})
+    row, clean = export_fast._complete_row(
+        _row(True), misses, companies, {"job": [{"id": "source"}]}, {"job": ["Python"]})
     assert clean and row[4] == "Live Co" and row[19] == "clean description"
     assert row[31] == "clean summary" and row[39] == "clean salary"
+    assert row[30] == ["Python"] and row[48] == [{"id": "source"}]
 
 
 def test_aggregator_uses_raw_company_only():

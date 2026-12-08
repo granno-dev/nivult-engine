@@ -118,7 +118,7 @@ def _resolve_misses(conn, rows):
     if not ids:
         return {}
     raw = conn.execute(_FETCH_SQL + " WHERE j.id=ANY(%s) ORDER BY j.id", (ids,)).fetchall()
-    return {r[0]: r[3:7] for r in (_clean_row(row) for row in raw)}
+    return {str(r[0]): r[3:7] for r in (_clean_row(row) for row in raw)}
 
 
 def merge_indice(dest: dict, source: dict) -> None:
@@ -213,12 +213,13 @@ def stream_fast(dsn: str, selection_ids, bench, projection, *, chunk_size: int =
             dup_fonti = {}
             for kind, job_id, sources in conn.execute(_DUP_SQL).fetchall():
                 if kind == "loser":
-                    dup_losers.add(job_id)
+                    dup_losers.add(str(job_id))
                 else:
-                    dup_fonti[job_id] = sources
+                    dup_fonti[str(job_id)] = sources
             dup_seconds = time.monotonic() - dup_started
             tech_started = time.monotonic()
-            technologies = dict(conn.execute(_TECH_SQL).fetchall())
+            technologies = {str(job_id): values for job_id, values in
+                            conn.execute(_TECH_SQL).fetchall()}
             tech_seconds = time.monotonic() - tech_started
             stream_fast.stats = {"dup_seconds": round(dup_seconds, 3),
                                  "tech_seconds": round(tech_seconds, 3),
