@@ -2,10 +2,14 @@
 """Banco di gleif_bulk: fixture sintetica in DuckDB in memoria, nessun DB
 esterno e nessuna rete. Copre normalizzazione, T0, T1, T2, T3, ambiguita'
 e disambiguazione T4, esclusione FUND, nomi generici, LAPSED/BRANCH,
-vincolo 1:1, conflitti N:1 e invarianti globali."""
+vincolo 1:1, conflitti N:1 e invarianti globali. Poi gleif_merge: export
+dei soli accettati (T3 mai esportato), rifiuto senza backup, piano di
+applicazione puro (idempotenza, guardie canonical/LEI/conflitti)."""
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import duckdb
@@ -13,7 +17,7 @@ import duckdb
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from nivult.ats import gleif_bulk
+from nivult.ats import gleif_bulk, gleif_merge
 from nivult.ats.registri_imprese import _norm
 
 PASSED: list[str] = []
@@ -161,6 +165,182 @@ def _fixture(con: duckdb.DuckDBPyConnection) -> None:
          for g in GOLDEN])
 
 
+def _match_finto(lei="LEI-X"):
+    return {"golden_id": "g1", "lei": lei, "tier": "T2", "confidence": 0.95,
+            "evidence": {"nome": "acme"},
+            "gleif": {"legal_name": "Acme Ltd", "elf_code": "D1", "entity_category": "GENERAL",
+                      "entity_status": "ACTIVE", "registration_status": "ISSUED",
+                      "jurisdiction": "GB", "creation_date": "2010-05-01",
+                      "hq": {"street": "1 Way", "city": "London", "region": None,
+                             "postal_code": "E1", "country": "GB"},
+                      "legal": {"street": None, "city": "London", "region": None,
+                                "postal_code": None, "country": "GB"}}}
+
+
+def _stato_base():
+    return {"golden_lei": None, "canonical_key": "domain:acme.example",
+            "founded_date": None,
+            "tenants": [{"id": "t1", "lei": None, "site_domain": "acme.example",
+                         "logo_domain": None}],
+            "domini_membri": [], "domini_conflitto": set(),
+            "altri_golden_con_lei": set(), "lei_in_bilanci": False,
+            "schede_esistenti": set(), "elf_nome": "Limited"}
+
+
+def prova_merge(con) -> None:
+    print("== export accettati ==")
+    righe = gleif_merge.righe_export(con, {"publish_date": "2026-12-08", "sha256": "abc"})
+    check("export: solo accettati", len(righe) == 7)
+    check("export: T3 mai esportato", all(r["tier"] != "T3" for r in righe))
+    check("export: solo tier ammessi",
+          {r["tier"] for r in righe} <= set(gleif_merge.TIER_AMMESSI))
+    check("export: nessun borderline/conflitto nel set",
+          all(r["tier"] in ("T1", "T2", "T4") for r in righe))
+    r1 = next(r for r in righe if r["golden_id"] == "g1")
+    check("export: evidenza e provenienza presenti",
+          r1["evidence"].get("reg_id_norm") == "05393282"
+          and r1["provenienza"]["sha256"] == "abc")
+    check("export: blocchi golden/gleif completi",
+          r1["golden"]["canonical_key"] == "domain:g1.example"
+          and r1["gleif"]["hq"]["city"] == "London"
+          and r1["gleif"]["legal"]["country"] == "GB")
+
+    print("== rifiuto senza backup ==")
+    with tempfile.TemporaryDirectory() as tmp:
+        vuoto = Path(tmp) / "vuoto.dump"
+        vuoto.touch()
+        pieno = Path(tmp) / "pieno.dump"
+        pieno.write_text("backup")
+        for label, percorso in (("mancante", None), ("vuoto", str(vuoto))):
+            try:
+                gleif_merge.verifica_backup(percorso)
+                check(f"backup {label}: rifiutato", False)
+            except SystemExit:
+                check(f"backup {label}: rifiutato", True)
+        check("backup valido accettato",
+              gleif_merge.verifica_backup(str(pieno)) == pieno)
+        try:
+            gleif_merge.applica(Path(tmp), "postgresql://127.0.0.1:1/inesistente",
+                                conferma=True, backup_file=None)
+            check("--conferma senza backup: rifiutato prima di connessione", False)
+        except SystemExit as exc:
+            check("--conferma senza backup: rifiutato prima di connessione",
+                  "backup" in str(exc).lower())
+        try:
+            gleif_merge.applica(Path(tmp), "postgresql://127.0.0.1:1/inesistente")
+            check("dry-run senza export: rifiutato senza toccare il DB", False)
+        except SystemExit as exc:
+            check("dry-run senza export: rifiutato senza toccare il DB",
+                  "export" in str(exc).lower())
+
+    print("== piano di applicazione ==")
+    p = gleif_merge.piano_match(_match_finto(), _stato_base())
+    check("piano base: applica via tenant", p["esito"] == "applica" and p["via"] == "tenant")
+    check("piano base: set lei + scheda",
+          p["set_lei"] == ("ats", "t1") and p["scheda"]["registro_id"] == "LEI-X")
+    check("scheda: sede HQ, founded se NULL, website mai",
+          p["scheda"]["city"] == "London" and p["scheda"]["founded"] == "2010-05-01"
+          and p["scheda"]["website"] is None and p["scheda"]["status"] == "active")
+    s2 = _stato_base()
+    s2["founded_date"] = "1999-01-01"
+    check("scheda: founded NON scritta se il Golden ce l'ha",
+          gleif_merge.piano_match(_match_finto(), s2)["scheda"]["founded"] is None)
+
+    s = _stato_base()
+    s["golden_lei"] = "LEI-ALTRO"
+    check("salta: LEI diverso sul Golden",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "lei_diverso_sul_golden")
+    s = _stato_base()
+    s["canonical_key"] = "registry:GB:05393282"
+    check("salta: canonical non di dominio (golden_id cambierebbe)",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "canonical_non_domain")
+    s = _stato_base()
+    s["canonical_key"] = "lei:LEI-X"
+    check("canonical lei:<LEI> gia' presente: applica",
+          gleif_merge.piano_match(_match_finto(), s)["esito"] == "applica")
+    s = _stato_base()
+    s["altri_golden_con_lei"] = {"g-altro"}
+    check("salta: LEI gia' su un altro Golden",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "lei_su_altro_golden")
+    s = _stato_base()
+    s["lei_in_bilanci"] = True
+    check("salta: LEI in bilanci (claims ESEF si attaccherebbero)",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "lei_in_bilanci")
+    s["golden_lei"] = "LEI-X"
+    check("LEI in bilanci ma gia' nel build via ATS: non blocca",
+          gleif_merge.piano_match(_match_finto(), s)["esito"] == "applica")
+    s["bilanci_da_fuori"] = True
+    check("salta: riga ESEF fuori dal build entrerebbe col nostro LEI",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "lei_in_bilanci")
+    s = _stato_base()
+    s["altri_senza_golden"] = True
+    check("salta: LEI su righe senza Golden (entrerebbero nel build)",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "lei_altrove_non_risolta")
+    s = _stato_base()
+    s["domini_conflitto"] = {"acme.example"}
+    check("salta: dominio del tenant in conflitto LEI",
+          gleif_merge.piano_match(_match_finto(), s)["motivo"] == "conflitto_dominio_lei")
+
+    s = _stato_base()
+    s["tenants"] = [{"id": "t1", "lei": "LEI-ALTRO", "site_domain": "acme.example",
+                     "logo_domain": None},
+                    {"id": "t2", "lei": None, "site_domain": "acme2.example",
+                     "logo_domain": None}]
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("tenant con LEI diverso mai toccato: scelto l'altro",
+          p["esito"] == "applica" and p["tenant_id"] == "t2")
+    s["domini_conflitto"] = {"acme2.example"}
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("tutti i tenant sporchi: salta", p["esito"] == "salta")
+
+    s = _stato_base()
+    s["tenants"] = []
+    s["domini_membri"] = [{"domain": "acme.example", "lei": None}]
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("golden senza tenant: solo LEI sul dominio, niente scheda",
+          p["esito"] == "applica" and p["via"] == "dominio"
+          and p["set_lei"] == ("dominio", "acme.example") and p["scheda"] is None)
+
+    print("== idempotenza ==")
+    s = _stato_base()
+    s["tenants"] = [{"id": "t1", "lei": "LEI-X", "site_domain": "acme.example",
+                     "logo_domain": None}]
+    s["schede_esistenti"] = {"t1"}
+    check("secondo giro: invariato, zero azioni",
+          gleif_merge.piano_match(_match_finto(), s)["esito"] == "invariato")
+    s["schede_esistenti"] = set()
+    p = gleif_merge.piano_match(_match_finto(), s)
+    check("lei gia' sul tenant: solo la scheda mancante",
+          p["esito"] == "applica" and p["set_lei"] is None and p["scheda"] is not None)
+    s = _stato_base()
+    s["tenants"] = [{"id": "t1", "lei": None, "site_domain": "a.example", "logo_domain": None},
+                    {"id": "t2", "lei": "LEI-X", "site_domain": "b.example", "logo_domain": None}]
+    s["schede_esistenti"] = {"t2"}
+    check("il tenant col LEI vince sempre (stessa scelta al secondo giro)",
+          gleif_merge.piano_match(_match_finto(), s)["esito"] == "invariato")
+
+    print("== export su file (workdir finto) ==")
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        (workdir / "meta").mkdir()
+        (workdir / "meta" / "download-meta.json").write_text(
+            json.dumps({"publish_date": "2026-12-08", "url": "https://example.test/x.zip"}))
+        (workdir / "meta" / "sha256.txt").write_text("deadbeef  gleif-lei2.csv.zip\n")
+        con_file = duckdb.connect(str(workdir / "gleif.duckdb"))
+        _fixture(con_file)
+        gleif_bulk.esegui_match(con_file)
+        con_file.close()
+        meta = gleif_merge.esporta_accettati(workdir)
+        check("export file: 7 righe, 1:1", meta["righe"] == 7)
+        scritte = [json.loads(x) for x in (workdir / "export-accettati.jsonl")
+                   .read_text().splitlines()]
+        check("export file: T3 mai esportato",
+              all(r["tier"] in ("T1", "T2", "T4") for r in scritte))
+        check("export file: provenienza da meta",
+              scritte[0]["provenienza"]["sha256"] == "deadbeef"
+              and scritte[0]["provenienza"]["publish_date"] == "2026-12-08")
+
+
 def main() -> int:
     print("== normalizzazione ==")
     check("norm riusa _norm dei registri", gleif_bulk.norm_nome is _norm)
@@ -256,6 +436,8 @@ def main() -> int:
                       "WHERE status = 'accettato' GROUP BY 1 HAVING count(*) > 1)").fetchone()[0] == 0)
     check("FUND assente dai tier per nome",
           conta("lei = 'LEI-FUND' AND tier IN ('T2','T3','T4','T5','T6')") == 0)
+
+    prova_merge(con)
 
     print(f"\n{len(PASSED)} ok, {len(FAILED)} falliti")
     return 1 if FAILED else 0

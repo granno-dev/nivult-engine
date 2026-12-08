@@ -1,10 +1,9 @@
 """GLEIF Golden Copy (LEI2) in staging DuckDB e candidati di match per i
-Golden Record — Sprint 2 blocco 1, SOLO dry-run (08/12/2026).
+Golden Record — Sprint 2 blocco 1 (08/12/2026).
 
 Misura quanto il bulk GLEIF arricchirebbe i ~221K Golden Record senza
 scrivere NULLA su Postgres: lo snapshot dei Golden e' una COPY in una
-transazione read-only, tutto il resto vive in DuckDB nel workdir. Nessuna
-opzione --apply esiste in questo task.
+transazione read-only, tutto il resto vive in DuckDB nel workdir.
 
 Fasi (default: tutte):
 
@@ -12,6 +11,16 @@ Fasi (default: tutte):
     python -m nivult.ats.gleif_bulk --staging    # zip -> DuckDB + snapshot Golden
     python -m nivult.ats.gleif_bulk --match      # candidati T0..T6
     python -m nivult.ats.gleif_bulk --report     # report-gleif.md/json
+
+Fase A del merge (gleif_merge, stesso workdir):
+
+    python -m nivult.ats.gleif_bulk --esporta-accettati   # export-accettati.jsonl
+    python -m nivult.ats.gleif_bulk --applica             # DRY-RUN, zero scritture
+    python -m nivult.ats.gleif_bulk --applica --conferma --backup-file <path>
+
+L'applicazione scrive solo sulle tabelle sorgente (aziende_registro fonte
+'gleif', ats_companies.lei/company_domains.lei se NULL): il merge sui Golden
+lo fa il build notturno esistente. Vedi nivult.ats.gleif_merge.
 
 La normalizzazione dei nomi e' `registri_imprese._norm`, la STESSA usata
 per i Golden (bilanci, domini_datori, scheda_sito): due normalizzazioni
@@ -995,9 +1004,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--refresh-snapshot", action="store_true",
                     help="rilegge i Golden da Postgres anche se i CSV esistono gia'")
     ap.add_argument("--dsn", default=None, help="default: ATS_DATABASE_URL o /opt/nivult/.env")
+    ap.add_argument("--esporta-accettati", action="store_true",
+                    help="scrive export-accettati.jsonl (solo T1/T2/T4 accettati)")
+    ap.add_argument("--applica", action="store_true",
+                    help="DRY-RUN del merge su Postgres; scrive solo con --conferma")
+    ap.add_argument("--conferma", action="store_true",
+                    help="con --applica: scrive davvero (richiede --backup-file)")
+    ap.add_argument("--backup-file", default=None,
+                    help="backup dichiarato, obbligatorio con --conferma")
+    ap.add_argument("--batch-size", type=int, default=500,
+                    help="match per transazione in --applica --conferma")
     args = ap.parse_args(argv)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    if args.esporta_accettati or args.applica:
+        from nivult.ats import gleif_merge
+        if args.esporta_accettati:
+            gleif_merge.esporta_accettati(workdir)
+        if args.applica:
+            gleif_merge.applica(workdir, args.dsn or _dsn_ats(),
+                                conferma=args.conferma, backup_file=args.backup_file,
+                                batch_size=args.batch_size)
+        return 0
     tutte = not (args.scarica or args.staging or args.match or args.report)
     if args.scarica or tutte:
         inizio = time.perf_counter()
