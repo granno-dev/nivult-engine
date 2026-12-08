@@ -40,6 +40,14 @@ def indice_nuovo() -> dict:
     return {}
 
 
+_INDICE_NOW = None
+
+
+def imposta_indice_now(value) -> None:
+    global _INDICE_NOW
+    _INDICE_NOW = value
+
+
 def aggiorna_indice(indice: dict, riga: dict) -> None:
     ats, slug = riga.get("ats"), riga.get("company_slug")
     if not ats or not slug:
@@ -59,7 +67,7 @@ def aggiorna_indice(indice: dict, riga: dict) -> None:
     if riga.get("language"):
         a["languages"].add(riga["language"])
     posted = _data(riga.get("posted_at"))
-    if posted and posted >= dt.datetime.now(dt.UTC) - dt.timedelta(days=30):
+    if posted and posted >= (_INDICE_NOW or dt.datetime.now(dt.UTC)) - dt.timedelta(days=30):
         a["jobs_posted_30d"] += 1
     for name, value in (("first_seen", min), ("last_seen", max)):
         if posted and (a[name] is None or value(a[name], posted) == posted):

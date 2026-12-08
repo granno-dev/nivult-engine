@@ -41,6 +41,7 @@ from nivult.ats.export_quality import (
     InvariantError,
     aggiorna_indice,
     carica_indice,
+    imposta_indice_now,
     indice_nuovo,
     pubblica_generazione,
     scrivi_indice,
@@ -383,7 +384,9 @@ def _vetrina_merge(campi: dict) -> None:
 
 def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
            fast: bool | None = None, page_size: int = 10000,
-           selection_ids: list | None = None, snapshot: str | None = None):
+           selection_ids: list | None = None, snapshot: str | None = None,
+           index_now=None):
+    imposta_indice_now(index_now)
     fast = os.environ.get("NIVULT_EXPORT_FAST") == "1" if fast is None else fast
     if fast and campione:
         raise ValueError("il fast path campione richiede selection_ids")
