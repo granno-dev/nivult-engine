@@ -316,15 +316,6 @@ echo "── ponte verso il motore"
 /opt/nivult/engine/deploy/ponte-ats.sh >> "$LOG_DIR/ats-nightly.log" 2>&1 \
   && echo "   ok" || echo "   FALLITO"
 
-# Sidecar export best effort: eventuali righe stale usano il fallback inline.
-echo "── export sidecar sync (best effort)"
-if nice -n 15 ionice -c3 "$PY" -m nivult.ats.export_sidecar --sync \
-  >> "$LOG_DIR/ats-nightly.log" 2>&1; then
-  echo "   ok"
-else
-  echo "   AVVISO: export sidecar sync non riuscito; continuo con fallback inline"
-fi
-
 # Golden shadow best effort: l'export legacy non deve mai dipendere da qui.
 echo "── company shadow (best effort)"
 shadow_tmp=$(mktemp -d /var/tmp/nivult-company-shadow.XXXXXX)
