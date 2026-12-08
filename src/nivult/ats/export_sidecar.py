@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import nullcontext
 from multiprocessing import Pool
 
 import psycopg
@@ -103,7 +104,7 @@ def backfill_ids(conn, ids: list[uuid.UUID], *, batch_size: int = 2000,
                  workers: int = 3) -> dict:
     started = time.monotonic()
     done = 0
-    with Pool(workers) if workers > 1 else None as pool:
+    with Pool(workers) if workers > 1 else nullcontext() as pool:
         for offset in range(0, len(ids), batch_size):
             batch = ids[offset:offset + batch_size]
             sync_started_at = conn.execute("SELECT now()").fetchone()[0]
