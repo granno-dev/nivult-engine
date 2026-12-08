@@ -6,46 +6,60 @@ import pytest
 
 from nivult.ats import export_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
-from nivult.ats.export_sidecar import CONTENT_HASH_SQL, RAW_DESCRIPTION_SQL
+from nivult.ats.export_quality import aggiorna_indice
+from nivult.ats.export_sidecar import CONTENT_HASH_SQL, RAW_DESCRIPTION_SQL, backfill_ctid
 from nivult.ats.qualita_dati import campi_esportati
 from nivult.ats.testo import CHIAVI
 
 
-def test_strict_hash_only_sidecar_inputs():
+def test_strict_live_hash_has_no_raw_or_live_columns():
     assert "jsonb_build_array" in CONTENT_HASH_SQL
-    assert "d.salary_text" in CONTENT_HASH_SQL
-    assert "sf.sintesi" in CONTENT_HASH_SQL
-    for forbidden in ("fetched_at", "expired_at", "j.country", "j.city", "salary_min",
-                      "salary_max", "x.family", "d.benefits", "content_updated_at"):
+    for expected in ("j.platform_id", "j.slug", "d.salary_text", "sf.sintesi"):
+        assert expected in CONTENT_HASH_SQL
+    for forbidden in ("j.raw", "fetched_at", "expired_at", "j.country", "j.city",
+                      "salary_min", "salary_max", "x.family", "d.benefits",
+                      "content_updated_at"):
         assert forbidden not in CONTENT_HASH_SQL
     for key in (*CHIAVI, "_jobposting", "ShortDescriptionStr"):
         assert key in RAW_DESCRIPTION_SQL
 
 
 def _row(clean=False):
-    values = [None] * 60
-    values[2:5] = ["jsonld", "tenant", "Raw & Co"]
-    values[19] = "raw description"
-    values[31] = "raw summary"
-    values[39] = "raw salary"
-    values[52:60] = ["Raw & Co", "Fallback", "Clean Co", "Clean fallback",
-                     "clean description", "clean salary", "clean summary", clean]
+    values = [None] * 62
+    values[0] = "job"
+    values[2:5] = ["jsonld", "tenant", None]
+    values[19] = None
+    values[31] = None
+    values[39] = None
+    values[52:62] = ["Clean Co", "Clean fallback", "clean description", "clean salary",
+                     "clean summary", "job" if clean else None, "pulito-v1", "hash",
+                     False, "hash"]
     return values
 
 
 def test_fallback_and_clean_company_resolution():
     companies = {("jsonld", "tenant"): ("Live Co", "direct", "example.com")}
-    row, clean = export_fast._complete_row(_row(False), companies)
-    assert not clean and row[4] == "Live Co" and row[19] == "raw description"
-    row, clean = export_fast._complete_row(_row(True), companies)
+    misses = {"job": ("Raw Co", "Fallback", "raw description", "raw salary", "raw summary")}
+    row, clean = export_fast._complete_row(_row(False), misses, companies, {}, {})
+    assert clean and row[4] == "Live Co" and row[19] == "raw description"
+    row, clean = export_fast._complete_row(_row(True), misses, companies, {}, {})
     assert clean and row[4] == "Live Co" and row[19] == "clean description"
     assert row[31] == "clean summary" and row[39] == "clean salary"
 
 
 def test_aggregator_uses_raw_company_only():
     companies = {("jsonld", "tenant"): ("Live Co", "aggregator", "example.com")}
-    row, clean = export_fast._complete_row(_row(True), companies)
+    row, clean = export_fast._complete_row(_row(True), {}, companies, {}, {})
     assert clean and row[4] == "Clean Co"
+
+
+def test_outbox_forces_micro_query_fallback():
+    row = _row(True)
+    row[60] = True
+    assert not export_fast._valid(row)
+    misses = {"job": ("Raw Co", None, "fallback description", None, None)}
+    row, _ = export_fast._complete_row(row, misses, {}, {}, {})
+    assert row[19] == "fallback description"
 
 
 def test_orjson_preserves_stdlib_types_and_datetime_strings():
@@ -104,8 +118,34 @@ def test_pigz_success(monkeypatch, tmp_path):
     assert (tmp_path / "out.gz").is_file()
 
 
-def test_fast_query_live_jt_sources_and_outbox():
-    assert "JOIN job_technologies" in export_fast._PAGE_SQL
-    assert "JOIN ats_jobs k ON k.duplicate_key=p.duplicate_key" in export_fast._PAGE_SQL
-    assert "o.job_id IS NULL" in export_fast._PAGE_SQL
-    assert "enable_mergejoin" not in export_fast._PAGE_SQL
+def test_fast_query_has_no_raw_and_live_maps():
+    assert "j.raw" not in export_fast._MAIN_SELECT
+    assert "NOT EXISTS" not in export_fast._MAIN_SELECT
+    assert "ORDER BY j.id" not in export_fast._MAIN_SELECT
+    assert "ORDER BY k.posted_at DESC NULLS LAST,k.id" in export_fast._DUP_SQL
+    assert "array_agg(DISTINCT c.canonical_name" in export_fast._TECH_SQL
+    assert callable(backfill_ctid)
+
+
+def test_merge_indice_matches_single_process():
+    rows = [
+        {"id": "1", "ats": "greenhouse", "company_slug": "acme", "company": "Acme",
+         "country": "IT", "company_domain": "acme.it", "language": "it",
+         "skills": ["SQL"], "technologies": ["DuckDB"], "active_jobs": 1,
+         "posted_at": "2026-12-08T10:00:00+00:00"},
+        {"id": "2", "ats": "greenhouse", "company_slug": "acme", "company": "Acme",
+         "country": "IT", "company_domain": "acme.it", "language": "en",
+         "skills": ["SQL", "Python"], "technologies": ["DuckDB", "Python"],
+         "active_jobs": 1, "posted_at": "2026-12-08T11:00:00+00:00"},
+    ]
+    single = {}
+    first = {}
+    second = {}
+    aggiorna_indice(first, rows[0])
+    aggiorna_indice(second, rows[1])
+    for row in rows:
+        aggiorna_indice(single, row)
+    merged = {}
+    export_fast.merge_indice(merged, first)
+    export_fast.merge_indice(merged, second)
+    assert merged == single

@@ -26,9 +26,8 @@ RAW_DESCRIPTION_SQL = """COALESCE((SELECT v FROM unnest(ARRAY[
     j.raw->>'description_html', j.raw->>'descriptionBody', j.raw->>'text',
     j.raw->'_jobposting'->>'description', j.raw->>'ShortDescriptionStr'
 ]) v WHERE length(v) >= 80 LIMIT 1), '')"""
-CONTENT_HASH_SQL = f"""encode(sha256(convert_to(jsonb_build_array(
-    {RAW_COMPANY_NAME_SQL}, {RAW_COMPANY_FALLBACK_SQL}, {RAW_DESCRIPTION_SQL},
-    d.salary_text, sf.sintesi)::text, 'UTF8')), 'hex')"""
+CONTENT_HASH_SQL = """encode(sha256(convert_to(jsonb_build_array(
+    j.platform_id, j.slug, d.salary_text, sf.sintesi)::text, 'UTF8')), 'hex')"""
 
 _FETCH_SQL = f"""
     SELECT j.id, {CONTENT_HASH_SQL}, {RAW_COMPANY_NAME_SQL},
@@ -128,6 +127,31 @@ def backfill(dsn: str, *, limit: int = 0, batch_size: int = 2000,
         return backfill_ids(conn, ids, batch_size=batch_size, workers=workers)
 
 
+def _ctid_worker(args):
+    dsn, ids, batch_size = args
+    if not ids:
+        return {"rows": 0, "seconds": 0.0, "rows_per_second": 0.0}
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        return backfill_ids(conn, ids, batch_size=batch_size, workers=1)
+
+
+def backfill_ctid(dsn: str, *, limit: int = 0, batch_size: int = 2000,
+                  workers: int = 4) -> dict:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        ids = [r[0] for r in conn.execute(
+            "SELECT id FROM ats_jobs WHERE expired_at IS NULL LIMIT %s",
+            (limit or 9223372036854775807,)).fetchall()]
+    started = time.monotonic()
+    size = (len(ids) + workers - 1) // workers
+    chunks = [ids[offset:offset + size] for offset in range(0, len(ids), size)]
+    with Pool(workers) as pool:
+        results = pool.map(_ctid_worker, [(dsn, chunk, batch_size) for chunk in chunks])
+    elapsed = time.monotonic() - started
+    return {"rows": sum(r["rows"] for r in results), "seconds": round(elapsed, 3),
+            "rows_per_second": round(len(ids) / max(elapsed, 0.001), 1),
+            "workers": workers, "worker_results": results}
+
+
 def sync(dsn: str, *, limit: int = 25000, batch_size: int = 2000,
          workers: int = 3) -> dict:
     with psycopg.connect(dsn, autocommit=True) as conn:
@@ -158,11 +182,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sync", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=2000)
-    parser.add_argument("--workers", type=int, default=3, choices=(1, 2, 3))
+    parser.add_argument("--workers", type=int, default=3, choices=(1, 2, 3, 4))
+    parser.add_argument("--ctid", action="store_true")
     args = parser.parse_args(argv)
     dsn = os.environ["ATS_DATABASE_URL"]
     result = (sync(dsn, limit=args.limit or 25000, batch_size=args.batch_size,
                    workers=args.workers) if args.sync else
+              backfill_ctid(dsn, limit=args.limit, batch_size=args.batch_size,
+                            workers=args.workers) if args.ctid else
               backfill(dsn, limit=args.limit, batch_size=args.batch_size,
                        workers=args.workers))
     print(json.dumps(result))

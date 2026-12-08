@@ -35,7 +35,7 @@ from dataclasses import dataclass
 import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
-from nivult.ats.export_fast import blocchi_fast, carica_companies
+from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
 from nivult.ats.export_quality import (
     InvariantError,
@@ -424,7 +424,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
     inizio = time.monotonic()
     ultimo_avanzamento = inizio
 
-    def scrivi(riga: dict) -> None:
+    def scrivi(riga: dict, serialized: bytes | None = None, indicizza: bool = True) -> None:
         nonlocal n, vet_nuove, ultimo_avanzamento
         if riga.get("country"):
             vet_paesi.add(riga["country"])
@@ -438,8 +438,13 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 fs = fs.replace(tzinfo=dt.UTC)
             if fs >= soglia_24h:
                 vet_nuove += 1
-        f.write(riga_orjson(riga) if fast else _riga(**riga))
-        aggiorna_indice(indice, riga)
+        if serialized is not None:
+            if serialized:
+                f.write(serialized)
+        else:
+            f.write(riga_orjson(riga) if fast else _riga(**riga))
+        if indicizza:
+            aggiorna_indice(indice, riga)
         n += 1
         if not campione and n % 2000 == 0:
             adesso = time.monotonic()
@@ -480,7 +485,6 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        companies = carica_companies(conn) if fast_sql else {}
         where = """j.expired_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM ats_jobs d
                                 WHERE d.duplicate_key = j.duplicate_key
@@ -498,21 +502,21 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             filtri_campione += " AND j.id=ANY(%s)"
             params = (selection_ids,)
         if fast_sql:
-            blocchi = blocchi_fast(
-                conn, "WHERE " + where + filtri_campione, companies, params,
-                page_size=page_size, massimo=campione * 4 if campione else None)
+            for output, indice_parziale, records in stream_fast(
+                    dsn, selection_ids, bench, proiezione, snapshot=snapshot):
+                f.write(output)
+                merge_indice(indice, indice_parziale)
+                for riga in records:
+                    scrivi(riga, serialized=b"", indicizza=False)
+            blocchi = []
         else:
             blocchi = _blocchi_keyset(
                 conn, select_attive, "WHERE " + where + filtri_campione, params,
                 chiave="j.id", massimo=campione * 4 if campione else None)
         for blocco in blocchi:
             for r in blocco:
-                precleaned = False
-                if fast_sql:
-                    r, precleaned = r
                 riga = _riga_attiva(
-                    r, bench, proiezione, technology_source=sorgente.nome,
-                    precleaned=precleaned)
+                    r, bench, proiezione, technology_source=sorgente.nome)
                 if campione:
                     try:
                         valida_job_sample(riga, n)
