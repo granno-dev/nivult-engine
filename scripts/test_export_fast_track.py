@@ -132,6 +132,37 @@ def test_pigz_success(monkeypatch, tmp_path):
     assert (tmp_path / "out.gz").is_file()
 
 
+def test_tsv_unescape_null_empty_unicode_and_controls():
+    assert export_fast._unescape_cell(b"\\N") is None
+    assert export_fast._unescape_cell(b"") == ""
+    assert export_fast._unescape_cell("città".encode()) == "città"
+    assert export_fast._unescape_cell(b"a\\\\b") == "a\\b"
+    assert export_fast._unescape_cell(b"a\\tb") == "a\tb"
+    assert export_fast._unescape_cell(b"a\\nb") == "a\nb"
+    assert export_fast._unescape_cell(b"a\\rb") == "a\rb"
+    assert export_fast._unescape_cell(b"a\\053b") == "a+b"
+
+
+def test_tsv_array_and_typed_fields():
+    cells = [b"\\N"] * 62
+    cells[0] = b"job"
+    cells[12] = b'{"SQL","a,b",NULL,"NULL"}'
+    cells[22] = b"{}"
+    cells[13] = b"12.50"
+    cells[38] = b'["remote"]'
+    cells[46] = b"7"
+    cells[60] = b"t"
+    row = export_fast.parse_tsv_line(b"\t".join(cells))
+    assert row[12] == ["SQL", "a,b", None, "NULL"]
+    assert row[22] == [] and row[13] == 12.5 and row[38] == ["remote"]
+    assert row[46] == 7 and row[60] is True and row[14] is None
+
+
+def test_copy_buffers_preserve_complete_lines():
+    buffers = list(export_fast._copy_buffers(iter([b"a\nb", b"\nc\n"]), size=2))
+    assert buffers == [b"a\nb\n", b"c\n"]
+
+
 def test_fast_query_has_no_raw_and_live_maps():
     assert "j.raw" not in export_fast._MAIN_SELECT
     assert "NOT EXISTS" not in export_fast._MAIN_SELECT

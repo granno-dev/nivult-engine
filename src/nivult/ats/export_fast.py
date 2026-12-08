@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import gc
 import json
 import time
 from multiprocessing import Pool
@@ -45,7 +46,7 @@ _MAIN_FROM = """FROM ats_jobs j
  LEFT JOIN job_classifications x ON x.job_id=j.id
  LEFT JOIN sintesi_finali sf ON sf.job_id=j.id
  WHERE j.expired_at IS NULL"""
-_MAIN_SELECT = """SELECT encode(convert_to(jsonb_build_array(
+_MAIN_SELECT = """SELECT
  j.id,j.title,j.platform_id,j.slug,NULL,j.url,j.country,j.city,j.location,j.lang,
  j.seniority,j.remote,j.skills,j.salary_min,j.salary_max,j.salary_currency,j.posted_at,
  COALESCE(j.created_at,j.posted_at,j.fetched_at),j.fetched_at,NULL,x.family,j.employment_type,
@@ -55,7 +56,7 @@ _MAIN_SELECT = """SELECT encode(convert_to(jsonb_build_array(
  d.latitude,d.longitude,d.geo_da,d.applicants_count,d.is_easy_apply,NULL,j.content_updated_at,
  NULL,NULL,ec.raw_company_name,ec.raw_company_fallback,ec.description,ec.salary_text,ec.summary,
  ec.job_id,ec.cleaner_version,ec.content_hash,(o.job_id IS NOT NULL),
- """ + CONTENT_HASH_SQL + ")::text,'UTF8'),'hex') " + _MAIN_FROM
+ """ + CONTENT_HASH_SQL + " " + _MAIN_FROM
 
 _WORK_BENCH = None
 _WORK_PROJECTION = None
@@ -80,6 +81,8 @@ def _source_type(company, platform_id: str) -> str:
 def _data(value, date_only=False):
     if value is None:
         return None
+    if len(value) >= 3 and value[-3] in "+-" and value[-2:].isdigit():
+        value += ":00"
     parsed = dt.datetime.fromisoformat(value)
     return parsed.date() if date_only else parsed
 
@@ -154,17 +157,129 @@ def merge_indice(dest: dict, source: dict) -> None:
             current["last_seen"] = incoming["last_seen"]
 
 
-def _init_worker(bench, projection):
-    global _WORK_BENCH, _WORK_PROJECTION
+_WORK_COMPANIES = None
+_WORK_DUP_LOSERS = None
+_WORK_DUP_FONTI = None
+_WORK_TECHNOLOGIES = None
+_WORK_DSN = None
+_WORK_SNAPSHOT = None
+_WORK_MISS_CONN = None
+
+
+def _init_worker(bench, projection, companies, dup_losers, dup_fonti, technologies,
+                 dsn, snapshot):
+    global _WORK_BENCH, _WORK_PROJECTION, _WORK_COMPANIES, _WORK_DUP_LOSERS
+    global _WORK_DUP_FONTI, _WORK_TECHNOLOGIES, _WORK_DSN, _WORK_SNAPSHOT
+    gc.disable()
     _WORK_BENCH, _WORK_PROJECTION = bench, projection
+    _WORK_COMPANIES, _WORK_DUP_LOSERS = companies, dup_losers
+    _WORK_DUP_FONTI, _WORK_TECHNOLOGIES = dup_fonti, technologies
+    _WORK_DSN, _WORK_SNAPSHOT = dsn, snapshot
 
 
-def _process_chunk(rows):
+def _unescape_cell(value: bytes) -> str:
+    if value == b"\\N":
+        return None
+    if b"\\" not in value:
+        return value.decode()
+    output = bytearray()
+    escapes = {ord("n"): 10, ord("r"): 13, ord("t"): 9, ord("b"): 8,
+               ord("f"): 12, ord("v"): 11, ord("\\"): 92}
+    index = 0
+    while index < len(value):
+        if value[index] != 92:
+            output.append(value[index])
+            index += 1
+            continue
+        index += 1
+        if index >= len(value):
+            output.append(92)
+            break
+        char = value[index]
+        if char in escapes:
+            output.append(escapes[char])
+            index += 1
+        elif 48 <= char <= 55:
+            digits = value[index:index + 3]
+            output.append(int(digits, 8))
+            index += len(digits)
+        else:
+            output.append(char)
+            index += 1
+    return output.decode()
+
+
+def _array(value):
+    if value is None:
+        return None
+    if not value.startswith("{"):
+        raise ValueError(f"array PostgreSQL non valido: {value[:30]!r}")
+    inner = value[1:-1]
+    if not inner:
+        return []
+    items = []
+    current = []
+    quoted = False
+    was_quoted = False
+    escaped = False
+    for char in inner:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+            was_quoted = True
+        elif char == "," and not quoted:
+            value = "".join(current)
+            items.append(value if was_quoted or value != "NULL" else None)
+            current, was_quoted = [], False
+        else:
+            current.append(char)
+    value = "".join(current)
+    items.append(value if was_quoted or value != "NULL" else None)
+    return items
+
+
+def parse_tsv_line(line: bytes) -> list:
+    values = [_unescape_cell(cell) for cell in line.split(b"\t")]
+    if len(values) != 62:
+        raise ValueError(f"riga TSV con {len(values)} colonne invece di 62")
+    for index in (12, 22):
+        values[index] = _array(values[index])
+    values[38] = json.loads(values[38]) if values[38] is not None else None
+    for index in (13, 14, 43, 44):
+        values[index] = float(values[index]) if values[index] is not None else None
+    values[46] = int(values[46]) if values[46] is not None else None
+    for index in (29, 34, 37, 47, 60):
+        values[index] = values[index] == "t" if values[index] is not None else None
+    return values
+
+
+def _miss_connection():
+    global _WORK_MISS_CONN
+    if _WORK_MISS_CONN is None:
+        from psycopg import sql as pg_sql
+        _WORK_MISS_CONN = psycopg.connect(_WORK_DSN, autocommit=True)
+        if _WORK_SNAPSHOT:
+            _WORK_MISS_CONN.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            _WORK_MISS_CONN.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(_WORK_SNAPSHOT)))
+    return _WORK_MISS_CONN
+
+
+def _process_chunk(buffer: bytes):
     from .esporta import _riga_attiva
     indice = {}
     records = []
     output = []
-    for values, precleaned in rows:
+    rows = [parse_tsv_line(line) for line in buffer.splitlines() if line]
+    rows = [row for row in rows if row[0] not in _WORK_DUP_LOSERS]
+    misses = _resolve_misses(_miss_connection(), rows)
+    for row in rows:
+        values, precleaned = _complete_row(row, misses, _WORK_COMPANIES,
+                                           _WORK_DUP_FONTI, _WORK_TECHNOLOGIES)
         record = _riga_attiva(values, _WORK_BENCH, _WORK_PROJECTION,
                               technology_source="job_technologies", precleaned=precleaned)
         records.append(record)
@@ -173,28 +288,26 @@ def _process_chunk(rows):
     return b"".join(output), indice, records
 
 
-def _copy_lines(copy):
+def _copy_buffers(copy, size: int):
     buffer = b""
+    chunk = bytearray()
+    count = 0
     for data in copy:
         buffer += bytes(data)
         lines = buffer.split(b"\n")
         buffer = lines.pop()
         for line in lines:
-            if line:
-                yield json.loads(bytes.fromhex(line.decode()))
-    if buffer:
-        yield json.loads(bytes.fromhex(buffer.decode()))
-
-
-def _chunks(rows, size):
-    chunk = []
-    for row in rows:
-        chunk.append(row)
-        if len(chunk) == size:
-            yield chunk
-            chunk = []
+            if not line:
+                continue
+            chunk += line + b"\n"
+            count += 1
+            if count == size:
+                yield bytes(chunk)
+                chunk = bytearray()
+                count = 0
+    chunk += buffer
     if chunk:
-        yield chunk
+        yield bytes(chunk)
 
 
 def stream_fast(dsn: str, selection_ids, bench, projection, *, chunk_size: int = 2000,
@@ -206,51 +319,40 @@ def stream_fast(dsn: str, selection_ids, bench, projection, *, chunk_size: int =
             conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
             conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
                 pg_sql.Literal(snapshot)))
-        with Pool(workers, initializer=_init_worker, initargs=(bench, projection)) as pool:
-            companies = carica_companies(conn)
-            dup_started = time.monotonic()
-            dup_losers = set()
-            dup_fonti = {}
-            for kind, job_id, sources in conn.execute(_DUP_SQL).fetchall():
-                if kind == "loser":
-                    dup_losers.add(str(job_id))
-                else:
-                    dup_fonti[str(job_id)] = sources
-            dup_seconds = time.monotonic() - dup_started
-            tech_started = time.monotonic()
-            technologies = {str(job_id): values for job_id, values in
-                            conn.execute(_TECH_SQL).fetchall()}
-            tech_seconds = time.monotonic() - tech_started
-            stream_fast.stats = {"dup_seconds": round(dup_seconds, 3),
-                                 "tech_seconds": round(tech_seconds, 3),
-                                 "startup_seconds": round(time.monotonic() - started, 3)}
-            where = " AND j.id=ANY(%s)" if selection_ids is not None else ""
-            params = (selection_ids,) if selection_ids is not None else ()
-            conn.execute("SET work_mem='512MB'")
-            conn.execute("SET max_parallel_workers_per_gather=0")
-            with psycopg.connect(dsn, autocommit=True) as miss_conn:
-                if snapshot:
-                    miss_conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
-                    miss_conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
-                        pg_sql.Literal(snapshot)))
-                with conn.cursor() as cur, \
-                        cur.copy("COPY (" + _MAIN_SELECT + where + ") TO STDOUT", params) as copy:
-                    def prepared():
-                        for chunk in _chunks(_copy_lines(copy), chunk_size):
-                            chunk = [row for row in chunk if row[0] not in dup_losers]
-                            if not chunk:
-                                continue
-                            misses = _resolve_misses(miss_conn, chunk)
-                            yield [_complete_row(row, misses, companies, dup_fonti,
-                                                 technologies) for row in chunk]
-                    pending = []
-                    for chunk in prepared():
-                        pending.append(pool.apply_async(_process_chunk, (chunk,)))
-                        if len(pending) >= workers * 2:
-                            yield pending.pop(0).get()
-                    for result in pending:
-                        yield result.get()
-                if snapshot:
-                    miss_conn.execute("COMMIT")
+        companies = carica_companies(conn)
+        dup_started = time.monotonic()
+        dup_losers = set()
+        dup_fonti = {}
+        for kind, job_id, sources in conn.execute(_DUP_SQL).fetchall():
+            if kind == "loser":
+                dup_losers.add(str(job_id))
+            else:
+                dup_fonti[str(job_id)] = sources
+        dup_seconds = time.monotonic() - dup_started
+        tech_started = time.monotonic()
+        technologies = {str(job_id): values for job_id, values in
+                        conn.execute(_TECH_SQL).fetchall()}
+        tech_seconds = time.monotonic() - tech_started
+        stream_fast.stats = {"dup_seconds": round(dup_seconds, 3),
+                             "tech_seconds": round(tech_seconds, 3),
+                             "startup_seconds": round(time.monotonic() - started, 3)}
+        where = " AND j.id=ANY(%s)" if selection_ids is not None else ""
+        params = (selection_ids,) if selection_ids is not None else ()
+        conn.execute("SET work_mem='512MB'")
+        conn.execute("SET max_parallel_workers_per_gather=0")
+        gc.collect()
+        gc.freeze()
+        with Pool(workers, initializer=_init_worker,
+                  initargs=(bench, projection, companies, dup_losers, dup_fonti,
+                            technologies, dsn, snapshot)) as pool, \
+                conn.cursor() as cur, \
+                cur.copy("COPY (" + _MAIN_SELECT + where + ") TO STDOUT", params) as copy:
+            pending = []
+            for chunk in _copy_buffers(copy, chunk_size):
+                pending.append(pool.apply_async(_process_chunk, (chunk,)))
+                if len(pending) >= workers * 2:
+                    yield pending.pop(0).get()
+            for result in pending:
+                yield result.get()
         if snapshot:
             conn.execute("COMMIT")
