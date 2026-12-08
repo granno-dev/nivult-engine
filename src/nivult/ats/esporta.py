@@ -469,8 +469,10 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         if snapshot:
+            from psycopg import sql as pg_sql
             conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
-            conn.execute("SET TRANSACTION SNAPSHOT %s", (snapshot,))
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
         sorgente = sorgente_tecnologie(conn)
         fast_sql = fast and sorgente.job_technologies
         if not fast_sql:
