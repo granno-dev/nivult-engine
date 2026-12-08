@@ -703,6 +703,7 @@ def companies_only(dsn: str) -> int:
                     aggiorna_indice(indice, json.loads(linea))
             index_path = os.path.join(radice, jobs_name + ".indice.json.gz")
             scrivi_indice(index_path, indice)
+            del indice
         n_aziende = aziende(dsn, indice_path=index_path)
         extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn)
         extra_files["job_index"] = index_path

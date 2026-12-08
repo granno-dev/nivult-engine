@@ -69,9 +69,9 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     if not rows:
         return None
     legacy = _legacy_rows(legacy_path)
-    job_rows = conn.execute("""
-        SELECT DISTINCT COALESCE(o.merged_into,o.golden_id)::text AS golden_id,
-               a.id::text AS tenant_id,COALESCE(j.duplicate_key,j.id::text) AS job_key
+    golden_job_counts = dict(conn.execute("""
+        SELECT COALESCE(o.merged_into,o.golden_id)::text AS golden_id,
+               COUNT(DISTINCT COALESCE(j.duplicate_key,j.id::text))
           FROM company_entity_members m
           JOIN companies_golden o ON o.golden_id=m.golden_id
           JOIN companies_golden g ON g.golden_id=COALESCE(o.merged_into,o.golden_id)
@@ -80,12 +80,20 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
          WHERE j.expired_at IS NULL
            AND ((o.status='active' AND g.status='active')
                 OR (o.status='merged' AND g.status='active'))
-    """).fetchall()
-    golden_job_keys = defaultdict(set)
-    tenant_job_keys = defaultdict(set)
-    for golden_id, tenant_id, job_key in job_rows:
-        golden_job_keys[golden_id].add(job_key)
-        tenant_job_keys[tenant_id].add(job_key)
+         GROUP BY COALESCE(o.merged_into,o.golden_id)::text
+    """).fetchall())
+    tenant_job_counts = dict(conn.execute("""
+        SELECT a.id::text AS tenant_id,COUNT(DISTINCT COALESCE(j.duplicate_key,j.id::text))
+          FROM company_entity_members m
+          JOIN companies_golden o ON o.golden_id=m.golden_id
+          JOIN companies_golden g ON g.golden_id=COALESCE(o.merged_into,o.golden_id)
+          JOIN ats_companies a ON a.id=m.ats_company_id
+          JOIN ats_jobs j ON j.platform_id=a.platform_id AND j.slug=a.slug
+         WHERE j.expired_at IS NULL
+           AND ((o.status='active' AND g.status='active')
+                OR (o.status='merged' AND g.status='active'))
+         GROUP BY a.id::text
+    """).fetchall())
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     quarantined = []
     for values in rows:
@@ -102,6 +110,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
             quarantined.append(tenant)
         else:
             groups[tenant["golden_id"]].append(tenant)
+    del rows
 
     golden_rows = []
     aliases = []
@@ -111,13 +120,13 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         if len(members) > 1:
             multi_tenant += 1
         for member in members:
-            member["jobs"] = len(tenant_job_keys.get(member["ats_company_id"], set()))
+            member["jobs"] = int(tenant_job_counts.get(member["ats_company_id"], 0))
         primary = min(
             members, key=lambda member: (-member["jobs"], member["ats"], member["company_slug"])
         )
         row = deepcopy(primary["legacy"]) if primary["legacy"] else _minimal_row(primary, primary["golden"])
         row["golden_id"] = golden_id
-        row["open_jobs_count"] = len(golden_job_keys.get(golden_id, set()))
+        row["open_jobs_count"] = int(golden_job_counts.get(golden_id, 0))
         row["active_jobs"] = row["open_jobs_count"]
         golden = primary["golden"]
         for field in (

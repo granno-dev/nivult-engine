@@ -12,6 +12,7 @@ from nivult.ats.shadow_export import build_shadow_projection
 GOLDEN = "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"
 MERGED = "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb"
 QUARANTINED = "cccccccc-cccc-5ccc-8ccc-cccccccccccc"
+HOLDING_GOLDEN = "dddddddd-dddd-5ddd-8ddd-dddddddddddd"
 
 
 def _write_jsonl(path: Path, rows):
@@ -63,7 +64,7 @@ class _DuckConn:
         return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
 
 
-def _projection(legacy_path):
+def _projection(legacy_path, holding=False):
     with duckdb.connect() as con:
         con.execute("CREATE TABLE ats_companies(id VARCHAR,platform_id VARCHAR,slug VARCHAR,company_name VARCHAR)")
         con.execute("CREATE TABLE company_entity_members(ats_company_id VARCHAR,golden_id VARCHAR,link_status VARCHAR)")
@@ -100,6 +101,25 @@ def _projection(legacy_path):
             ("b-shared", "greenhouse", "acme-b", "shared-job"),
             ("m-1", "workday", "acme-old", None),
         ])
+        if holding:
+            con.execute(
+                "INSERT INTO companies_golden VALUES (?, 'active', NULL, 'carlsberggroup.com', "
+                "'Carlsberg Breweries A/S', 'Carlsberg Legal', 'DK', 'beer', 1000, "
+                "'1001-5000', NULL, NULL, NULL, NULL, NULL, 'other-hash')",
+                [HOLDING_GOLDEN],
+            )
+            con.execute(
+                "INSERT INTO ats_companies VALUES ('carlsberg-breweries', 'workday', "
+                "'carlsberg-breweries', 'Carlsberg Breweries A/S')"
+            )
+            con.execute(
+                "INSERT INTO company_entity_members VALUES ('carlsberg-breweries', ?, 'active')",
+                [HOLDING_GOLDEN],
+            )
+            con.execute(
+                "INSERT INTO ats_jobs VALUES ('brew-shared', 'workday', "
+                "'carlsberg-breweries', 'shared-job', NULL)"
+            )
         return build_shadow_projection(_DuckConn(con), str(legacy_path))
 
 
@@ -150,6 +170,21 @@ def test_projection_multi_tenant_merged_quarantined_and_unmapped(tmp_path):
     assert projection["summary"]["quarantined"] == 1
     assert projection["summary"]["open_jobs_delta"] == 0
     assert projection["summary"]["unmapped_legacy"] == 1
+
+
+def test_sql_counts_are_identical_with_holding_and_shared_duplicate(tmp_path):
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    projection = _projection(legacy_path, holding=True)
+    by_id = {row.get("golden_id"): row for row in projection["golden"]}
+    assert by_id[GOLDEN]["open_jobs_count"] == 4
+    assert by_id[HOLDING_GOLDEN]["open_jobs_count"] == 1
+    assert by_id[GOLDEN]["primary_domain"] != by_id[HOLDING_GOLDEN]["primary_domain"]
+    assert by_id[HOLDING_GOLDEN]["primary_domain"] == "carlsberggroup.com"
+    quarantined = [row for row in projection["golden"] if row["company_slug"].startswith("quarantine-")]
+    assert all(row["golden_id"] is None for row in quarantined)
+    unmapped = next(row for row in projection["golden"] if row["company_slug"] == "legacy-only")
+    assert unmapped["open_jobs_count"] == 1
 
 
 def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatch):
