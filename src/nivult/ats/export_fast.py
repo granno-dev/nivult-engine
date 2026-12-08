@@ -226,17 +226,30 @@ def stream_fast(dsn: str, selection_ids, bench, projection, *, chunk_size: int =
         params = (selection_ids,) if selection_ids is not None else ()
         conn.execute("SET work_mem='512MB'")
         conn.execute("SET max_parallel_workers_per_gather=0")
-        with Pool(workers, initializer=_init_worker, initargs=(bench, projection)) as pool, \
-                conn.cursor() as cur, \
-                cur.copy("COPY (" + _MAIN_SELECT + where + ") TO STDOUT", params) as copy:
-            def prepared():
-                for chunk in _chunks(_copy_lines(copy), chunk_size):
-                    chunk = [row for row in chunk if row[0] not in dup_losers]
-                    if not chunk:
-                        continue
-                    misses = _resolve_misses(conn, chunk)
-                    yield [_complete_row(row, misses, companies, dup_fonti,
-                                         technologies) for row in chunk]
-            yield from pool.imap(_process_chunk, prepared())
+        with psycopg.connect(dsn, autocommit=True) as miss_conn:
+            if snapshot:
+                miss_conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                miss_conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                    pg_sql.Literal(snapshot)))
+            with Pool(workers, initializer=_init_worker, initargs=(bench, projection)) as pool, \
+                    conn.cursor() as cur, \
+                    cur.copy("COPY (" + _MAIN_SELECT + where + ") TO STDOUT", params) as copy:
+                def prepared():
+                    for chunk in _chunks(_copy_lines(copy), chunk_size):
+                        chunk = [row for row in chunk if row[0] not in dup_losers]
+                        if not chunk:
+                            continue
+                        misses = _resolve_misses(miss_conn, chunk)
+                        yield [_complete_row(row, misses, companies, dup_fonti,
+                                             technologies) for row in chunk]
+                pending = []
+                for chunk in prepared():
+                    pending.append(pool.apply_async(_process_chunk, (chunk,)))
+                    if len(pending) >= workers * 2:
+                        yield pending.pop(0).get()
+                for result in pending:
+                    yield result.get()
+            if snapshot:
+                miss_conn.execute("COMMIT")
         if snapshot:
             conn.execute("COMMIT")
