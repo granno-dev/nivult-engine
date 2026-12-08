@@ -15,7 +15,7 @@ from .testo import pulito
 
 _DUP_SQL = """
 WITH gruppi AS MATERIALIZED (
- SELECT duplicate_key FROM ats_jobs WHERE expired_at IS NULL AND duplicate_key IS NOT NULL
+ SELECT duplicate_key FROM ats_jobs WHERE duplicate_key IS NOT NULL
  GROUP BY duplicate_key HAVING count(*)>1
 ), classificati AS MATERIALIZED (
  SELECT j.id,j.duplicate_key,first_value(j.id) OVER (
