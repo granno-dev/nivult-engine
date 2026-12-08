@@ -118,7 +118,7 @@ def _resolve_misses(conn, rows):
     if not ids:
         return {}
     raw = conn.execute(_FETCH_SQL + " WHERE j.id=ANY(%s) ORDER BY j.id", (ids,)).fetchall()
-    return {str(r[0]): r[3:7] for r in (_clean_row(row) for row in raw)}
+    return {str(r[0]): r[3:8] for r in (_clean_row(row) for row in raw)}
 
 
 def merge_indice(dest: dict, source: dict) -> None:

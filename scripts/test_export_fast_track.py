@@ -64,6 +64,18 @@ def test_outbox_forces_micro_query_fallback():
     assert row[19] == "fallback description"
 
 
+def test_miss_query_returns_all_five_clean_fields():
+    class Result:
+        def fetchall(self):
+            return [("job", "hash", "Co", "Fallback", "Description", "Salary", "Summary")]
+
+    class Conn:
+        def execute(self, *args):
+            return Result()
+    misses = export_fast._resolve_misses(Conn(), [_row(False)])
+    assert misses["job"] == ("Co", "Fallback", "Description", "Salary", "Summary")
+
+
 def test_orjson_preserves_stdlib_types_and_datetime_strings():
     record = {
         "id": "x", "posted_at": dt.datetime(2026, 12, 8, 1, 2, 3, 456000,
