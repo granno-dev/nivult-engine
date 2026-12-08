@@ -45,7 +45,7 @@ _MAIN_FROM = """FROM ats_jobs j
  LEFT JOIN job_classifications x ON x.job_id=j.id
  LEFT JOIN sintesi_finali sf ON sf.job_id=j.id
  WHERE j.expired_at IS NULL"""
-_MAIN_SELECT = """SELECT jsonb_build_array(
+_MAIN_SELECT = """SELECT encode(convert_to(jsonb_build_array(
  j.id,j.title,j.platform_id,j.slug,NULL,j.url,j.country,j.city,j.location,j.lang,
  j.seniority,j.remote,j.skills,j.salary_min,j.salary_max,j.salary_currency,j.posted_at,
  COALESCE(j.created_at,j.posted_at,j.fetched_at),j.fetched_at,NULL,x.family,j.employment_type,
@@ -55,7 +55,7 @@ _MAIN_SELECT = """SELECT jsonb_build_array(
  d.latitude,d.longitude,d.geo_da,d.applicants_count,d.is_easy_apply,NULL,j.content_updated_at,
  NULL,NULL,ec.raw_company_name,ec.raw_company_fallback,ec.description,ec.salary_text,ec.summary,
  ec.job_id,ec.cleaner_version,ec.content_hash,(o.job_id IS NOT NULL),
- """ + CONTENT_HASH_SQL + ") " + _MAIN_FROM
+ """ + CONTENT_HASH_SQL + ")::text,'UTF8'),'hex') " + _MAIN_FROM
 
 _WORK_BENCH = None
 _WORK_PROJECTION = None
@@ -181,9 +181,9 @@ def _copy_lines(copy):
         buffer = lines.pop()
         for line in lines:
             if line:
-                yield json.loads(line)
+                yield json.loads(bytes.fromhex(line.decode()))
     if buffer:
-        yield json.loads(buffer)
+        yield json.loads(bytes.fromhex(buffer.decode()))
 
 
 def _chunks(rows, size):
