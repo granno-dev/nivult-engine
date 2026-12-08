@@ -509,7 +509,8 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 if p is None]
     data_offerte = _DATA_RX.search(f_offerte).group(1) if f_offerte else None
     data_aziende = _DATA_RX.search(f_aziende).group(1) if f_aziende else None
-    if data_offerte and data_aziende and data_offerte != data_aziende:
+    if data_offerte and data_aziende and data_offerte != data_aziende \
+            and manifest.get("publish_mode") != "companies_only":
         raise SystemExit(f"export non allineati: offerte {data_offerte}, "
                          f"aziende {data_aziende} — non sostituisco il db live")
     data_export = data_offerte or data_aziende
