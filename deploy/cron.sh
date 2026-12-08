@@ -115,7 +115,11 @@ RIGHE=$(cat <<'EOF'
 # l'export dura 5-8 ore e la fine varia di giorno in giorno, quindi il builder
 # parte quando l'export e' finito davvero. Il && tiene la sequenza: niente db
 # nuovo se l'export fallisce, niente chiamata di prova se il db non e' nuovo.
-45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
+# attendi-tech-sync (8/12/2026): l'export legge job_technologies a blocchi in
+# autocommit e un tech-sync che committa lotti sotto di lui gli mescola due
+# generazioni del catalogo; si aspetta il suo lock fino a 90 minuti, poi si
+# procede comunque col warning nel log (lo script esce sempre 0).
+45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/attendi-tech-sync.sh 5400 >> /var/log/nivult-esporta.log 2>&1 && /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
 # il campione gratuito per la vetrina B2B (28/09/2026): riga a parte perche'
 # --campione SOSTITUISCE il file — nella riga dell'export intero lo ridurrebbe
 # a 2.000 righe. La retention protegge sempre la coppia campione corrente.
@@ -232,7 +236,10 @@ OBSOLETE=$(cat <<'EOF'
 # sostituito dalla catena esporta && aggiorna && curl; l'aggiorna fisso
 # delle 13:30 dalla rete delle 14:30 con guardia «gia' aggiornato»; il
 # tech-sync senza i flag di pacing dalla riga collaudata sull'arretrato.
+# 8/12/2026 (OPS-1, sera) — la catena senza attendi-tech-sync e' superata:
+# l'export deve aspettare il lock del tech-sync prima di leggere.
 45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1
+45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
 30 13 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply >> /var/log/nivult-tech-sync.log 2>&1
 EOF
