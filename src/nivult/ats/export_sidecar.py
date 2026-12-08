@@ -55,8 +55,15 @@ def stratified_ids(conn, limit: int) -> list[uuid.UUID]:
             SELECT id, rn, ceil(%s::numeric /
                 (SELECT count(DISTINCT platform_id) FROM ats_jobs WHERE expired_at IS NULL)) cap
               FROM ranked
+        ), selected AS (
+            SELECT id FROM bounded WHERE rn <= cap
+        ), completed AS (
+            SELECT id, 0 priority FROM selected
+            UNION ALL
+            SELECT r.id, 1 FROM ranked r
+            LEFT JOIN selected s ON s.id=r.id WHERE s.id IS NULL
         )
-        SELECT id FROM bounded WHERE rn <= cap ORDER BY id LIMIT %s
+        SELECT id FROM completed ORDER BY priority,id LIMIT %s
     """, (limit, limit)).fetchall()]
 
 
