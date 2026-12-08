@@ -26,7 +26,7 @@ WITH pagina AS MATERIALIZED (
         'id',k.id,'ats',k.platform_id,'company_slug',k.slug,'url',k.url,
         'posted_at',k.posted_at,'status',CASE WHEN k.expired_at IS NULL
             THEN 'active' ELSE 'expired' END)
-        ORDER BY k.posted_at DESC NULLS LAST) job_sources
+        ORDER BY k.posted_at DESC NULLS LAST,k.id) job_sources
       FROM pagina p
       JOIN ats_jobs k ON k.duplicate_key=p.duplicate_key AND k.id<>p.id
      WHERE p.duplicate_key IS NOT NULL GROUP BY p.id

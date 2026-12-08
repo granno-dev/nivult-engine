@@ -171,7 +171,7 @@ _ATTIVE_SELECT = f"""
                     'posted_at', k.posted_at,
                     'status', CASE WHEN k.expired_at IS NULL
                                    THEN 'active' ELSE 'expired' END)
-                    ORDER BY k.posted_at DESC NULLS LAST) AS job_sources
+                    ORDER BY k.posted_at DESC NULLS LAST, k.id) AS job_sources
              FROM ats_jobs k
             WHERE j.duplicate_key IS NOT NULL
               AND k.duplicate_key = j.duplicate_key
