@@ -130,10 +130,87 @@ def _righe_jsonl(percorso: str):
                 raise InvariantError(f"JSONL non valido {percorso}:{n}") from exc
 
 
+def _integrita_file(percorso: str) -> dict[str, int | str]:
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with open(percorso, "rb") as source:
+            for block in iter(lambda: source.read(8 * 1024 * 1024), b""):
+                size += len(block)
+                digest.update(block)
+    except OSError as exc:
+        raise InvariantError(f"file jobs non leggibile: {exc}") from exc
+    if size == 0:
+        raise InvariantError("file jobs vuoto")
+    return {"size_bytes": size, "sha256": digest.hexdigest()}
+
+
+def _verifica_jobs_riusato(manifest: dict, jobs_path: str) -> None:
+    if manifest.get("state") != "ready":
+        raise InvariantError("manifest jobs sorgente non ready")
+    jobs_name = (manifest.get("files") or {}).get("jobs")
+    if not jobs_name or os.path.basename(jobs_name) != jobs_name \
+            or os.path.basename(jobs_path) != jobs_name:
+        raise InvariantError("path jobs riusato non canonico")
+    try:
+        with gzip.open(jobs_path, "rb") as source:
+            if not source.read(1):
+                raise InvariantError("file jobs compresso vuoto")
+    except (OSError, EOFError) as exc:
+        raise InvariantError(f"file jobs compresso non leggibile: {exc}") from exc
+    actual = _integrita_file(jobs_path)
+    declared = manifest.get("job_integrity")
+    if declared is not None and (not isinstance(declared, dict) or any(
+            declared.get(key) != actual[key] for key in ("size_bytes", "sha256"))):
+        raise InvariantError("integrità file jobs riusato non corrispondente")
+
+
+def _verifica_shadow(manifest: dict, staging: str,
+                     extra_files: dict[str, str], index_path: str | None) -> None:
+    if not index_path:
+        raise InvariantError("job_index mancante")
+    try:
+        if not carica_indice(index_path):
+            raise InvariantError("job_index vuoto")
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InvariantError(f"job_index non leggibile: {exc}") from exc
+    golden_name = extra_files.get("golden_companies")
+    aliases_name = extra_files.get("aliases")
+    if not golden_name and not aliases_name:
+        return
+    if not golden_name or not aliases_name:
+        raise InvariantError("proiezione shadow incompleta")
+    golden = set()
+    try:
+        for _, row in _righe_jsonl(os.path.join(staging, golden_name)):
+            key = (row.get("ats"), row.get("company_slug"))
+            if not all(key) or row.get("open_jobs_count") != row.get("active_jobs"):
+                raise InvariantError("Golden con chiave o conteggio non coerente")
+            golden.add(key)
+        for _, row in _righe_jsonl(os.path.join(staging, aliases_name)):
+            target = (row.get("target_ats"), row.get("target_company_slug"))
+            if not all(target) or target not in golden:
+                raise InvariantError("alias shadow senza target Golden")
+    except OSError as exc:
+        raise InvariantError(f"proiezione shadow non leggibile: {exc}") from exc
+    if not golden:
+        raise InvariantError("proiezione shadow vuota")
+    coverage = manifest.get("coverage_shadow")
+    if not isinstance(coverage, dict):
+        raise InvariantError("coverage_shadow mancante")
+    for field in ("golden_id", "linkedin_url", "size_range", "hq_country", "lei"):
+        value = coverage.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or not 0 <= value <= 100:
+            raise InvariantError(f"coverage_shadow.{field} non valida")
+
+
 def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = False,
                     technology_source: str = "tecnologie_v1",
-                    published_canonical=None) -> dict[str, int | str]:
+                    published_canonical=None, mode: str = "full") -> dict[str, int | str]:
     import duckdb
+    if mode not in {"full", "companies_only"}:
+        raise InvariantError(f"modalità export non valida: {mode}")
     if technology_source not in {"job_technologies", "tecnologie_v1"}:
         raise InvariantError(f"technology_source non valida: {technology_source}")
     if campione:
@@ -160,7 +237,7 @@ def verifica_export(jobs_path: str, companies_path: str, *, campione: bool = Fal
                         'technologies':'STRUCT(technology VARCHAR,active_jobs BIGINT,jobs BIGINT,first_verified_at VARCHAR,last_verified_at VARCHAR)[]'
                     },union_by_name=true)""", [companies_path])
             conteggi = {}
-            if technology_source == "job_technologies":
+            if technology_source == "job_technologies" and mode == "full":
                 if published_canonical is None:
                     raise InvariantError("catalogo published mancante per invariante JT")
                 conteggi["unknown_catalog_technologies"] = con.execute(
@@ -379,10 +456,22 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
     jobs_path = os.path.join(destinazione if jobs_in_place else staging, jobs_name)
     companies_path = os.path.join(staging, companies_name)
     technology_source = manifest.get("technology_source", "tecnologie_v1")
+    mode = "companies_only" if jobs_in_place else "full"
+    if jobs_in_place:
+        _verifica_jobs_riusato(manifest, jobs_path)
+    else:
+        manifest["job_integrity"] = _integrita_file(jobs_path)
+    manifest["publish_mode"] = mode
     invarianti = verifica_export(
         jobs_path, companies_path, campione=manifest_name == "manifest-campione.json",
         technology_source=technology_source,
-        published_canonical=manifest.get("_technology_catalog"))
+        published_canonical=manifest.get("_technology_catalog"), mode=mode)
+    extra_files = extra_files or {}
+    if jobs_in_place:
+        index_name = extra_files.get("job_index")
+        index_path = index_name if index_name and os.path.isabs(index_name) else (
+            os.path.join(staging, index_name) if index_name else None)
+        _verifica_shadow(manifest, staging, extra_files, index_path)
     os.makedirs(destinazione, exist_ok=True)
     precedente, guardrail = _guardrail_coverage(destinazione, manifest_name, manifest)
     if precedente is not None and manifest_name == "manifest-ultimo.json":

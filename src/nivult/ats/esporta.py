@@ -683,7 +683,7 @@ def companies_only(dsn: str) -> int:
     files = manifest.get("files") or {}
     jobs_name = files.get("jobs")
     if manifest.get("state") != "ready" or not jobs_name or os.path.basename(jobs_name) != jobs_name:
-        raise FileNotFoundError("nessuna generazione jobs ready riutilizzabile")
+        raise InvariantError("nessuna generazione jobs ready riutilizzabile")
     jobs_path = os.path.join(radice, jobs_name)
     if not os.path.isfile(jobs_path):
         raise FileNotFoundError(jobs_path)

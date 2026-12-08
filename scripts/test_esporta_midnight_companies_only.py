@@ -3,10 +3,18 @@ import json
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from nivult.api_clienti.aggiorna import costruisci
 from nivult.ats import esporta
-from nivult.ats.export_quality import aggiorna_indice, indice_nuovo, scrivi_indice
+from nivult.ats.export_quality import (
+    InvariantError,
+    _integrita_file,
+    aggiorna_indice,
+    indice_nuovo,
+    scrivi_indice,
+    verifica_export,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "wp13_fixture", Path(__file__).with_name("test_wp13_shadow_cutover.py")
@@ -60,7 +68,9 @@ def _write_generation(tmp_path, with_index):
             "technologies": 0.0, "country": 0.0, "salary_estimate": 0.0,
             "remote": 0.0, "seniority": 0.0,
         },
-        "technology_source": "tecnologie_v1", "files": files,
+        "technology_source": "job_technologies", "has_catalog": False,
+        "catalog_count": 0, "files": files,
+        "job_integrity": _integrita_file(str(tmp_path / jobs_name)),
     }
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps(manifest))
     return jobs_name, jobs
@@ -106,8 +116,12 @@ def test_companies_only_streams_jobs_when_index_missing(monkeypatch, tmp_path):
     _run_companies_only(monkeypatch, tmp_path, with_index=False)
 
 
-def _run_companies_only(monkeypatch, tmp_path, with_index):
-    jobs_name, _ = _write_generation(tmp_path, with_index)
+def _run_companies_only(monkeypatch, tmp_path, with_index, prepared=False):
+    if prepared:
+        manifest = json.loads((tmp_path / "manifest-ultimo.json").read_text())
+        jobs_name = manifest["files"]["jobs"]
+    else:
+        jobs_name, _ = _write_generation(tmp_path, with_index)
     jobs_before = (tmp_path / jobs_name).read_bytes()
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path))
     monkeypatch.setattr(esporta, "RUN_DATE", "2026-12-07")
@@ -159,3 +173,37 @@ def _run_companies_only(monkeypatch, tmp_path, with_index):
             "SELECT valore FROM copertura_shadow WHERE chiave='az:golden_id'"
         ).fetchone()[0]
         assert coverage == 25.0
+    return jobs_name, manifest
+
+
+def test_full_still_requires_live_jt_catalog(tmp_path):
+    jobs_name, _ = _write_generation(tmp_path, with_index=True)
+    companies_name = "aziende-segnali-2026-12-07-abcdef123456.jsonl.gz"
+    with pytest.raises(InvariantError, match="catalogo published mancante"):
+        verifica_export(str(tmp_path / jobs_name), str(tmp_path / companies_name),
+                        technology_source="job_technologies", mode="full")
+
+
+def test_companies_only_preserves_jobs_metadata_without_live_catalog(monkeypatch, tmp_path):
+    jobs_name, _ = _run_companies_only(monkeypatch, tmp_path, with_index=True)
+    manifest = json.loads((tmp_path / "manifest-ultimo.json").read_text())
+    assert manifest["publish_mode"] == "companies_only"
+    assert manifest["technology_source"] == "job_technologies"
+    assert manifest["has_catalog"] is False
+    assert manifest["job_integrity"] == _integrita_file(str(tmp_path / jobs_name))
+    assert manifest["invariants"]["unknown_catalog_technologies"] == "skipped"
+
+
+@pytest.mark.parametrize("failure", ["tampered", "not_ready"])
+def test_companies_only_rejects_invalid_reused_artifact(monkeypatch, tmp_path, failure):
+    jobs_name, _ = _write_generation(tmp_path, with_index=True)
+    if failure == "tampered":
+        with (tmp_path / jobs_name).open("ab") as output:
+            output.write(b"alterato")
+    else:
+        path = tmp_path / "manifest-ultimo.json"
+        manifest = json.loads(path.read_text())
+        manifest["state"] = "publishing"
+        path.write_text(json.dumps(manifest))
+    with pytest.raises(InvariantError):
+        _run_companies_only(monkeypatch, tmp_path, with_index=True, prepared=True)
