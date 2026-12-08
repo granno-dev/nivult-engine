@@ -9,6 +9,7 @@ from nivult.api_clienti.aggiorna import costruisci
 from nivult.ats import esporta
 from nivult.ats.export_quality import (
     InvariantError,
+    _guardrail_coverage,
     _integrita_file,
     aggiorna_indice,
     indice_nuovo,
@@ -207,3 +208,39 @@ def test_companies_only_rejects_invalid_reused_artifact(monkeypatch, tmp_path, f
         path.write_text(json.dumps(manifest))
     with pytest.raises(InvariantError):
         _run_companies_only(monkeypatch, tmp_path, with_index=True, prepared=True)
+
+
+def _coverage_manifest(tmp_path, current):
+    previous = {
+        "state": "ready", "date": "2026-12-07",
+        "coverage": {"technologies": 90.0, "country": 95.0, "salary_estimate": 30.0,
+                     "remote": 80.0, "seniority": 85.0},
+        "coverage_aziende": {"domain": 80.0, "website": 70.0},
+    }
+    (tmp_path / "manifest-ultimo.json").write_text(json.dumps(previous))
+    manifest = json.loads(json.dumps(previous))
+    manifest["coverage_aziende"]["domain"] = current
+    return manifest
+
+
+def test_domain_rebaseline_not_implicit(tmp_path):
+    with pytest.raises(InvariantError, match="calo oltre 4.0pp"):
+        _guardrail_coverage(str(tmp_path), "manifest-ultimo.json",
+                            _coverage_manifest(tmp_path, 73.9))
+
+
+def test_domain_rebaseline_is_audited(tmp_path):
+    manifest = _coverage_manifest(tmp_path, 73.9)
+    _guardrail_coverage(str(tmp_path), "manifest-ultimo.json", manifest,
+                        ["domain"], "WP 1.2 ATS platform denylist")
+    assert manifest["coverage_rebaseline"] == [{
+        "field": "coverage_aziende.domain", "previous": 80.0, "current": 73.9,
+        "floor": 65.0, "reason": "WP 1.2 ATS platform denylist",
+    }]
+
+
+def test_domain_rebaseline_absolute_floor(tmp_path):
+    with pytest.raises(InvariantError, match="sotto floor"):
+        _guardrail_coverage(str(tmp_path), "manifest-ultimo.json",
+                            _coverage_manifest(tmp_path, 50.0),
+                            ["domain"], "test floor")

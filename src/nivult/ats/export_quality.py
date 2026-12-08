@@ -413,10 +413,25 @@ def _coverage_numero(manifest: dict, gruppo: str, campo: str) -> float:
     return float(valore)
 
 
-def _guardrail_coverage(destinazione: str, manifest_name: str,
-                        corrente: dict) -> tuple[dict | None, dict]:
+_REBASELINE_FLOORS = {"coverage_aziende.domain": 65.0}
+
+
+def _guardrail_coverage(destinazione: str, manifest_name: str, corrente: dict,
+                        rebaseline_coverage=(), rebaseline_reason: str | None = None,
+                        ) -> tuple[dict | None, dict]:
+    campi = {"coverage_aziende.domain" if campo == "domain" else campo
+             for campo in rebaseline_coverage}
+    if campi - _REBASELINE_FLOORS.keys():
+        raise InvariantError(f"coverage rebaseline non consentita: {sorted(campi)}")
+    if campi and not (rebaseline_reason or "").strip():
+        raise InvariantError("coverage rebaseline: motivo obbligatorio")
+    audit = []
     for gruppo, campo in _COVERAGE_GUARD:
-        _coverage_numero(corrente, gruppo, campo)
+        adesso = _coverage_numero(corrente, gruppo, campo)
+        field = f"{gruppo}.{campo}"
+        if field in campi and adesso < _REBASELINE_FLOORS[field]:
+            raise InvariantError(
+                f"coverage rebaseline: {field} sotto floor {_REBASELINE_FLOORS[field]}: {adesso}")
     nome = os.path.join(destinazione, manifest_name)
     try:
         with open(nome, encoding="utf-8") as f:
@@ -431,13 +446,20 @@ def _guardrail_coverage(destinazione: str, manifest_name: str,
         return None, {"status": "baseline", "reason": "manifest precedente non ready"}
     cali = []
     for gruppo, campo in _COVERAGE_GUARD:
+        field = f"{gruppo}.{campo}"
         prima = _coverage_numero(precedente, gruppo, campo)
         adesso = _coverage_numero(corrente, gruppo, campo)
-        if prima - adesso > 4.0:
-            cali.append({"field": f"{gruppo}.{campo}", "previous": prima,
+        if field in campi:
+            audit.append({"field": field, "previous": prima, "current": adesso,
+                          "floor": _REBASELINE_FLOORS[field],
+                          "reason": rebaseline_reason.strip()})
+        elif prima - adesso > 4.0:
+            cali.append({"field": field, "previous": prima,
                          "current": adesso, "drop_pp": round(prima - adesso, 3)})
     if cali:
         raise InvariantError(f"coverage guardrail: calo oltre 4.0pp: {cali}")
+    if audit:
+        corrente["coverage_rebaseline"] = audit
     return precedente, {"status": "passed", "previous_date": precedente.get("date")}
 
 
@@ -452,7 +474,8 @@ def _salva_manifest_precedente(destinazione: str, precedente: dict) -> None:
 def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_name: str,
                          companies_name: str, manifest_name: str,
                          extra_files: dict[str, str] | None = None,
-                         jobs_in_place: bool = False) -> dict:
+                         jobs_in_place: bool = False, rebaseline_coverage=(),
+                         rebaseline_reason: str | None = None) -> dict:
     jobs_path = os.path.join(destinazione if jobs_in_place else staging, jobs_name)
     companies_path = os.path.join(staging, companies_name)
     technology_source = manifest.get("technology_source", "tecnologie_v1")
@@ -473,7 +496,8 @@ def pubblica_generazione(staging: str, destinazione: str, manifest: dict, jobs_n
             os.path.join(staging, index_name) if index_name else None)
         _verifica_shadow(manifest, staging, extra_files, index_path)
     os.makedirs(destinazione, exist_ok=True)
-    precedente, guardrail = _guardrail_coverage(destinazione, manifest_name, manifest)
+    precedente, guardrail = _guardrail_coverage(
+        destinazione, manifest_name, manifest, rebaseline_coverage, rebaseline_reason)
     if precedente is not None and manifest_name == "manifest-ultimo.json":
         _salva_manifest_precedente(destinazione, precedente)
     spostati = []

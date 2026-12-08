@@ -675,7 +675,8 @@ def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, 
     return names, projection["summary"], projection["coverage_shadow"]
 
 
-def companies_only(dsn: str) -> int:
+def companies_only(dsn: str, rebaseline_coverage=(),
+                   rebaseline_reason: str | None = None) -> int:
     global CARTELLA
     radice = CARTELLA
     with open(os.path.join(radice, "manifest-ultimo.json")) as source:
@@ -716,6 +717,7 @@ def companies_only(dsn: str) -> int:
         pubblica_generazione(
             staging, radice, manifest, jobs_name, os.path.basename(companies_path),
             "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
+            rebaseline_coverage=rebaseline_coverage, rebaseline_reason=rebaseline_reason,
         )
         return n_aziende
     finally:
@@ -1060,6 +1062,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--aziende", action="store_true")
     ap.add_argument("--companies-only", action="store_true",
                     help="rigenera aziende/golden/aliases riusando jobs e indice ready")
+    ap.add_argument("--rebaseline-coverage", action="append", default=[],
+                    help="campo coverage da ribaselinare una tantum (ripetibile/CSV)")
+    ap.add_argument("--rebaseline-reason",
+                    help="motivo obbligatorio del rebaseline, registrato nel manifest")
     ap.add_argument("--scadute", action="store_true")
     ap.add_argument("--flusso", action="store_true")
     ap.add_argument("--dry-run", action="store_true",
@@ -1072,6 +1078,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.companies_only and (args.attive or args.aziende or args.scadute or args.flusso):
         ap.error("--companies-only non è combinabile con gli altri task")
+    rebaseline = [field.strip() for value in args.rebaseline_coverage
+                  for field in value.split(",") if field.strip()]
+    if rebaseline and not (args.rebaseline_reason or "").strip():
+        ap.error("--rebaseline-reason è obbligatorio con --rebaseline-coverage")
+    if args.rebaseline_reason and not rebaseline:
+        ap.error("--rebaseline-reason richiede --rebaseline-coverage")
+    if rebaseline and not args.companies_only:
+        ap.error("il rebaseline one-shot è supportato solo con --companies-only")
     serve_lock = args.attive or args.aziende or args.scadute or args.companies_only
     lock_fd = _acquisisci_lock() if serve_lock else None
     if serve_lock and lock_fd is None:
@@ -1082,7 +1096,8 @@ def main(argv: list[str] | None = None) -> int:
             "ATS_DATABASE_URL",
             "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
         if args.companies_only:
-            print("aziende:", companies_only(dsn))
+            print("aziende:", companies_only(
+                dsn, rebaseline, args.rebaseline_reason))
         elif args.attive and args.aziende:
             print("attive e aziende:", esporta_coppia(dsn, args.campione))
         else:
