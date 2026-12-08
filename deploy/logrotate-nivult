@@ -1,0 +1,36 @@
+# Log di Nivult — rotazione settimanale, 8 copie compresse.
+#
+# Perche' copytruncate: i processi che scrivono questi log (i cron, i
+# demoni) tengono il file aperto in append e non sanno riaprirlo. La
+# rotazione classica (rename + create) li lascerebbe a scrivere nel file
+# rinominato per sempre; con copytruncate il file resta al suo posto e
+# viene svuotato dopo la copia. Il prezzo e' una finestrella di righe
+# perse fra copia e troncatura: accettabile su log operativi.
+#
+# Perche' `su root syslog` sul primo blocco: /var/log e' scrivibile dal
+# gruppo syslog e logrotate si rifiuta di toccare log in directory
+# «insecure» senza una direttiva su esplicita — senza, salta OGNI file
+# con errore (misurato con logrotate -d l'8/12/2026: la configurazione
+# installata a mano il 23/10 non aveva `su` e non ruotava niente).
+# /opt/nivult/engine/logs e' root:root e non ne ha bisogno.
+#
+# Installata da deploy/cron.sh in /etc/logrotate.d/nivult (idempotente).
+# Verifica a secco: logrotate -d /etc/logrotate.d/nivult
+/var/log/nivult-*.log /var/log/canarino.log {
+    su root syslog
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+
+/opt/nivult/engine/logs/*.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

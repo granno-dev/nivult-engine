@@ -84,6 +84,14 @@ set -euo pipefail
 
 MARCATORE='# nivult'
 
+# La configurazione logrotate vive nel repo accanto a questo script e si
+# installa in /etc/logrotate.d/nivult (idempotente): l'8/12/2026
+# ats-nightly.log era a 1,6 GB perche' la copertura di engine/logs
+# mancava e la config installata a mano non aveva `su`, quindi logrotate
+# saltava OGNI file con errore di permessi.
+LOGROTATE_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/logrotate-nivult"
+LOGROTATE_DST=/etc/logrotate.d/nivult
+
 RIGHE=$(cat <<'EOF'
 # In crontab '%' inizia una nuova riga: la quota CPU va sempre escaped.
 0 1 * * * /opt/nivult/nightly.sh >> /var/log/nivult-nightly.log 2>&1
@@ -192,6 +200,10 @@ if [[ "${1:-}" == "--check" ]]; then
       mancanti=$((mancanti + 1))
     fi
   done <<<"$RIGHE"
+  if [[ -f "$LOGROTATE_SRC" ]] && ! cmp -s "$LOGROTATE_SRC" "$LOGROTATE_DST" 2>/dev/null; then
+    echo "MANCA: $LOGROTATE_DST non allineata a deploy/logrotate-nivult"
+    mancanti=$((mancanti + 1))
+  fi
   if (( mancanti )); then
     echo "$mancanti lavori mancanti — esegui: sudo deploy/cron.sh"
     exit 1
@@ -300,6 +312,14 @@ if [[ -n "$ignote" ]]; then
   echo "⚠ conservate $(grep -c . <<<"$ignote") righe Nivult che cron.sh non conosce:"
   printf '   %s\n' "$ignote"
   echo "   riportale in RIGHE, dentro deploy/cron.sh, o al prossimo giro resteranno doppie."
+fi
+
+# Logrotate: si installa solo se il file nel repo e' diverso da quello
+# attivo, e solo dopo il via libera di `logrotate -d` (fatto a monte,
+# prima del commit). Mai forzare la rotazione da qui.
+if [[ -f "$LOGROTATE_SRC" ]] && ! cmp -s "$LOGROTATE_SRC" "$LOGROTATE_DST" 2>/dev/null; then
+  install -m 644 "$LOGROTATE_SRC" "$LOGROTATE_DST"
+  echo "logrotate: $LOGROTATE_DST aggiornata dal repo"
 fi
 
 echo "crontab aggiornato:"
