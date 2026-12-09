@@ -127,11 +127,17 @@ RIGHE=$(cat <<'EOF'
 # autocommit e un tech-sync che committa lotti sotto di lui gli mescola due
 # generazioni del catalogo; si aspetta il suo lock fino a 90 minuti, poi si
 # procede comunque col warning nel log (lo script esce sempre 0).
-45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/attendi-tech-sync.sh 5400 >> /var/log/nivult-esporta.log 2>&1 && /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
+# 9/12/2026: la catena vive in deploy/export-giornaliero.sh. Con la catena
+# in riga cron l'assegnazione-prefisso (PW=... ATS_DATABASE_URL=... cmd1 &&
+# cmd2 ...) valeva solo per cmd1: l'export e' caduto sul DSN di default
+# senza password (fe_sendauth) e il builder non e' partito. Nello script
+# l'ambiente si esporta una volta sola ed e' visibile a tutti gli anelli;
+# il banco e' scripts/test_export_giornaliero.py.
+45 5 * * * /opt/nivult/engine/deploy/export-giornaliero.sh >> /var/log/nivult-esporta.log 2>&1
 # il campione gratuito per la vetrina B2B (28/09/2026): riga a parte perche'
 # --campione SOSTITUISCE il file — nella riga dell'export intero lo ridurrebbe
 # a 2.000 righe. La retention protegge sempre la coppia campione corrente.
-46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
+46 5 * * * cd /opt/nivult/engine && export PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) && export ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" && /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
 # le pagine SEO della vetrina: numeri vivi dal DB ATS, fill rate dal daily
 # export DuckDB. Lastmod dinamico solo per ATS; editoriali con date esplicite.
 # && impedisce di pubblicare output stantii se la generazione fallisce.
@@ -150,7 +156,7 @@ RIGHE=$(cat <<'EOF'
 # di oggi, la guardia «gia' aggiornato» in aggiorna.py esce in secondi
 # senza riscrivere 70 GB; se la catena e' ancora in corso il flock
 # condiviso fa attendere il turno, e poi la guardia salta.
-30 14 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+30 14 * * * cd /opt/nivult/engine && export AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb && flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 # Controlli giornalieri dei due prodotti; --no-notify resta riservato ai test.
 35 8 * * * /opt/nivult/engine/.venv/bin/python /opt/nivult/engine/deploy/canarino.py >> /var/log/canarino.log 2>&1
 30 4 * * * /opt/nivult/engine/deploy/passo-diurno.sh estrai-extra nivult.ats.estrai_extra --limite 200000
@@ -254,6 +260,13 @@ OBSOLETE=$(cat <<'EOF'
 45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
 30 13 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 30 4 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" flock -w 300 /var/run/nivult-tech-sync.lock /opt/nivult/engine/deploy/sotto-limite.sh 4G 200\% .venv/bin/python -m nivult.ats.tech_sync --mode incremental --apply >> /var/log/nivult-tech-sync.log 2>&1
+# 9/12/2026 (OPS-2, mattina) — la catena in riga cron con PW=/ATS_DATABASE_URL=
+# prefissi ad attendi-tech-sync valeva solo per il primo comando: l'export
+# e' caduto sul DSN di default senza password (fe_sendauth: no password
+# supplied), il builder non e' partito e l'API clienti ha servito dati di
+# ieri. La catena vive ora in deploy/export-giornaliero.sh (ambiente esportato
+# una volta sola); la guardia di banco e' scripts/test_export_giornaliero.py.
+45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/attendi-tech-sync.sh 5400 >> /var/log/nivult-esporta.log 2>&1 && /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
 EOF
 )
 

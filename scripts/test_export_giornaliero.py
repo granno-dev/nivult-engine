@@ -1,0 +1,194 @@
+"""La catena export-giornaliero.sh: l'ambiente esportato deve arrivare a OGNI anello.
+
+Avrebbe intercettato il guasto del 9/12/2026: con la catena scritta in riga
+cron (PW=... ATS_DATABASE_URL=... attendi-tech-sync.sh ... && esporta && ...)
+le assegnazioni-prefisso valevano solo per il primo comando, l'export è
+caduto sul DSN di default senza password (fe_sendauth: no password supplied)
+e il builder dell'API clienti non è mai partito.
+
+Le prove a secco sostituiscono i comandi pesanti con stub che stampano solo
+«presente»/«assente» (più schema+host per il DSN, MAI la password) e chiudono
+con un SELECT 1 reale via psycopg col DSN che riceverebbe esporta.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "export-giornaliero.sh"
+CRON_SH = Path(__file__).resolve().parent.parent / "deploy" / "cron.sh"
+VENV_PY = "/opt/nivult/engine/.venv/bin/python"
+ENV_FILE = "/opt/nivult/.env"
+
+DSN_ATTESO = "postgresql://nivult@127.0.0.1:5432/nivult_ats"
+
+# stampa lo stato dell'ambiente SENZA mai rivelare valori: presente/assente
+# e, solo per il DSN, schema://utente@host:port/db (password rimossa via sed).
+_STATO = r'''
+_stato() {
+  local var="$1" v=""
+  eval "v=\"\${$var-}\""
+  if [ -z "$v" ]; then echo "$var=assente"; return; fi
+  if [ "$var" = "ATS_DATABASE_URL" ]; then
+    echo "$var=presente:$(printf '%s' "$v" | sed -E 's#(://[^:@]+):[^@]+@#\1@#')"
+  else
+    echo "$var=presente"
+  fi
+}
+riga_stub() {
+  echo "STUB $*" $(_stato ATS_DATABASE_URL) $(_stato PW) \
+    $(_stato API_CLIENTI_DB) $(_stato AGG_THREADS) $(_stato AGG_MEMORIA)
+}
+'''
+
+STUBS = {
+    # attendi-tech-sync: solo riporta l'ambiente ed esce 0, come il vero
+    "deploy/attendi-tech-sync.sh": _STATO + 'riga_stub "attendi-tech-sync"\nexit 0\n',
+    # sotto-limite: scarta memoria e quota, poi exec (systemd-run --scope
+    # eredita l'ambiente come questo exec)
+    "deploy/sotto-limite.sh": "#!/usr/bin/env bash\nshift 2\nexec \"$@\"\n",
+    # il «python» della sandbox: riporta ambiente e modulo richiesto (-m)
+    ".venv/bin/python": _STATO + '''
+modulo=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-m" ]; then shift; modulo="$1"; fi
+  shift
+done
+riga_stub "$modulo"
+exit 0
+''',
+    # flock: scarta -w <n> e -n, il primo argomento e' il lock, il resto il comando
+    "bin/flock": _STATO + '''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) shift 2 ;;
+    -n) shift ;;
+    *) lockfile="$1"; shift; break ;;
+  esac
+done
+echo "STUB flock lock=${lockfile##*/}"
+exec "$@"
+''',
+    "bin/curl": "#!/usr/bin/env bash\necho \"STUB curl ok\"\nexit 0\n",
+}
+
+
+def _sandbox(tmp_path):
+    engine = tmp_path / "engine"
+    percorso_log_exporta = tmp_path / "logs" / "esporta.log"
+    percorso_log_clienti = tmp_path / "logs" / "api-clienti.log"
+    for rel, corpo in STUBS.items():
+        p = (tmp_path / "bin" / rel) if rel.startswith("bin/") else engine / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("#!/usr/bin/env bash\n" + corpo
+                     if not corpo.startswith("#!") else corpo)
+        p.chmod(0o755)
+    percorso_log_exporta.parent.mkdir(parents=True, exist_ok=True)
+    percorso_log_exporta.touch()
+    percorso_log_clienti.touch()
+    return engine, percorso_log_exporta, percorso_log_clienti
+
+
+def _lancia(tmp_path):
+    engine, log_exporta, log_clienti = _sandbox(tmp_path)
+    env = dict(os.environ,
+               NIVULT_ENGINE=str(engine),
+               NIVULT_LOG_EXPORTA=str(log_exporta),
+               NIVULT_LOG_API_CLIENTI=str(log_clienti),
+               PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
+    proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
+                          text=True, timeout=60)
+    return proc, log_exporta, log_clienti
+
+
+def test_ambiente_visibile_a_ogni_anello_della_catena(tmp_path):
+    proc, log_exporta, log_clienti = _lancia(tmp_path)
+    assert proc.returncode == 0, f"catena interrotta: {proc.stderr[-500:]}"
+    exporta = log_exporta.read_text()
+    clienti = log_clienti.read_text()
+    # anello 1 (attendi) e anello 2 (esporta): stesso DSN completo di password
+    attesa_dsn = f"ATS_DATABASE_URL=presente:{DSN_ATTESO}"
+    riga_attendi = next(r for r in exporta.splitlines() if "STUB attendi-tech-sync" in r)
+    riga_esporta = next(r for r in exporta.splitlines() if "STUB nivult.ats.esporta" in r)
+    assert attesa_dsn in riga_attendi and "PW=presente" in riga_attendi
+    assert attesa_dsn in riga_esporta and "PW=presente" in riga_esporta
+    # la catena rispetta l'ordine: attendi prima dell'export nello stesso log
+    assert exporta.index("STUB attendi-tech-sync") < exporta.index("STUB nivult.ats.esporta")
+    # anello 3 (aggiorna): variabili del builder presenti
+    riga_aggiorna = next(r for r in clienti.splitlines()
+                         if "STUB nivult.api_clienti.aggiorna" in r)
+    assert "API_CLIENTI_DB=presente" in riga_aggiorna
+    assert "AGG_THREADS=presente" in riga_aggiorna
+    assert "AGG_MEMORIA=presente" in riga_aggiorna
+    # la catena chiude col curl (il suo stdout va a /dev/null come nella riga
+    # originale): rc==0 implica che anche l'ultimo anello e' stato eseguito
+    # nessuno stub deve mai aver stampato una password: la parola «presente»
+    # accompagna il DSN anonimizzato; il segreto vero non compare da nessuna parte
+    segreto = _password_env()
+    if segreto:
+        assert segreto not in exporta + clienti + proc.stdout + proc.stderr
+
+
+def test_la_riga_cron_delle_0545_invoca_lo_script():
+    proc = subprocess.run(["bash", str(CRON_SH), "--print"], capture_output=True,
+                          text=True, timeout=30)
+    assert proc.returncode == 0
+    righe = proc.stdout.splitlines()
+    catena = [r for r in righe
+              if r.startswith("45 5 * * *") and "export-giornaliero.sh" in r]
+    assert catena == ["45 5 * * * /opt/nivult/engine/deploy/export-giornaliero.sh"
+                      " >> /var/log/nivult-esporta.log 2>&1"]
+    assert len([r for r in righe if r.startswith("45 5 * * *")]) == 2  # export + passo-diurno registri
+    # anti-regressione statico: nelle righe della famiglia export (catena
+    # 05:45, campione 05:46, rete 14:30) nessun anello di una catena multipla
+    # puo' dipendere da assegnazioni-prefisso non-export — e' esattamente il
+    # difetto che ha rotto il 9/12. Le altre righe Nivult (es. pagine_seo)
+    # usano legittimamente il prefisso su comando singolo: non toccate qui.
+    for prefisso, marca in (("45 5 * * *", "export-giornaliero.sh"),
+                            ("46 5 * * *", "esporta"),
+                            ("30 14 * * *", "aggiorna")):
+        riga = next(r for r in righe
+                    if r.startswith(prefisso) and marca in r)
+        anelli = re.split(r"&&|;", riga)
+        if len(anelli) > 1:
+            for anello in anelli:
+                assert not re.match(r"^\s*[A-Z_][A-Z0-9_]*=", anello), \
+                    f"prefisso non-export in catena multipla: {riga}"
+
+
+def test_il_pattern_della_regressione_verrebbe_intercettato():
+    # la semantica shell che ha causato il guasto, isolata: con l'assegnazione
+    # prefisso il secondo anello della catena NON vede la variabile. Con lo
+    # script export-giornaliero.sh questo test resta verde perche' l'ambiente
+    # e' esportato prima della catena (vedi test_ambiente_visibile...).
+    proc = subprocess.run(
+        ["sh", "-c",
+         'ATS_DATABASE_URL="postgresql://utente:FINTA@host/db" true'
+         ' && echo "anello2:${ATS_DATABASE_URL:-ASSENTE}"'],
+        capture_output=True, text=True, timeout=10)
+    assert "anello2:ASSENTE" in proc.stdout
+
+
+def _password_env():
+    try:
+        riga = next(r for r in Path(ENV_FILE).read_text().splitlines()
+                    if r.startswith("POSTGRES_PASSWORD="))
+    except (OSError, StopIteration):
+        return None
+    return riga.split("=", 1)[1].strip() or None
+
+
+@pytest.mark.skipif(not (Path(VENV_PY).exists() and Path(ENV_FILE).exists()),
+                    reason="venv produzione o .env assenti: non siamo sul VPS")
+def test_dsn_reale_select_1():
+    # connessione reale col DSN ESATTAMENTE come lo costruisce lo script:
+    # fe_sendauth qui significherebbe che la riga cron e' ancora sbagliata.
+    import psycopg
+    pw = _password_env()
+    assert pw, "POSTGRES_PASSWORD non trovata in /opt/nivult/.env"
+    dsn = f"postgresql://nivult:{pw}@127.0.0.1:5432/nivult_ats"
+    with psycopg.connect(dsn, connect_timeout=10, autocommit=True) as conn:
+        assert conn.execute("SELECT 1").fetchone() == (1,)

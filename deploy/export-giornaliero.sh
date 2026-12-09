@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# export-giornaliero.sh — la catena cron delle 05:45 UTC:
+#   attendi tech-sync -> export (attive+aziende+scadute) -> rebuild del
+#   DuckDB clienti -> ping di prova su /v1/demo/stats.
+#
+# NASCE DAL GUASTO DEL 9/12/2026: con la catena scritta in riga cron,
+#   PW=... ATS_DATABASE_URL=... attendi-tech-sync.sh ... && esporta && ...
+# le assegnazioni-prefisso valevano SOLO per il primo comando (attendi):
+# l'export e' caduto sul DSN di default senza password di esporta.py
+# (fe_sendauth: no password supplied) e l'API clienti ha servito dati di
+# ieri. Qui l'ambiente si ESPORTA una volta sola ed e' visibile a tutti
+# gli anelli della catena.
+#
+# Comandi, limiti sotto-limite.sh e redirect: IDENTICI alla riga cron
+# funzionante (confronta `git show 2eb05cf^:deploy/cron.sh` per l'export
+# standalone, `git show c271a62 -- deploy/cron.sh` per attendi-tech-sync
+# e /root/crontab.pre-ops1-20261208-2310.bak per la tabella reale).
+# L'unica differenza e' che `AGG_*`/`API_CLIENTI_DB` arrivano anche a
+# attendi/esporta, che non le leggono: esporta.py legge solo ATS_DATABASE_URL
+# e NIVULT_EXPORT_*, aggiorna.py solo API_CLIENTI_DB e AGG_*.
+#
+# Hook per i test (stesso pattern di NIVULT_TECH_SYNC_LOCK):
+#   NIVULT_ENGINE           radice del repo (default /opt/nivult/engine)
+#   NIVULT_LOG_EXPORTA      log di attendi+esporta (default /var/log/nivult-esporta.log)
+#   NIVULT_LOG_API_CLIENTI  log del builder (default /var/log/nivult-api-clienti.log)
+#
+# La guardia di banco e' scripts/test_export_giornaliero.py.
+set -uo pipefail
+
+ENGINE="${NIVULT_ENGINE:-/opt/nivult/engine}"
+LOG_EXPORTA="${NIVULT_LOG_EXPORTA:-/var/log/nivult-esporta.log}"
+LOG_API_CLIENTI="${NIVULT_LOG_API_CLIENTI:-/var/log/nivult-api-clienti.log}"
+
+cd "$ENGINE"
+
+PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-)
+export PW
+export ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats"
+export AGG_THREADS=1
+export AGG_MEMORIA=4GB
+export API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb
+
+# attendi-tech-sync esce SEMPRE 0: la catena non si spezza mai per l'attesa.
+"$ENGINE/deploy/attendi-tech-sync.sh" 5400 >> "$LOG_EXPORTA" 2>&1 &&
+"$ENGINE/deploy/sotto-limite.sh" 8G 400% "$ENGINE/.venv/bin/python" -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> "$LOG_EXPORTA" 2>&1 &&
+flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock "$ENGINE/.venv/bin/python" -m nivult.api_clienti.aggiorna >> "$LOG_API_CLIENTI" 2>&1 &&
+curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
