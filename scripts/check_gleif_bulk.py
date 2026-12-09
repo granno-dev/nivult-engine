@@ -460,7 +460,59 @@ def prova_merge(con) -> None:
               and scritte[0]["provenienza"]["publish_date"] == "2026-12-08")
 
 
+def prova_guardie() -> None:
+    """Ridisegno 09/12/2026: LEI solo chiave forte + guardie della prova a
+    secco. Senza DB."""
+    print("== ridisegno: scheda gleif:bulk e guardie ==")
+    check("scheda_gleif_bulk: marcatore json (dict e testo)",
+          gleif_merge.scheda_gleif_bulk("gleif", {"merge": "gleif:bulk"}) is True
+          and gleif_merge.scheda_gleif_bulk("gleif", '{"merge": "gleif:bulk"}') is True)
+    check("scheda_gleif_bulk: no per altre fonti/evidenze",
+          gleif_merge.scheda_gleif_bulk("edgar", {"merge": "gleif:bulk"}) is False
+          and gleif_merge.scheda_gleif_bulk("gleif", None) is False
+          and gleif_merge.scheda_gleif_bulk("gleif", "rotto") is False)
+    check("marcatore unico fra modulo e risoluzione",
+          gleif_merge.LEI_SOURCE == gleif_merge.GLEIF_BULK_MARKER == "gleif:bulk")
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        export = workdir / gleif_merge.EXPORT_NOME
+        export.write_text("{}\n")
+        try:
+            gleif_merge.verifica_report_prova(workdir, export)
+            check("guardia --applica: report mancante rifiutato", False)
+        except SystemExit:
+            check("guardia --applica: report mancante rifiutato", True)
+        report = {"generato_at": "2026-12-09T00:00:00+00:00", "disegno": "nuovo",
+                  "completo": True, "invarianti_zero": True,
+                  "export_sha256": gleif_merge._sha256_file(export)}
+        for label, modifica in (
+                ("disegno vecchio", {"disegno": "vecchio"}),
+                ("su campione", {"completo": False}),
+                ("invarianti non zero", {"invarianti_zero": False}),
+                ("export diverso", {"export_sha256": "0" * 64}),
+                ("vecchio report", {"generato_at": "2026-11-01T00:00:00+00:00"})):
+            (workdir / gleif_merge.REPORT_PROVA_NOME).write_text(
+                json.dumps({**report, **modifica}))
+            try:
+                gleif_merge.verifica_report_prova(workdir, export)
+                check(f"guardia --applica: {label} rifiutato", False)
+            except SystemExit:
+                check(f"guardia --applica: {label} rifiutato", True)
+        (workdir / gleif_merge.REPORT_PROVA_NOME).write_text(json.dumps(report))
+        check("guardia --applica: report valido accettato",
+              gleif_merge.verifica_report_prova(workdir, export)["disegno"] == "nuovo")
+        # applica si rifiuta prima di connettersi: export presente, no report
+        (workdir / gleif_merge.REPORT_PROVA_NOME).unlink()
+        try:
+            gleif_merge.applica(workdir, "postgresql://127.0.0.1:1/inesistente")
+            check("applica senza report: rifiutata prima della connessione", False)
+        except SystemExit as exc:
+            check("applica senza report: rifiutata prima della connessione",
+                  "prova-risoluzione" in str(exc))
+
+
 def main() -> int:
+    prova_guardie()
     print("== normalizzazione ==")
     check("norm riusa _norm dei registri", gleif_bulk.norm_nome is _norm)
     check("S.r.l. punteggiata tolta",
