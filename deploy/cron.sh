@@ -267,6 +267,11 @@ OBSOLETE=$(cat <<'EOF'
 # ieri. La catena vive ora in deploy/export-giornaliero.sh (ambiente esportato
 # una volta sola); la guardia di banco e' scripts/test_export_giornaliero.py.
 45 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/attendi-tech-sync.sh 5400 >> /var/log/nivult-esporta.log 2>&1 && /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> /var/log/nivult-esporta.log 2>&1 && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1 && curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
+# 9/12/2026 — la 05:46 e la 14:30 nella forma a assegnazione-prefisso sono
+# sostituite dalla forma `export`: stessa semantica oggi (un solo comando),
+# ma immune al difetto della catena se domani qualcuno aggiunge un anello.
+46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
+30 14 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 EOF
 )
 
