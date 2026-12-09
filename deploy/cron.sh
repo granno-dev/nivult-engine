@@ -39,8 +39,9 @@
 #          a export finito, qualunque ora sia (5-8 ore misurate), non a un
 #          orario fisso che fotograferebbe l'export di ieri
 #   14:30  rete di sicurezza del builder: se la catena si e' spezzata il db
-#          clienti non resta fermo a ieri; se ha gia' costruito, la guardia
-#          «gia' aggiornato» esce in secondi
+#          clienti non resta fermo a ieri; se la catena e' ancora in corso
+#          esce subito e aggiorna lo lancia la catena a fine export; se ha
+#          gia' costruito, la guardia «gia' aggiornato» esce in secondi
 #   23:00  jsonld --scopri — le aziende SENZA ATS che pubblicano il
 #          JobPosting sul proprio sito (70.760 mai provate al 13/09/2026,
 #          il modulo esisteva ma nessuno lo pianificava). Alle 23 perche'
@@ -152,11 +153,13 @@ RIGHE=$(cat <<'EOF'
 # recupero manuale: mai due builder sullo stesso file temporaneo.
 # Rete di sicurezza delle 14:30 (8/12/2026): se la catena delle 05:45 si e'
 # spezzata (export fallito o builder mai partito) il db clienti non resta
-# fermo a ieri tutto il giorno. Se la catena ha gia' costruito dagli export
-# di oggi, la guardia «gia' aggiornato» in aggiorna.py esce in secondi
-# senza riscrivere 70 GB; se la catena e' ancora in corso il flock
-# condiviso fa attendere il turno, e poi la guardia salta.
-30 14 * * * cd /opt/nivult/engine && export AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb && flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+# fermo a ieri tutto il giorno. 9/12/2026: la riga vive in
+# deploy/rete-aggiorna.sh — se la catena dell'export e' ancora in corso
+# esce SUBITO con una riga di log (pgrep sulla catena), perche' a fine
+# export e' la catena stessa a lanciare aggiorna; se la catena ha gia'
+# costruito dagli export di oggi, la guardia «gia' aggiornato» in
+# aggiorna.py esce in secondi senza riscrivere 70 GB.
+30 14 * * * /opt/nivult/engine/deploy/rete-aggiorna.sh >> /var/log/nivult-api-clienti.log 2>&1
 # Controlli giornalieri dei due prodotti; --no-notify resta riservato ai test.
 35 8 * * * /opt/nivult/engine/.venv/bin/python /opt/nivult/engine/deploy/canarino.py >> /var/log/canarino.log 2>&1
 30 4 * * * /opt/nivult/engine/deploy/passo-diurno.sh estrai-extra nivult.ats.estrai_extra --limite 200000
@@ -272,6 +275,12 @@ OBSOLETE=$(cat <<'EOF'
 # ma immune al difetto della catena se domani qualcuno aggiunge un anello.
 46 5 * * * cd /opt/nivult/engine && PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-) ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats" /opt/nivult/engine/deploy/sotto-limite.sh 8G 400\% .venv/bin/python -m nivult.ats.esporta --attive --aziende --campione 500 >> /var/log/nivult-esporta.log 2>&1
 30 14 * * * cd /opt/nivult/engine && AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+# 9/12/2026 (OPS-3, pomeriggio) — la rete delle 14:30 col solo lock e'
+# partita sotto l'export in corso, ha atteso 60 minuti gli export di oggi
+# e poi ha costruito con dati parziali per un'ora (3,9 GB RAM, 45 GB di
+# temporanei): ora e' deploy/rete-aggiorna.sh, che esce subito se la
+# catena dell'export gira ancora (guardia pgrep a monte del lock).
+30 14 * * * cd /opt/nivult/engine && export AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb && flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
 EOF
 )
 

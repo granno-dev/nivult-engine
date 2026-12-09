@@ -145,7 +145,10 @@ def prova_cron() -> None:
     blocco = testo.split("RIGHE=$(cat <<'EOF'", 1)[1].split("\nEOF\n)", 1)[0]
     lavori = [r for r in blocco.splitlines() if r and not r.startswith("#")]
     canarini = [r for r in lavori if "deploy/canarino.py" in r]
-    builder = [r for r in lavori if "nivult.api_clienti.aggiorna" in r]
+    # 9/12/2026 (OPS-3): la rete delle 14:30 vive in deploy/rete-aggiorna.sh,
+    # che esce subito se la catena export e' ancora in corso: ambiente, lock
+    # e guardia si verificano sullo script, non piu' sulla riga cron.
+    builder = [r for r in lavori if "rete-aggiorna.sh" in r]
     tech = [r for r in lavori if "nivult.ats.tech_sync" in r]
     export = [r for r in lavori
               if "nivult.ats.esporta --attive --aziende --scadute" in r]
@@ -155,10 +158,14 @@ def prova_cron() -> None:
     check("cron non contiene duplicati", len(lavori) == len(set(lavori)))
     check("un solo canarino schedulato", len(canarini) == 1)
     check("un solo builder DuckDB schedulato", len(builder) == 1)
-    check("builder cron con limiti conservativi",
-          bool(builder) and "AGG_THREADS=1 AGG_MEMORIA=4GB" in builder[0])
-    check("builder cron serializzato col recupero manuale",
-          bool(builder) and "flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock" in builder[0])
+    rete_sh = (ROOT / "deploy" / "rete-aggiorna.sh").read_text()
+    check("builder con limiti conservativi",
+          "AGG_THREADS=1" in rete_sh and "AGG_MEMORIA=4GB" in rete_sh)
+    check("builder serializzato col recupero manuale",
+          "flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock" in rete_sh)
+    check("rete 14:30 esce subito se la catena export e' ancora in corso",
+          'pgrep -f "export-giornaliero.sh"' in rete_sh
+          and "nivult\\.ats\\.esporta --attive" in rete_sh)
     check("un solo tech_sync incrementale schedulato",
           len(tech) == 1 and "--mode incremental --apply" in tech[0])
     check("tech_sync alle 04:30 UTC prima dell'export",

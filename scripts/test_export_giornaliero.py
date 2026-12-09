@@ -13,13 +13,13 @@ con un SELECT 1 reale via psycopg col DSN che riceverebbe esporta.
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "export-giornaliero.sh"
 CRON_SH = Path(__file__).resolve().parent.parent / "deploy" / "cron.sh"
+RETE_SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "rete-aggiorna.sh"
 VENV_PY = "/opt/nivult/engine/.venv/bin/python"
 ENV_FILE = "/opt/nivult/.env"
 
@@ -75,13 +75,24 @@ exec "$@"
     "bin/curl": "#!/usr/bin/env bash\necho \"STUB curl ok\"\nexit 0\n",
 }
 
+# pgrep stub per la rete delle 14:30: STUB_PGREP_CATENA=1 simula la catena
+# dell'export ancora in corso, 0 la catena chiusa
+PGREP_STUB = (
+    "#!/usr/bin/env bash\n"
+    'if [ "${STUB_PGREP_CATENA:-0}" = "1" ]; then echo 424242; exit 0; fi\n'
+    "exit 1\n"
+)
+
 
 def _sandbox(tmp_path):
     engine = tmp_path / "engine"
     percorso_log_exporta = tmp_path / "logs" / "esporta.log"
     percorso_log_clienti = tmp_path / "logs" / "api-clienti.log"
     for rel, corpo in STUBS.items():
-        p = (tmp_path / "bin" / rel) if rel.startswith("bin/") else engine / rel
+        # le chiavi "bin/..." sono gia' relative a tmp_path/bin: concatenarle
+        # a tmp_path/"bin" le scriveva in bin/bin/ e gli stub non venivano
+        # mai usati (flock e curl finivano a quelli di sistema)
+        p = (tmp_path / rel) if rel.startswith("bin/") else engine / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("#!/usr/bin/env bash\n" + corpo
                      if not corpo.startswith("#!") else corpo)
@@ -99,9 +110,24 @@ def _lancia(tmp_path):
                NIVULT_LOG_EXPORTA=str(log_exporta),
                NIVULT_LOG_API_CLIENTI=str(log_clienti),
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
-    proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
-                          text=True, timeout=60)
+    proc = subprocess.run(["bash", str(SCRIPT)], check=False, env=env,
+                          capture_output=True, text=True, timeout=60)
     return proc, log_exporta, log_clienti
+
+
+def _lancia_rete(tmp_path, catena_in_corso: bool):
+    engine, _, log_clienti = _sandbox(tmp_path)
+    pgrep = tmp_path / "bin" / "pgrep"
+    pgrep.write_text(PGREP_STUB)
+    pgrep.chmod(0o755)
+    env = dict(os.environ,
+               NIVULT_ENGINE=str(engine),
+               NIVULT_LOG_API_CLIENTI=str(log_clienti),
+               STUB_PGREP_CATENA="1" if catena_in_corso else "0",
+               PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
+    proc = subprocess.run(["bash", str(RETE_SCRIPT)], check=False, env=env,
+                          capture_output=True, text=True, timeout=60)
+    return proc, log_clienti
 
 
 def test_ambiente_visibile_a_ogni_anello_della_catena(tmp_path):
@@ -133,14 +159,14 @@ def test_ambiente_visibile_a_ogni_anello_della_catena(tmp_path):
 
 
 def test_la_riga_cron_delle_0545_invoca_lo_script():
-    proc = subprocess.run(["bash", str(CRON_SH), "--print"], capture_output=True,
-                          text=True, timeout=30)
+    proc = subprocess.run(["bash", str(CRON_SH), "--print"], check=False,
+                          capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0
     righe = proc.stdout.splitlines()
     catena = [r for r in righe
               if r.startswith("45 5 * * *") and "export-giornaliero.sh" in r]
-    assert catena == ["45 5 * * * /opt/nivult/engine/deploy/export-giornaliero.sh"
-                      " >> /var/log/nivult-esporta.log 2>&1"]
+    assert catena == [("45 5 * * * /opt/nivult/engine/deploy/export-giornaliero.sh"
+                       " >> /var/log/nivult-esporta.log 2>&1")]
     assert len([r for r in righe if r.startswith("45 5 * * *")]) == 2  # export + passo-diurno registri
     # anti-regressione statico: nelle righe della famiglia export (catena
     # 05:45, campione 05:46, rete 14:30) nessun anello di una catena multipla
@@ -166,10 +192,49 @@ def test_il_pattern_della_regressione_verrebbe_intercettato():
     # e' esportato prima della catena (vedi test_ambiente_visibile...).
     proc = subprocess.run(
         ["sh", "-c",
-         'ATS_DATABASE_URL="postgresql://utente:FINTA@host/db" true'
-         ' && echo "anello2:${ATS_DATABASE_URL:-ASSENTE}"'],
-        capture_output=True, text=True, timeout=10)
+         ('ATS_DATABASE_URL="postgresql://utente:FINTA@host/db" true'
+          ' && echo "anello2:${ATS_DATABASE_URL:-ASSENTE}"')],
+        check=False, capture_output=True, text=True, timeout=10)
     assert "anello2:ASSENTE" in proc.stdout
+
+
+def test_la_riga_cron_delle_1430_invoca_lo_script_della_rete():
+    # OPS-3, 9/12/2026: la rete delle 14:30 vive in deploy/rete-aggiorna.sh:
+    # la sola riga cron non puo' piu' partire sotto l'export in corso.
+    proc = subprocess.run(["bash", str(CRON_SH), "--print"], check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0
+    righe = proc.stdout.splitlines()
+    rete = [r for r in righe if r.startswith("30 14 * * *")]
+    assert rete == [("30 14 * * * /opt/nivult/engine/deploy/rete-aggiorna.sh"
+                     " >> /var/log/nivult-api-clienti.log 2>&1")]
+
+
+def test_rete_esce_subito_con_log_chiaro_se_la_catena_export_e_in_corso(tmp_path):
+    # il guasto del 9/12/2026: export ancora in corso alle 14:30 -> la rete
+    # deve uscire subito, con una riga di log chiara, SENZA costruire:
+    # aggiorna a fine export lo lancia la catena stessa.
+    proc, log_clienti = _lancia_rete(tmp_path, catena_in_corso=True)
+    assert proc.returncode == 0
+    log = log_clienti.read_text()
+    assert "rete-aggiorna: catena export ancora in corso" in log
+    assert "STUB nivult.api_clienti.aggiorna" not in log
+
+
+def test_rete_costruisce_con_ambiente_e_lock_quando_la_catena_e_chiusa(tmp_path):
+    # catena chiusa (o spezzata): la rete costruisce davvero, con l'ambiente
+    # e il lock identici alla vecchia riga cron (guardia «gia' aggiornato»
+    # di aggiorna.py invariata).
+    proc, log_clienti = _lancia_rete(tmp_path, catena_in_corso=False)
+    assert proc.returncode == 0
+    log = log_clienti.read_text()
+    assert "STUB flock lock=nivult-api-clienti-aggiorna.lock" in log
+    riga = next(r for r in log.splitlines()
+                if "STUB nivult.api_clienti.aggiorna" in r)
+    assert "API_CLIENTI_DB=presente" in riga
+    assert "AGG_THREADS=presente" in riga
+    assert "AGG_MEMORIA=presente" in riga
+    assert "catena export ancora in corso" not in log
 
 
 def _password_env():
