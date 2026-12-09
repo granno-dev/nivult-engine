@@ -427,6 +427,11 @@ _REBASELINE_FLOORS = {"coverage_aziende.domain": 65.0}
 def _guardrail_coverage(destinazione: str, manifest_name: str, corrente: dict,
                         rebaseline_coverage=(), rebaseline_reason: str | None = None,
                         ) -> tuple[dict | None, dict]:
+    # Il campione non calcola coverage_aziende per costruzione: esporta.aziende
+    # la scrive solo per l'export pieno. Esigerla qui uccideva il campione a
+    # ogni giro dal 5/12. L'export pieno e companies_only restano invariati.
+    guard = [voce for voce in _COVERAGE_GUARD
+             if voce[0] != "coverage_aziende" or manifest_name != "manifest-campione.json"]
     campi = {"coverage_aziende.domain" if campo == "domain" else campo
              for campo in rebaseline_coverage}
     if campi - _REBASELINE_FLOORS.keys():
@@ -434,7 +439,7 @@ def _guardrail_coverage(destinazione: str, manifest_name: str, corrente: dict,
     if campi and not (rebaseline_reason or "").strip():
         raise InvariantError("coverage rebaseline: motivo obbligatorio")
     audit = []
-    for gruppo, campo in _COVERAGE_GUARD:
+    for gruppo, campo in guard:
         adesso = _coverage_numero(corrente, gruppo, campo)
         field = f"{gruppo}.{campo}"
         if field in campi and adesso < _REBASELINE_FLOORS[field]:
@@ -453,7 +458,7 @@ def _guardrail_coverage(destinazione: str, manifest_name: str, corrente: dict,
     if precedente.get("state") != "ready":
         return None, {"status": "baseline", "reason": "manifest precedente non ready"}
     cali = []
-    for gruppo, campo in _COVERAGE_GUARD:
+    for gruppo, campo in guard:
         field = f"{gruppo}.{campo}"
         prima = _coverage_numero(precedente, gruppo, campo)
         adesso = _coverage_numero(corrente, gruppo, campo)

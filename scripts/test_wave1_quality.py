@@ -257,6 +257,41 @@ def test_manifest_corrente_incompleto_non_diventa_baseline(tmp_path):
             "jobs.jsonl.gz", "companies.jsonl.gz", "manifest-ultimo.json")
 
 
+def _manifest_campione(**override):
+    # esporta.aziende scrive coverage_aziende solo per l'export pieno:
+    # il manifest del campione per costruzione non ce l'ha
+    manifest = manifest_completo(**override)
+    del manifest["coverage_aziende"]
+    return manifest
+
+
+def test_campione_pubblica_senza_coverage_aziende(tmp_path):
+    root = tmp_path / "root"
+    staging = _staging(tmp_path, "staging", [job(1)])
+    ready = pubblica_generazione(
+        str(staging), str(root), _manifest_campione(), "jobs.jsonl.gz",
+        "companies.jsonl.gz", "manifest-campione.json")
+    assert ready["coverage_guardrail"]["status"] == "baseline"
+    # seconda pubblicazione: il confronto col manifest-campione precedente
+    # (senza coverage_aziende) non deve esigere chiavi mai scritte
+    staging2 = _staging(tmp_path, "staging2", [job(1)])
+    ready = pubblica_generazione(
+        str(staging2), str(root), _manifest_campione(), "jobs.jsonl.gz",
+        "companies.jsonl.gz", "manifest-campione.json")
+    assert ready["coverage_guardrail"]["status"] == "passed"
+    assert "coverage_rebaseline" not in ready
+
+
+def test_export_pieno_senza_coverage_aziende_resta_bloccato(tmp_path):
+    staging = _staging(tmp_path, "staging", [job(1)])
+    corrente = manifest_completo()
+    del corrente["coverage_aziende"]
+    with pytest.raises(InvariantError, match="manca coverage_aziende.domain"):
+        pubblica_generazione(
+            str(staging), str(tmp_path / "root"), corrente, "jobs.jsonl.gz",
+            "companies.jsonl.gz", "manifest-ultimo.json")
+
+
 def test_invariante_jt_unknown_catalog_zero_o_bloccante(tmp_path):
     jobs = [job(1, tech=["GCP", ".NET"])]
     write_jsonl(tmp_path / "jobs.jsonl.gz", jobs)
