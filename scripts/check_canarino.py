@@ -149,6 +149,9 @@ def prova_cron() -> None:
     tech = [r for r in lavori if "nivult.ats.tech_sync" in r]
     export = [r for r in lavori
               if "nivult.ats.esporta --attive --aziende --scadute" in r]
+    # 9/12/2026: la catena export->builder non e' piu' in riga cron ma in
+    # deploy/export-giornaliero.sh: l'ordine si confronta su quella riga.
+    catena = [r for r in lavori if "deploy/export-giornaliero.sh" in r]
     check("cron non contiene duplicati", len(lavori) == len(set(lavori)))
     check("un solo canarino schedulato", len(canarini) == 1)
     check("un solo builder DuckDB schedulato", len(builder) == 1)
@@ -159,8 +162,12 @@ def prova_cron() -> None:
     check("un solo tech_sync incrementale schedulato",
           len(tech) == 1 and "--mode incremental --apply" in tech[0])
     check("tech_sync alle 04:30 UTC prima dell'export",
-          bool(tech and export) and tech[0].startswith("30 4 * * * ")
-          and lavori.index(tech[0]) < lavori.index(export[0]))
+          bool(tech and (export or catena)) and tech[0].startswith("30 4 * * * ")
+          and lavori.index(tech[0]) < lavori.index((export or catena)[0]))
+    if catena and not export:
+        catena_sh = (ROOT / "deploy" / "export-giornaliero.sh").read_text()
+        check("catena export-giornaliero mantiene l'export attive+aziende+scadute",
+              "-m nivult.ats.esporta --attive --aziende --scadute" in catena_sh)
     check("tech_sync sotto limiti, lock e log dedicati",
           bool(tech) and "deploy/sotto-limite.sh" in tech[0]
           and "flock -w 300 /var/run/nivult-tech-sync.lock" in tech[0]

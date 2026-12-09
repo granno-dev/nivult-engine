@@ -20,6 +20,8 @@ paths = [
 ]
 regexes = [
   '''CAMBIAMI''',
+  # password dichiarata finta nei banchi (postgresql://utente:FINTA@host)
+  '''FINTA''',
   '''uXXXXXX''',
   '''example\.(test|com)''',
   '''\$\{[A-Z_]+''',
