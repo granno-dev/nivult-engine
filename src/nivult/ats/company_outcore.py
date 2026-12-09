@@ -25,7 +25,9 @@ from .company_resolution import (
     Subject,
     normalize_lei,
     normalize_registry_key,
+    replace_subject_registries,
     resolve_subjects,
+    scheda_gleif_bulk,
     subjects_from_ats_rows,
 )
 from .company_sync import sync_build_csv
@@ -521,8 +523,13 @@ def _resolution(con, scope: str):
         )
 
     registries = defaultdict(list)
-    for row in _rows(con, "SELECT company_id,country,registro_id FROM src_aziende_registro"):
+    for row in _rows(con, "SELECT company_id,country,registro_id,source,evidence "
+                          "FROM src_aziende_registro"):
         if row["company_id"] and row["country"] and row["registro_id"]:
+            # la scheda gleif:bulk ha registro_id = LEI: chiave forte 'lei:'
+            # sola, mai 'registry:<cc>:<id>' (scheda_gleif_bulk)
+            if scheda_gleif_bulk(row["source"], row.get("evidence")):
+                continue
             registries[str(row["company_id"])].append((row["country"], row["registro_id"]))
     subjects = []
     for row in _rows(con, """
@@ -559,6 +566,8 @@ def _resolution(con, scope: str):
         record = str(row["registro_id"])
         key = f"{source}:{row.get('country')}:{record}"
         subject_registries = ((str(row["country"]), record),) if row.get("country") else ()
+        if scheda_gleif_bulk(source, row.get("evidence")):
+            subject_registries = ()
         subjects.append(contextualize(Subject(
             subject_key=f"registry:{key}", domain=row.get("website"),
             lei=record if source == "gleif" else None,
@@ -598,22 +607,6 @@ def _resolution(con, scope: str):
                     linkedin=row.get("linkedin_url"), member_key=f"pdl:{record}",
                 )))
     return resolve_subjects(subjects)
-
-
-def replace_subject_registries(subject, registries, domain_leis=()):
-    conflict = len(domain_leis) > 1
-    evidence = dict(subject.evidence)
-    if conflict:
-        evidence["domain_leis"] = list(domain_leis)
-    return Subject(
-        subject_key=subject.subject_key, domain=subject.domain, lei=subject.lei,
-        wikidata_qid=subject.wikidata_qid, linkedin=subject.linkedin,
-        registries=tuple(registries), member_key=subject.member_key,
-        ats_company_id=subject.ats_company_id, domain_id=subject.domain_id,
-        domain_policy="holding" if conflict else subject.domain_policy,
-        merge_allowed=False if conflict else subject.merge_allowed,
-        entity_kind=subject.entity_kind, evidence=evidence,
-    )
 
 
 def _insert_batches(con, sql: str, rows, batch_size: int = 5000) -> None:

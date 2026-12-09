@@ -1,6 +1,7 @@
 """Risoluzione deterministica delle entità aziendali, senza match per nome."""
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections import defaultdict
@@ -12,6 +13,10 @@ from urllib.parse import unquote, urlsplit
 from nivult.domain_guard import inspect_domain
 
 NIVULT_UUID_NAMESPACE = uuid.UUID("6f3f52f4-81b1-5e62-b9b1-924fb72c6370")
+# Marcatore (aziende_registro.evidence->>'merge') della scheda scritta dal
+# merge GLEIF bulk: il suo registro_id e' un LEI, non un identificativo di
+# registro nazionale.
+GLEIF_BULK_MARKER = "gleif:bulk"
 _LEI_RX = re.compile(r"^[A-Z0-9]{18}[0-9]{2}$")
 _QID_RX = re.compile(r"^Q[1-9][0-9]*$")
 _LINKEDIN_RX = re.compile(r"^/company/([a-z0-9][a-z0-9_-]{0,99})/?$", re.IGNORECASE)
@@ -95,6 +100,36 @@ def normalize_registry_id(country: object, registry_id: object) -> tuple[str, st
 def normalize_registry_key(country: object, registry_id: object) -> str | None:
     normalized = normalize_registry_id(country, registry_id)
     return f"registry:{normalized[0]}:{normalized[1]}" if normalized else None
+
+
+def scheda_gleif_bulk(fonte: object, evidence: object) -> bool:
+    """True se la riga di `aziende_registro` e' la scheda scritta dal merge
+    GLEIF bulk: fonte 'gleif' con marcatore `evidence->>'merge' =
+    'gleif:bulk'`.
+
+    Regola della risoluzione (09/12/2026): la scheda bulk ha registro_id =
+    LEI ed entra SOLO come chiave forte `lei:<LEI>`, MAI come
+    `registry:<cc>:<id>`. Le chiavi registry sono identificativi di registro
+    NAZIONALI: due id diversi per lo stesso paese quarantenano il
+    componente (`_component_conflicts`), anche quando descrivono la stessa
+    entita' (LEI vs CIK — il merge bulk dell'8/12 ha quarantinato 376
+    tenant cosi'). Le schede del modulo API `nivult.ats.gleif` (evidence
+    NULL) generano ANCORA la chiave registry: difetto latente noto (18
+    tenant quarantined oggi), congelato in questo commit per non cambiare i
+    Golden esistenti — da rivedere a parte coi numeri.
+
+    `evidence` puo' essere il testo JSON (export CSV) o un mapping."""
+    if fonte != "gleif":
+        return False
+    if isinstance(evidence, Mapping):
+        return evidence.get("merge") == GLEIF_BULK_MARKER
+    if isinstance(evidence, str) and evidence.strip():
+        try:
+            parsed = json.loads(evidence)
+        except ValueError:
+            return False
+        return isinstance(parsed, Mapping) and parsed.get("merge") == GLEIF_BULK_MARKER
+    return False
 
 
 def domain_key(value: object) -> tuple[str | None, dict[str, Any]]:
@@ -458,6 +493,26 @@ def resolve_subjects(subjects: Iterable[Subject]) -> ResolutionResult:
         entities=tuple(sorted(entities, key=lambda item: item.canonical_key)),
         members=tuple(sorted(members, key=lambda item: item.member_key)),
         domain_policies=tuple(policies[domain] for domain in sorted(policies)),
+    )
+
+
+def replace_subject_registries(subject: Subject, registries,
+                               domain_leis=()) -> Subject:
+    """Ricostruisce il soggetto con il registro aggiornato e, se il dominio
+    ha piu' LEI distinti (`domain_leis`), marcato 'holding'/non mergeabile:
+    e' la politica 'dominio con LEI in conflitto' del build."""
+    conflict = len(domain_leis) > 1
+    evidence = dict(subject.evidence)
+    if conflict:
+        evidence["domain_leis"] = list(domain_leis)
+    return Subject(
+        subject_key=subject.subject_key, domain=subject.domain, lei=subject.lei,
+        wikidata_qid=subject.wikidata_qid, linkedin=subject.linkedin,
+        registries=tuple(registries), member_key=subject.member_key,
+        ats_company_id=subject.ats_company_id, domain_id=subject.domain_id,
+        domain_policy="holding" if conflict else subject.domain_policy,
+        merge_allowed=False if conflict else subject.merge_allowed,
+        entity_kind=subject.entity_kind, evidence=evidence,
     )
 
 

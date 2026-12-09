@@ -40,7 +40,13 @@ from .company_claims import (
     stream_claims_to_duckdb,
 )
 from .company_golden import GoldenBuilder
-from .company_resolution import Subject, domain_key, resolve_subjects, subjects_from_ats_rows
+from .company_resolution import (
+    Subject,
+    domain_key,
+    resolve_subjects,
+    scheda_gleif_bulk,
+    subjects_from_ats_rows,
+)
 from .company_sync import sync_build
 
 COVERAGE_FIELDS = (
@@ -71,7 +77,8 @@ EXPORT_QUERIES = {
     """,
     "aziende_registro": """
         SELECT company_id, fonte AS source, country, registro_id, website,
-               legal_name, region, city, founded, fetched_at AS observed_at
+               legal_name, region, city, founded, fetched_at AS observed_at,
+               evidence::text AS evidence
           FROM aziende_registro
     """,
     "aziende_dettagli": """
@@ -283,6 +290,8 @@ def _source_subjects(scope: str, sources: dict[str, Iterable[dict[str, Any]]]):
                 registry = str(row.get("registro_id") or row.get("lei"))
                 key = f"{source}:{row.get('country')}:{registry}"
                 registries = ((str(row.get("country")), registry),) if row.get("country") else ()
+                if scheda_gleif_bulk(source, row.get("evidence")):
+                    registries = ()
                 subjects.append(Subject(
                     subject_key=f"registry:{key}", domain=row.get("website"),
                     lei=registry if name == "gleif" else None,
@@ -324,6 +333,10 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
     registries_by_company: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for row in iter_snapshot_rows(con, paths["aziende_registro"]):
         if row.get("company_id") and row.get("country") and row.get("registro_id"):
+            # la scheda gleif:bulk ha registro_id = LEI: chiave forte 'lei:'
+            # sola, mai 'registry:<cc>:<id>' (scheda_gleif_bulk)
+            if scheda_gleif_bulk(row.get("source"), row.get("evidence")):
+                continue
             registries_by_company[str(row["company_id"])].append((
                 str(row["country"]), str(row["registro_id"]),
             ))
