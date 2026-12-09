@@ -31,11 +31,23 @@ while true; do
   else
     GLM_MAX=400; PAESE_GLM=1500
   fi
-  "$PY" -m nivult.ats.arricchisci --da-localita 2>&1 | tail -1 || true
+  # 09/12/2026: --da-localita tolto dal loop: il paese ormai si assegna
+  # ALL'INGRESSO (runner._paese_all_ingresso), l'operaio N5 lo ripete ogni
+  # 6 ore e il nightly lo rifa' (5d). Qui girava a vuoto a ogni giro —
+  # ed era uno dei passi figli uccisi dall'OOM del 08/12.
   "$PY" -m nivult.ats.arricchisci --francetravail 2>&1 | tail -1 || true
   "$PY" -m nivult.ats.arricchisci --da-geonames --limite 200000 2>&1 | tail -1 || true
   "$PY" -m nivult.ats.arricchisci --workday --limite 200000 2>&1 | tail -1 || true
-  "$PY" -m nivult.ats.arricchisci --phenom --limite 3000 --thread 10 2>&1 | tail -1 || true
+  # phenom = sottoinsieme del nightly 5b (--dettaglio): lo stesso lavoro,
+  # ma di giorno. Toglierlo del tutto toglierebbe la freschezza diurna a
+  # chi non ha la sede nell'elenco; girarlo a ogni giro (5-7 volte al
+  # giorno) ripaga la SELECT pesante di arricchisci_dettaglio ogni volta.
+  # Compromesso: al massimo ogni 6 ore, come il ritmo dell'operaio N5.
+  T_PHENOM=/opt/nivult/engine/logs/.phenom.timbro
+  if [ ! -f "$T_PHENOM" ] || [ $(( $(date +%s) - $(stat -c %Y "$T_PHENOM") )) -gt 21600 ]; then
+    "$PY" -m nivult.ats.arricchisci --phenom --limite 3000 --thread 10 2>&1 | tail -1 || true
+    touch "$T_PHENOM"
+  fi
   # loghi azienda per la board: consolida i logo per-offerta + og:image
   # della board (ashby/lever/workable/smartrecruiters/greenhouse), a lotti.
   # ...ma non a ogni giro: i loghi nuovi arrivano col ritmo delle aziende
