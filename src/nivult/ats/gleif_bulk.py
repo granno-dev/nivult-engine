@@ -1009,6 +1009,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--esporta-accettati", action="store_true",
                     help="scrive export-accettati.jsonl (solo T1/T2/T4 accettati, "
                          "senza i T4 con n_lei >= 5)")
+    ap.add_argument("--prova-risoluzione", action="store_true",
+                    help="prova a secco con la risoluzione vera (in memoria, "
+                         "solo SELECT sul live): report per --applica")
+    ap.add_argument("--tenant-ids", type=Path, default=None,
+                    help="JSON con i tenant da tenere d'occhio (es. i 376)")
+    ap.add_argument("--campione", type=int, default=0,
+                    help="n match accettati a caso dall'export (seme fisso)")
+    ap.add_argument("--seme", type=int, default=42)
+    ap.add_argument("--disegno", choices=("nuovo", "vecchio"), default="nuovo",
+                    help="vecchio = controprova: la scheda entra come registry-id")
+    ap.add_argument("--attesi", type=Path, default=None,
+                    help="JSON tenant attesi in quarantena (controprova)")
+    ap.add_argument("--completo", action="store_true",
+                    help="tutta l'export, non un campione: richiesto da --applica")
     ap.add_argument("--applica", action="store_true",
                     help="DRY-RUN del merge su Postgres; scrive solo con --conferma")
     ap.add_argument("--annulla", action="store_true",
@@ -1023,10 +1037,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    if args.esporta_accettati or args.applica or args.annulla:
+    if args.esporta_accettati or args.applica or args.annulla or args.prova_risoluzione:
         from nivult.ats import gleif_merge
         if args.esporta_accettati:
             gleif_merge.esporta_accettati(workdir)
+        if args.prova_risoluzione:
+            gleif_merge.prova_risoluzione(
+                workdir, args.dsn or _dsn_ats(), tenant_ids_path=args.tenant_ids,
+                campione=args.campione, seme=args.seme, disegno=args.disegno,
+                completo=args.completo, attesi_path=args.attesi)
         if args.applica:
             gleif_merge.applica(workdir, args.dsn or _dsn_ats(),
                                 conferma=args.conferma, backup_file=args.backup_file,

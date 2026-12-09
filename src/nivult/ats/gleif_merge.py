@@ -70,23 +70,41 @@ paracadute (ROLLBACK.md nella directory di backup).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import logging
+import random
 import re
+import resource
+import time
 import uuid
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import psycopg
 
-from nivult.ats.company_resolution import normalize_lei
+from nivult.ats.company_resolution import (
+    GLEIF_BULK_MARKER,
+    Subject,
+    domain_key,
+    normalize_lei,
+    normalize_linkedin_slug,
+    normalize_registry_key,
+    replace_subject_registries,
+    resolve_subjects,
+    scheda_gleif_bulk,
+    subjects_from_ats_rows,
+)
 
 log = logging.getLogger("nivult.ats.gleif_merge")
 
 EXPORT_NOME = "export-accettati.jsonl"
+REPORT_PROVA_NOME = "prova-risoluzione-report.json"
+ESCLUSI_PROVA_NOME = "esclusi-risoluzione.jsonl"
 TIER_AMMESSI = ("T1", "T2", "T4")
-LEI_SOURCE = "gleif:bulk"
+LEI_SOURCE = GLEIF_BULK_MARKER
 # decisione 4: T4 con n_lei >= soglia = nome generico con troppi omonimi
 T4_N_LEI_MAX = 5
 CAMPI_SCHEDA = ("legal_name", "registro_id", "legal_form_code", "legal_form",
@@ -574,17 +592,53 @@ def _scrivi_lotto(cur, lotti: list[dict]) -> dict:
     return scritti
 
 
+def _stato_match(m: Mapping[str, Any], pre: Mapping[str, Any]) -> dict:
+    """Lo stato LIVE che `piano_match` vuole per un match: golden, tenant,
+    domini, conflitti, LEI altrove. Puro: legge solo `pre` (gia' caricato
+    da `_preload`, solo SELECT)."""
+    gid = m["golden_id"]
+    g = pre["golden"].get(gid) or {}
+    return {
+        "golden_lei": g.get("lei"), "canonical_key": g.get("canonical_key"),
+        "founded_date": g.get("founded_date"),
+        "hq_country": g.get("hq_country"), "hq_city": g.get("hq_city"),
+        "tenants": pre["tenants"].get(gid, []),
+        "domini_membri": pre["domini"].get(gid, []),
+        "domini_conflitto": {d for d in
+                             {x for t in pre["tenants"].get(gid, [])
+                              for x in (t["site_domain"], t["logo_domain"]) if x}
+                             | {x["domain"] for x in pre["domini"].get(gid, [])}
+                             if pre["conflitti"].get(d)
+                             and any(l != m["lei"] for l in pre["conflitti"][d])},
+        "altri_golden_con_lei": (pre["altri"].get(m["lei"]) or set()) - {gid},
+        "altri_senza_golden": m["lei"] in pre["senza_golden"],
+        "lei_in_bilanci": m["lei"] in pre["in_bilanci"],
+        "bilanci_da_fuori": (
+            m["lei"] in pre["in_bilanci"]
+            and m["lei"] not in pre["lei_su_ats"]
+            and any(not dom or dom not in pre["domini_ats"]
+                    for l, dom in pre["bilanci_righe"] if l == m["lei"])
+        ),
+        "schede_esistenti": pre["schede"],
+        "elf_nome": pre["elf"].get(m["gleif"].get("elf_code") or ""),
+    }
+
+
 def applica(workdir: Path, dsn: str, *, conferma: bool = False,
             backup_file: str | None = None, export_path: Path | None = None,
-            batch_size: int = 500) -> dict:
+            batch_size: int = 500,
+            prova_max_eta: dt.timedelta = dt.timedelta(hours=24)) -> dict:
     """DRY-RUN di default: calcola i piani e basta. Con `--conferma` scrive
-    (e solo dopo verifica_backup + migrazione 0124). Connessione dedicata,
-    lotti brevi."""
+    (e solo dopo verifica_backup + migrazione 0124). Richiede una prova a
+    secco con la risoluzione (`--prova-risoluzione`, disegno nuovo) completa,
+    recente, sullo stesso export e con gli invarianti a zero: senza di essa
+    si rifiuta di partire. Connessione dedicata, lotti brevi."""
     if conferma:
         verifica_backup(backup_file)
     percorso = export_path or workdir / EXPORT_NOME
     if not percorso.is_file():
         raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
+    verifica_report_prova(workdir, percorso, max_eta=prova_max_eta)
     match = carica_export(percorso)
     gids = [uuid.UUID(m["golden_id"]) for m in match]
     leis = [m["lei"] for m in match]
@@ -598,35 +652,9 @@ def applica(workdir: Path, dsn: str, *, conferma: bool = False,
         conteggi: dict[str, int] = {}
         campi_tot: dict[str, dict[str, int]] = {}
         for m in match:
-            gid = m["golden_id"]
-            g = pre["golden"].get(gid) or {}
-            stato = {
-                "golden_lei": g.get("lei"), "canonical_key": g.get("canonical_key"),
-                "founded_date": g.get("founded_date"),
-                "hq_country": g.get("hq_country"), "hq_city": g.get("hq_city"),
-                "tenants": pre["tenants"].get(gid, []),
-                "domini_membri": pre["domini"].get(gid, []),
-                "domini_conflitto": {d for d in
-                                     {x for t in pre["tenants"].get(gid, [])
-                                      for x in (t["site_domain"], t["logo_domain"]) if x}
-                                     | {x["domain"] for x in pre["domini"].get(gid, [])}
-                                     if pre["conflitti"].get(d)
-                                     and any(l != m["lei"] for l in pre["conflitti"][d])},
-                "altri_golden_con_lei": (pre["altri"].get(m["lei"]) or set()) - {gid},
-                "altri_senza_golden": m["lei"] in pre["senza_golden"],
-                "lei_in_bilanci": m["lei"] in pre["in_bilanci"],
-                "bilanci_da_fuori": (
-                    m["lei"] in pre["in_bilanci"]
-                    and m["lei"] not in pre["lei_su_ats"]
-                    and any(not dom or dom not in pre["domini_ats"]
-                            for l, dom in pre["bilanci_righe"] if l == m["lei"])
-                ),
-                "schede_esistenti": pre["schede"],
-                "elf_nome": pre["elf"].get(m["gleif"].get("elf_code") or ""),
-            }
-            p = piano_match(m, stato)
+            p = piano_match(m, _stato_match(m, pre))
             p["lei"] = m["lei"]
-            p["golden_id"] = gid
+            p["golden_id"] = m["golden_id"]
             p["tier"] = m["tier"]
             chiave = p["esito"] if p["esito"] != "salta" else f"salta:{p['motivo']}"
             conteggi[chiave] = conteggi.get(chiave, 0) + 1
@@ -669,6 +697,900 @@ def applica(workdir: Path, dsn: str, *, conferma: bool = False,
     (workdir / nome).write_text(json.dumps(report, indent=1, ensure_ascii=False))
     log.info("applica (conferma=%s): %s", conferma, conteggi)
     return report
+
+
+# ── prova a secco con la risoluzione vera ───────────────────────────
+# `prova_risoluzione` simula la risoluzione del build notturno
+# (`company_resolution.resolve_subjects`, la STESSA funzione chiamata dal
+# build, mai reimplementata) su un sottoinsieme del grafo live letto in
+# sola lettura, con la sovrapposizione GLEIF applicata in memoria. La
+# costruzione dei soggetti rispecchia riga per riga
+# `company_outcore._resolution` (scope ats-linked), incluse le regole:
+# - scheda `gleif:bulk` -> chiave forte `lei:` sola, mai `registry:<cc>:<id>`
+#   (`scheda_gleif_bulk`, disegno "nuovo"); col disegno "vecchio" la scheda
+#   genera anche la chiave registry: e' la controprova e deve riprodurre la
+#   quarantena dell'8/12;
+# - domini con piu' LEI (domain_leis) -> holding/non mergeabile
+#   (`replace_subject_registries`);
+# - filtro "linked" dello scope ats-linked (target_domains/target_leis).
+# La fedelta' non e' ribadita da test di equivalenza codice-per-codice ma
+# dalla controprova obbligatoria sui tenant noti dell'8/12.
+
+_QUERIES_PROVA = {
+    "ats": """
+        SELECT id::text, platform_id, slug, site_domain, logo_domain, lei,
+               pdl_linkedin_url AS linkedin_url, source_type
+          FROM ats_companies
+    """,
+    "domini": "SELECT id::text, domain, lei FROM company_domains",
+    "registro": """
+        SELECT company_id::text, fonte, country, registro_id, website,
+               evidence::text
+          FROM aziende_registro
+    """,
+    "bilanci": "SELECT lei, dominio, periodo_fine, fonte FROM bilanci",
+}
+
+_TABELLE_PROVA = ("ats", "domini", "registro", "bilanci")
+
+# violazioni che fanno escludere un match dal set da applicare
+MOTIVI_ESCLUSIONE = (
+    "quarantina_nuova", "unresolved_nuovo", "golden_cambiato",
+    "fusione_componenti", "componente_spezzato", "seed_senza_golden_dopo",
+)
+
+
+def _sha256_file(percorso: Path) -> str:
+    digest = hashlib.sha256()
+    with percorso.open("rb") as f:
+        for blocco in iter(lambda: f.read(1 << 20), b""):
+            digest.update(blocco)
+    return digest.hexdigest()
+
+
+def verifica_report_prova(workdir: Path, export_path: Path,
+                          *, max_eta: dt.timedelta = dt.timedelta(hours=24),
+                          ora: dt.datetime | None = None) -> dict:
+    """Guardia di `--applica`: nessuna scrittura (nemmeno il dry-run) senza
+    una prova a secco completa (non su campione), fatta col disegno nuovo,
+    recente, sullo STESSO export (sha256) e con gli invarianti a zero sul
+    set finale. `--annulla` non passa da qui."""
+    percorso = workdir / REPORT_PROVA_NOME
+    if not percorso.is_file():
+        raise SystemExit(
+            f"manca {REPORT_PROVA_NOME} in {workdir}: prima "
+            "`gleif_bulk --prova-risoluzione --completo`, poi --applica")
+    try:
+        report = json.loads(percorso.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"report prova-risoluzione illeggibile: {exc}")
+    if report.get("disegno") != "nuovo":
+        raise SystemExit("report prova-risoluzione fatto col disegno vecchio "
+                         "(controprova): --applica richiede disegno nuovo")
+    if not report.get("completo"):
+        raise SystemExit("report prova-risoluzione su campione "
+                         "(--campione/--tenant-ids): --applica richiede --completo")
+    if not report.get("invarianti_zero"):
+        raise SystemExit(
+            "report prova-risoluzione con invarianti NON a zero: "
+            f"{json.dumps(report.get('violazioni'), ensure_ascii=False)} — "
+                            "non si applica nulla")
+    sha = _sha256_file(export_path)
+    if report.get("export_sha256") != sha:
+        raise SystemExit("report prova-risoluzione riferito a un export diverso "
+                         f"(sha256 {report.get('export_sha256')} != {sha}): "
+                         "rifare --esporta-accettati e --prova-risoluzione")
+    generato = dt.datetime.fromisoformat(report["generato_at"])
+    if generato.tzinfo is None:
+        generato = generato.replace(tzinfo=dt.UTC)
+    eta = (ora or dt.datetime.now(dt.UTC)) - generato
+    if eta < dt.timedelta(0) or eta > max_eta:
+        raise SystemExit(f"report prova-risoluzione troppo vecchio o nel futuro "
+                         f"(eta {eta}): rieseguire --prova-risoluzione")
+    return report
+
+
+def _carica_tenant_ids(percorso: Path | None) -> set[str]:
+    if percorso is None:
+        return set()
+    dati = json.loads(percorso.read_text())
+    out = set()
+    for voce in dati:
+        if isinstance(voce, str):
+            out.add(voce)
+        elif isinstance(voce, Mapping) and voce.get("tenant_id"):
+            out.add(str(voce["tenant_id"]))
+    return out
+
+
+def _coalesce(a: Any, b: Any) -> Any:
+    return a if a is not None else b
+
+
+def _lookup_dominio(lookup: dict, raw: Any) -> str | None:
+    if raw is None:
+        return None
+    chiave = lookup.get(raw)
+    if chiave is None and raw not in lookup:
+        chiave, _ev = domain_key(raw)
+        lookup[raw] = chiave
+    return chiave
+
+
+def _registri_scheda(fonte: Any, country: Any, registro_id: Any, evidence: Any,
+                     *, escludi_bulk: bool) -> tuple[tuple[str, str], ...]:
+    """Le tuple (country, registro_id) con cui una scheda aziende_registro
+    alimenta i registry-id di un soggetto. Con `escludi_bulk` la scheda
+    gleif:bulk contribuisce ZERO (registro_id = LEI: chiave forte 'lei:'
+    sola). Specchio delle regole in company_outcore._resolution."""
+    if not country or not registro_id:
+        return ()
+    if escludi_bulk and scheda_gleif_bulk(fonte, evidence):
+        return ()
+    return ((str(country), str(registro_id)),)
+
+
+def _carica_grafo(cur) -> dict[str, list[tuple]]:
+    righe: dict[str, list[tuple]] = {}
+    for tabella in _TABELLE_PROVA:
+        cursore = cur.execute(_QUERIES_PROVA[tabella])
+        nomi = [d.name for d in cursore.description]
+        righe[tabella] = [tuple(r) for r in cursore.fetchall()]
+        log.info("prova-risoluzione: %s righe %s", tabella, len(righe[tabella]))
+        del nomi
+    return righe
+
+
+def _overlay_righe(righe: Mapping[str, list], overlay: Mapping[str, Any],
+                   ) -> dict[str, list]:
+    """Copia del grafo con la sovrapposizione GLEIF applicata in memoria:
+    LEI su ats_companies/company_domains (solo dove NULL, come l'UPDATE di
+    `--applica`) e schede sintetiche aziende_registro marcate gleif:bulk."""
+    ats_lei = overlay.get("ats_lei") or {}
+    dominio_lei = overlay.get("dominio_lei") or {}
+    ats = [r if r[0] not in ats_lei else (r[0], r[1], r[2], r[3], r[4],
+                                          ats_lei[r[0]], r[6], r[7])
+           for r in righe["ats"]]
+    domini = [r if r[1] not in dominio_lei else (r[0], r[1], dominio_lei[r[1]])
+              for r in righe["domini"]]
+    registro = list(righe["registro"])
+    schede_idx = set()
+    for scheda in overlay.get("schede") or []:
+        schede_idx.add(len(registro))
+        evidenza = json.dumps({"merge": LEI_SOURCE}, ensure_ascii=False)
+        registro.append((scheda["tenant_id"], "gleif", scheda.get("country"),
+                         scheda["lei"], None, evidenza))
+    return {"ats": ats, "domini": domini, "registro": registro,
+            "bilanci": list(righe["bilanci"])}, schede_idx
+
+
+def _domini_lei(righe: Mapping[str, list], lookup: dict) -> dict[str, set]:
+    """domain_leis: dominio -> insieme di LEI visti su QUALUNQUE fonte
+    (specchio della CTE di company_outcore._resolution: ats, company_domains,
+    aziende_registro.registro_id, bilanci)."""
+    dom_leis: dict[str, set] = defaultdict(set)
+    for r in righe["ats"]:
+        chiave = _lookup_dominio(lookup, _coalesce(r[3], r[4]))
+        lei = normalize_lei(r[5])
+        if chiave and lei:
+            dom_leis[chiave].add(lei)
+    for r in righe["domini"]:
+        chiave = _lookup_dominio(lookup, r[1])
+        lei = normalize_lei(r[2])
+        if chiave and lei:
+            dom_leis[chiave].add(lei)
+    for r in righe["registro"]:
+        chiave = _lookup_dominio(lookup, r[4])
+        lei = normalize_lei(r[3])
+        if chiave and lei:
+            dom_leis[chiave].add(lei)
+    for r in righe["bilanci"]:
+        chiave = _lookup_dominio(lookup, r[1])
+        lei = normalize_lei(r[0])
+        if chiave and lei:
+            dom_leis[chiave].add(lei)
+    return dom_leis
+
+
+def _leis_di(dom_leis: Mapping[str, set], chiave: str | None) -> tuple[str, ...]:
+    if chiave is None:
+        return ()
+    valori = dom_leis.get(chiave)
+    return tuple(sorted(valori)) if valori and len(valori) > 1 else ()
+
+
+def _chiavi_unione(righe: Mapping[str, list], lookup: dict, dom_leis,
+                   target_d: set, target_l: set, ats_ids: set,
+                   reg_chiavi_per_azienda) -> dict[tuple[str, int], list[str]]:
+    """Chiavi d'unione per ogni riga-soggetto: dominio (solo se mergeabile,
+    cioe' senza domain_lei conflittuali), lei:, wikidata:, linkedin:,
+    registry:<cc>:<id>. Calcolate col disegno VECCHIO (scheda bulk anche
+    come registry-id): superinsieme di quelle del disegno nuovo, quindi la
+    chiusura BFS copre entrambi i disegni."""
+    chiavi: dict[tuple[str, int], list[str]] = {}
+    for i, r in enumerate(righe["ats"]):
+        out = []
+        chiave = _lookup_dominio(lookup, _coalesce(r[3], r[4]))
+        if chiave and (r[7] or "direct") == "direct" and not _leis_di(dom_leis, chiave):
+            out.append(chiave)
+        lei = normalize_lei(r[5])
+        if lei:
+            out.append(f"lei:{lei}")
+        li = normalize_linkedin_slug(r[6])
+        if li:
+            out.append(f"linkedin:{li}")
+        out.extend(reg_chiavi_per_azienda.get(r[0], ()))
+        chiavi[("ats", i)] = out
+    for i, r in enumerate(righe["domini"]):
+        chiave = _lookup_dominio(lookup, r[1])
+        if not (chiave in target_d or normalize_lei(r[2]) in target_l):
+            continue  # fuori scope ats-linked: non e' un soggetto del build
+        out = []
+        if chiave and not _leis_di(dom_leis, chiave):
+            out.append(chiave)
+        lei = normalize_lei(r[2])
+        if lei:
+            out.append(f"lei:{lei}")
+        if out:
+            chiavi[("domini", i)] = out
+    for i, r in enumerate(righe["registro"]):
+        if r[0] not in ats_ids:
+            continue  # filtro ats-linked: company_id deve esistere in ats
+        out = []
+        chiave = _lookup_dominio(lookup, r[4])
+        if chiave and not _leis_di(dom_leis, chiave):
+            out.append(chiave)
+        if r[1] == "gleif":
+            lei = normalize_lei(r[3])
+            if lei:
+                out.append(f"lei:{lei}")
+        for country, reg_id in _registri_scheda(r[1], r[2], r[3], r[5],
+                                                escludi_bulk=False):
+            chiave_reg = normalize_registry_key(country, reg_id)
+            if chiave_reg:
+                out.append(chiave_reg)
+        chiavi[("registro", i)] = out
+    for i, r in enumerate(righe["bilanci"]):
+        chiave = _lookup_dominio(lookup, r[1])
+        lei = normalize_lei(r[0])
+        if not (chiave in target_d or lei in target_l):
+            continue  # filtro linked dello scope ats-linked
+        out = []
+        if chiave and not _leis_di(dom_leis, chiave):
+            out.append(chiave)
+        if lei:
+            out.append(f"lei:{lei}")
+        if out:
+            chiavi[("bilanci", i)] = out
+    return chiavi
+
+
+def _bfs_chiusura(chiavi: Mapping[tuple[str, int], list],
+                  seed_refs: list[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Chiusura dei componenti che toccano i seed: BFS sulle chiavi
+    d'unione. I componenti fuori dalla chiusura non condividono chiavi con
+    i seed, quindi la sovrapposizione non puo' cambiarli."""
+    indice: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for ref, ks in chiavi.items():
+        for k in ks:
+            indice[k].append(ref)
+    visti: set[tuple[str, int]] = set()
+    coda = deque(seed_refs)
+    while coda:
+        ref = coda.popleft()
+        if ref in visti:
+            continue
+        visti.add(ref)
+        for k in chiavi.get(ref, ()):
+            for altro in indice.get(k, ()):
+                if altro not in visti:
+                    coda.append(altro)
+    return visti
+
+
+def _soggetti(righe: Mapping[str, list], chiusura: set[tuple[str, int]],
+              *, lookup: dict, dom_leis, reg_tuples_per_azienda,
+              escludi_bulk: bool, salta_registro: set[int]) -> list[Subject]:
+    """Costruzione dei soggetti sulla chiusura, specchio di
+    company_outcore._resolution (scope ats-linked)."""
+    soggetti = []
+    for tabella, i in sorted(chiusura):
+        r = righe[tabella][i]
+        if tabella == "ats":
+            chiave = _lookup_dominio(lookup, _coalesce(r[3], r[4]))
+            riga = {"platform_id": r[1], "slug": r[2], "company_id": r[0],
+                    "source_type": r[7],
+                    "site_domain": chiave.removeprefix("domain:") if chiave else r[3],
+                    "logo_domain": r[4], "lei": r[5], "linkedin_url": r[6]}
+            s = subjects_from_ats_rows([riga])[0]
+            regs: list[tuple[str, str]] = []
+            for fonte, country, reg_id, ev in reg_tuples_per_azienda.get(r[0], ()):
+                regs.extend(_registri_scheda(fonte, country, reg_id, ev,
+                                             escludi_bulk=escludi_bulk))
+            soggetti.append(replace_subject_registries(
+                s, tuple(regs), _leis_di(dom_leis, chiave)))
+        elif tabella == "domini":
+            soggetti.append(replace_subject_registries(Subject(
+                subject_key=f"company-domain:{r[0]}", domain=r[1], lei=r[2],
+                member_key=f"domain_record:{r[0]}", domain_id=r[0],
+                evidence={}), (), _leis_di(dom_leis, _lookup_dominio(lookup, r[1]))))
+        elif tabella == "registro":
+            if i in salta_registro:
+                continue
+            chiave = f"{r[1]}:{r[2]}:{r[3]}"
+            regs = _registri_scheda(r[1], r[2], r[3], r[5], escludi_bulk=escludi_bulk)
+            soggetti.append(replace_subject_registries(Subject(
+                subject_key=f"registry:{chiave}", domain=r[4],
+                lei=r[3] if r[1] == "gleif" else None,
+                member_key=f"registry:{chiave}",
+                evidence={}), regs, _leis_di(dom_leis, _lookup_dominio(lookup, r[4]))))
+        else:  # bilanci
+            chiave = f"{r[0]}:{r[2]}:{r[3]}"
+            soggetti.append(replace_subject_registries(Subject(
+                subject_key=f"esef:{chiave}", domain=r[1], lei=r[0],
+                member_key=f"esef:{chiave}", evidence={}),
+                (), _leis_di(dom_leis, _lookup_dominio(lookup, r[1]))))
+    return soggetti
+
+
+def _risolvi(righe, chiusura, *, lookup, dom_leis, reg_tuples_per_azienda,
+             escludi_bulk: bool, salta_registro: set[int]):
+    soggetti = _soggetti(righe, chiusura, lookup=lookup, dom_leis=dom_leis,
+                         reg_tuples_per_azienda=reg_tuples_per_azienda,
+                         escludi_bulk=escludi_bulk,
+                         salta_registro=salta_registro)
+    return resolve_subjects(soggetti)
+
+
+def _golden_per_tenant(result) -> dict[str, str]:
+    return {m.ats_company_id: m.golden_id
+            for m in result.members if m.ats_company_id}
+
+
+def _info_golden(result) -> dict[str, dict]:
+    return {e.golden_id: {"status": e.status, "entity_kind": e.entity_kind,
+                          "canonical_key": e.canonical_key,
+                          "membri": len(e.subject_keys)}
+            for e in result.entities}
+
+
+def _componenti_tenant(result) -> dict[str, set]:
+    out: dict[str, set] = defaultdict(set)
+    for m in result.members:
+        if m.ats_company_id:
+            out[m.golden_id].add(m.ats_company_id)
+    return out
+
+
+def _prima_live(cur, tenant_ids: list[str]):
+    """Stato attuale (PRIMA) dei tenant e dei loro golden: solo SELECT.
+    Ritorna (tenant->golden, golden->info, golden->insieme tenant)."""
+    vuoto = ["00000000-0000-0000-0000-000000000000"]
+    cur.execute("""
+        SELECT m.ats_company_id::text, m.golden_id::text, m.link_status
+          FROM company_entity_members m
+         WHERE m.ats_company_id = ANY(%s::uuid[])
+           AND m.ats_company_id IS NOT NULL""", (tenant_ids or vuoto,))
+    tenant_golden = {}
+    comp_per_golden: dict[str, set] = defaultdict(set)
+    for tid, gid, _ls in cur.fetchall():
+        tenant_golden.setdefault(tid, gid)
+        comp_per_golden[gid].add(tid)
+    goldens = {}
+    if comp_per_golden:
+        cur.execute("""
+            SELECT golden_id::text, status, entity_kind, canonical_key
+              FROM companies_golden
+             WHERE golden_id = ANY(%s::uuid[])""", (list(comp_per_golden),))
+        for gid, status, kind, canonical in cur.fetchall():
+            goldens[gid] = {"golden_id": gid, "status": status,
+                            "entity_kind": kind, "canonical_key": canonical}
+        cur.execute("""
+            SELECT golden_id::text, count(*) FROM company_entity_members
+             WHERE golden_id = ANY(%s::uuid[])
+             GROUP BY 1""", (list(comp_per_golden),))
+        membri = dict(cur.fetchall())
+        for gid, info in goldens.items():
+            info["membri"] = membri.get(gid, 0)
+    return tenant_golden, goldens, comp_per_golden
+
+
+def _viola(tenant_id: str, prima_t: Mapping | None, dopo_t: Mapping | None,
+           comp: set, prima_golden_per_tenant: Mapping,
+           dopo_golden_per_tenant: Mapping, comp_prima_per_golden: Mapping) -> list[str]:
+    """Invarianti PRIMA(sim, senza overlay)/DOPO per un seed tenant:
+    niente quarantene/unresolved nuovi, niente golden_id cambiati, niente
+    fusioni fra componenti, niente componenti spezzati, niente tenant che
+    perdono il Golden. Il confronto e' causale: il PRIMA e' la risoluzione
+    degli stessi dati senza sovrapposizione, cosi' il drift dei dati fra il
+    build di ieri e oggi non viene addebitato al merge."""
+    viol = []
+    if prima_t is None:
+        viol.append("seed_senza_golden_prima")
+        return viol
+    if dopo_t is None:
+        return ["seed_senza_golden_dopo"]
+    if dopo_t["status"] == "quarantined" and prima_t["status"] != "quarantined":
+        viol.append("quarantina_nuova")
+    if dopo_t["entity_kind"] == "unresolved" and prima_t["entity_kind"] != "unresolved":
+        viol.append("unresolved_nuovo")
+    if dopo_t["golden_id"] != prima_t["golden_id"]:
+        viol.append("golden_cambiato")
+    for u in comp:
+        if u == tenant_id:
+            continue
+        pg = prima_golden_per_tenant.get(u)
+        if pg is not None and pg != prima_t["golden_id"]:
+            viol.append("fusione_componenti")
+            break
+    prima_comp = comp_prima_per_golden.get(prima_t["golden_id"], set())
+    dopo_gs = {dopo_golden_per_tenant.get(u) for u in prima_comp}
+    dopo_gs.discard(None)
+    if len(dopo_gs) > 1:
+        viol.append("componente_spezzato")
+    return viol
+
+
+def _reg_indici(righe: Mapping[str, list]) -> tuple[dict, dict]:
+    """Per ogni azienda (company_id): le tuple (fonte,country,registro_id,
+    evidence) delle schede e le chiavi registry:<cc>:<id> (disegno vecchio,
+    per la BFS). Specchio dell'aggregazione di company_outcore._resolution."""
+    tuples: dict[str, list] = defaultdict(list)
+    chiavi: dict[str, list] = defaultdict(list)
+    for r in righe["registro"]:
+        if not (r[0] and r[2] and r[3]):
+            continue
+        tuples[r[0]].append((r[1], r[2], r[3], r[5]))
+        chiave = normalize_registry_key(r[2], r[3])
+        if chiave:
+            chiavi[r[0]].append(chiave)
+    return tuples, chiavi
+
+
+def _overlay_da_piani(piani: list[dict]) -> dict:
+    """La sovrapposizione in memoria = esattamente cio' che `--applica`
+    scriverebbe (piani con esito 'applica'): LEI solo dove NULL, scheda
+    marcata gleif:bulk."""
+    overlay: dict[str, Any] = {"ats_lei": {}, "dominio_lei": {}, "schede": []}
+    for p in piani:
+        if p.get("esito") != "applica":
+            continue
+        if p.get("set_lei"):
+            tipo, chiave = p["set_lei"]
+            if tipo == "ats":
+                overlay["ats_lei"][chiave] = p["lei"]
+            else:
+                overlay["dominio_lei"][chiave] = p["lei"]
+        if p.get("scheda"):
+            overlay["schede"].append({"tenant_id": p["tenant_id"], "lei": p["lei"],
+                                      "country": p["scheda"].get("country")})
+    return overlay
+
+
+def _seleziona_scope(cur, match: list[dict], *, tenant_ids: set[str],
+                     campione: int, seme: int, completo: bool) -> tuple[list[dict], set[str]]:
+    """Match da sovrapporre e seed tenant. Con `completo` tutto l'export;
+    altrimenti i match i cui golden contengono uno dei `tenant_ids` piu'
+    `campione` match a caso (seme fisso). I seed sono i tenant live dei
+    golden in scopo (piu' i tenant_ids diretti)."""
+    if completo:
+        scopo = list(match)
+    else:
+        scopo = []
+        if tenant_ids:
+            cur.execute("""
+                SELECT DISTINCT m.golden_id::text
+                  FROM company_entity_members m
+                 WHERE m.ats_company_id = ANY(%s::uuid[])
+                   AND m.ats_company_id IS NOT NULL""", (list(tenant_ids),))
+            goldens_seed = {r[0] for r in cur.fetchall()}
+            scopo.extend(m for m in match if m["golden_id"] in goldens_seed)
+        if campione:
+            rng = random.Random(seme)
+            idx = rng.sample(range(len(match)), min(campione, len(match)))
+            scopo.extend(match[i] for i in idx)
+    visti = set()
+    scopo_unico = []
+    for m in scopo:
+        chiave = (m["golden_id"], m["lei"])
+        if chiave not in visti:
+            visti.add(chiave)
+            scopo_unico.append(m)
+    seed_tenants = set(tenant_ids)
+    gids = [uuid.UUID(m["golden_id"]) for m in scopo_unico]
+    if gids:
+        cur.execute("""
+            SELECT m.ats_company_id::text
+              FROM company_entity_members m
+             WHERE m.golden_id = ANY(%s::uuid[])
+               AND m.ats_company_id IS NOT NULL""", (gids,))
+        seed_tenants |= {r[0] for r in cur.fetchall()}
+    return scopo_unico, seed_tenants
+
+
+def _prepara(righe, lookup):
+    """lookup domini, domain_leis, target_domains/target_leis (scope
+    ats-linked, specchio di company_outcore._create_lookups)."""
+    for r in righe["ats"]:
+        _lookup_dominio(lookup, _coalesce(r[3], r[4]))
+    for r in righe["domini"]:
+        _lookup_dominio(lookup, r[1])
+    for r in righe["registro"]:
+        _lookup_dominio(lookup, r[4])
+    for r in righe["bilanci"]:
+        _lookup_dominio(lookup, r[1])
+    dom_leis = _domini_lei(righe, lookup)
+    target_d = set()
+    target_l = set()
+    for r in righe["ats"]:
+        chiave = _lookup_dominio(lookup, _coalesce(r[3], r[4]))
+        if chiave:
+            target_d.add(chiave)
+        lei = normalize_lei(r[5])
+        if lei:
+            target_l.add(lei)
+    return dom_leis, target_d, target_l
+
+
+def _confronta_seed(seed_tenants: set[str], righe, chiusura, *,
+                    escludi_bulk, salta_registro, lookup, dom_leis,
+                    reg_tuples, prima_sim_gp, prima_sim_info,
+                    prima_tg_live, prima_goldens_live) -> dict:
+    """Un giro di risoluzione (disegno dato) + confronto PRIMA(sim)/DOPO
+    per ogni seed. `prima_*_live` resta nel report come riferimento
+    operativo; le violazioni sono causali (sim senza overlay)."""
+    result = _risolvi(righe, chiusura, lookup=lookup, dom_leis=dom_leis,
+                      reg_tuples_per_azienda=reg_tuples, escludi_bulk=escludi_bulk,
+                      salta_registro=salta_registro)
+    gp_t = _golden_per_tenant(result)
+    info = _info_golden(result)
+    comp_t = _componenti_tenant(result)
+    comp_prima_sim: dict[str, set] = defaultdict(set)
+    for u, g in prima_sim_gp.items():
+        comp_prima_sim[g].add(u)
+    dettagli = {}
+    viol_global = []
+    for tid in sorted(seed_tenants):
+        pgid_live = prima_tg_live.get(tid)
+        prima_live = prima_goldens_live.get(pgid_live) if pgid_live else None
+        pgid_sim = prima_sim_gp.get(tid)
+        prima_sim = (dict(prima_sim_info.get(pgid_sim), golden_id=pgid_sim)
+                     if pgid_sim else None)
+        dgid = gp_t.get(tid)
+        dopo_t = dict(info.get(dgid), golden_id=dgid) if dgid else None
+        comp = comp_t.get(dgid, set())
+        viol = _viola(tid, prima_sim, dopo_t, comp, prima_sim_gp, gp_t,
+                      comp_prima_sim)
+        dettagli[tid] = {
+            "prima": prima_live, "prima_sim": prima_sim, "dopo": dopo_t,
+            "violazioni": viol, "comp_dopo": len(comp),
+        }
+        viol_global.extend(viol)
+    return {"risultato": result, "golden_per_tenant": gp_t, "info": info,
+            "comp_tenant": comp_t, "dettagli": dettagli,
+            "violazioni": viol_global, "n_chiusura": len(chiusura)}
+
+
+def _attribuisci_esclusi(*, dettagli, giro, piani, righe, lookup,
+                         prima_tg, prima_comp, gia_esclusi) -> dict:
+    """Quali match hanno CAUSATO le violazioni di un seed. Canali:
+    B. il match e' sul golden PRIMA (live) del seed;
+    A. il tenant target (o la scheda) e' nel componente DOPO del seed;
+    C. il LEI del match compare su righe (anche preesistenti: bilanci,
+       company_domains, schede) il cui dominio e' uno dei domini del seed
+       (canale domain_leis/holding e merge via lei+dominio);
+    D. i domini toccati dal match (tenant target, dominio-lei, scheda)
+       sono domini del seed;
+    E. le chiavi registry del match coincidono con chiavi registry del
+       componente del seed.
+    Resta euristico: il giro di conferma a fine loop verifica che togliendo
+    gli esclusi le violazioni spariscano."""
+    ats_per_id = {r[0]: r for r in righe["ats"]}
+    dom_key_per_soggetto = {}
+    for r in righe["registro"]:
+        chiave = f"{r[1]}:{r[2]}:{r[3]}"
+        dom_key_per_soggetto[f"registry:{chiave}"] = _lookup_dominio(lookup, r[4])
+    for r in righe["bilanci"]:
+        chiave = f"{r[0]}:{r[2]}:{r[3]}"
+        dom_key_per_soggetto[f"esef:{chiave}"] = _lookup_dominio(lookup, r[1])
+    dom_key_per_id = {r[0]: _lookup_dominio(lookup, r[1]) for r in righe["domini"]}
+    lei_domains: dict[str, set] = defaultdict(set)
+    for r in righe["ats"]:
+        lei = normalize_lei(r[5])
+        if lei:
+            lei_domains[lei].add(_lookup_dominio(lookup, _coalesce(r[3], r[4])))
+    for r in righe["domini"]:
+        lei = normalize_lei(r[2])
+        if lei:
+            lei_domains[lei].add(_lookup_dominio(lookup, r[1]))
+    for r in righe["registro"]:
+        if r[1] == "gleif":
+            lei = normalize_lei(r[3])
+            if lei:
+                lei_domains[lei].add(_lookup_dominio(lookup, r[4]))
+    for r in righe["bilanci"]:
+        lei = normalize_lei(r[0])
+        if lei:
+            lei_domains[lei].add(_lookup_dominio(lookup, r[1]))
+    for chiavi_lei in lei_domains.values():
+        chiavi_lei.discard(None)
+    domini_comp = defaultdict(set)
+    for m in giro["risultato"].members:
+        if m.domain_id:
+            domini_comp[m.golden_id].add(dom_key_per_id.get(str(m.domain_id)))
+        if m.member_key in dom_key_per_soggetto:
+            domini_comp[m.golden_id].add(dom_key_per_soggetto[m.member_key])
+
+    def chiavi_dominio_ats(tid):
+        r = ats_per_id.get(tid)
+        if not r:
+            return set()
+        return {_lookup_dominio(lookup, _coalesce(r[3], r[4]))} - {None}
+
+    def chiavi_registry_ats(tid):
+        out = set()
+        for r in righe["registro"]:
+            if r[0] == tid and r[2] and r[3]:
+                if scheda_gleif_bulk(r[1], r[5]):
+                    continue
+                chiave = normalize_registry_key(r[2], r[3])
+                if chiave:
+                    out.add(chiave)
+        return out
+
+    def domini_toccatti(p):
+        out = set()
+        tid = p.get("tenant_id")
+        if tid:
+            out |= chiavi_dominio_ats(tid)
+        if p.get("dominio"):
+            out |= {_lookup_dominio(lookup, p["dominio"])}
+        return out - {None}
+
+    def registry_toccatti(p):
+        return chiavi_registry_ats(p["tenant_id"]) if p.get("tenant_id") else set()
+
+    nuovi = {}
+    for tid, det in dettagli.items():
+        if not det["violazioni"]:
+            continue
+        dgid = det["dopo"]["golden_id"] if det["dopo"] else None
+        comp = {u for u, g in giro["golden_per_tenant"].items() if g == dgid}
+        prima_gs = {prima_tg.get(u) for u in comp}
+        prima_gs |= {(det["prima"] or {}).get("golden_id")}
+        prima_gs.discard(None)
+        domini = (domini_comp.get(dgid, set()) - {None}
+                  | {k for u in comp for k in chiavi_dominio_ats(u)})
+        for u in prima_comp.get((det["prima"] or {}).get("golden_id"), set()):
+            domini |= chiavi_dominio_ats(u)
+        registry = {k for u in comp for k in chiavi_registry_ats(u)}
+        for p in piani:
+            chiave = (p["golden_id"], p["lei"])
+            if chiave in gia_esclusi:
+                continue
+            tocca = (p["golden_id"] in prima_gs
+                     or p.get("tenant_id") in comp
+                     or bool(domini_toccatti(p) & domini)
+                     or bool((lei_domains.get(p["lei"]) or set()) & domini)
+                     or bool(registry_toccatti(p) & registry))
+            if not tocca:
+                continue
+            voce = nuovi.setdefault(chiave, {
+                "golden_id": p["golden_id"], "lei": p["lei"],
+                "tier": p["tier"], "motivi": set(), "seeds": set()})
+            voce["motivi"].update(det["violazioni"])
+            voce["seeds"].add(tid)
+    return nuovi
+
+
+def prova_risoluzione(workdir: Path, dsn: str, *, export_path: Path | None = None,
+                      tenant_ids_path: Path | None = None, campione: int = 0,
+                      seme: int = 42, disegno: str = "nuovo",
+                      completo: bool = False, attesi_path: Path | None = None,
+                      max_eta_report: dt.timedelta = dt.timedelta(hours=24)) -> dict:
+    """Prova a secco col disegno richiesto ('nuovo' di default; 'vecchio' e'
+    la controprova): sovrappone in memoria i match in scopo, risolve col la
+    risoluzione vera sui componenti toccati e confronta PRIMA/DOPO. Con il
+    disegno nuovo esclude i match che violerebbero gli invarianti e riscrive
+    il report per `--applica`. Solo SELECT sul live; unici file scritti:
+    report + esclusi nello staging."""
+    inizio = time.monotonic()
+    percorso = export_path or workdir / EXPORT_NOME
+    if not percorso.is_file():
+        raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
+    match = carica_export(percorso)
+    tenant_ids = _carica_tenant_ids(tenant_ids_path)
+    escludi_bulk = disegno == "nuovo"
+    with psycopg.connect(dsn, autocommit=True,
+                         options="-c default_transaction_read_only=on "
+                                 "-c statement_timeout=60000") as con:
+        cur = con.cursor()
+        scopo, seed_tenants = _seleziona_scope(
+            cur, match, tenant_ids=tenant_ids, campione=campione,
+            seme=seme, completo=completo)
+        log.info("prova-risoluzione: scopo %s match, %s seed tenant",
+                 len(scopo), len(seed_tenants))
+        piani = []
+        if scopo:
+            gids = [uuid.UUID(m["golden_id"]) for m in scopo]
+            leis = [m["lei"] for m in scopo]
+            pre = _preload(cur, gids, leis)
+            for m in scopo:
+                p = piano_match(m, _stato_match(m, pre))
+                p["lei"] = m["lei"]
+                p["golden_id"] = m["golden_id"]
+                p["tier"] = m["tier"]
+                p["_match"] = m
+                piani.append(p)
+        righe_base = _carica_grafo(cur)
+        ats_ids = {r[0] for r in righe_base["ats"]}
+        seed_refs = [("ats", i) for i, r in enumerate(righe_base["ats"])
+                     if r[0] in seed_tenants]
+        seed_mancanti = sorted(seed_tenants - ats_ids)
+
+        overlay = _overlay_da_piani(piani)
+        righe, _schede_idx = _overlay_righe(righe_base, overlay)
+        lookup: dict = {}
+        dom_leis, target_d, target_l = _prepara(righe, lookup)
+        reg_tuples, reg_chiavi = _reg_indici(righe)
+        chiavi = _chiavi_unione(righe, lookup, dom_leis, target_d, target_l,
+                                ats_ids, reg_chiavi)
+        chiusura = _bfs_chiusura(chiavi, seed_refs)
+        del chiavi
+        log.info("prova-risoluzione: chiusura %s soggetti (disegno %s)",
+                 len(chiusura), disegno)
+
+        tenant_chiusura = sorted({righe["ats"][i][0] for t, i in chiusura if t == "ats"})
+        prima_tg, prima_goldens, _prima_comp = _prima_live(cur, tenant_chiusura)
+
+        # PRIMA causale: la risoluzione degli stessi dati SENZA overlay
+        righe_prima, _ = _overlay_righe(righe_base, {"schede": []})
+        dom_leis_p, target_d_p, target_l_p = _prepara(righe_prima, lookup)
+        reg_tuples_p, reg_chiavi_p = _reg_indici(righe_prima)
+        chiavi_p = _chiavi_unione(righe_prima, lookup, dom_leis_p, target_d_p,
+                                  target_l_p, ats_ids, reg_chiavi_p)
+        chiusura_p = _bfs_chiusura(chiavi_p, seed_refs)
+        del chiavi_p
+        prima_sim = _risolvi(righe_prima, chiusura_p, lookup=lookup,
+                             dom_leis=dom_leis_p, reg_tuples_per_azienda=reg_tuples_p,
+                             escludi_bulk=True, salta_registro=set())
+        prima_sim_gp = _golden_per_tenant(prima_sim)
+        prima_sim_info = _info_golden(prima_sim)
+
+        giro = _confronta_seed(
+            {tid for tid in seed_tenants if tid in ats_ids}, righe, chiusura,
+            escludi_bulk=escludi_bulk, salta_registro=set(), lookup=lookup,
+            dom_leis=dom_leis, reg_tuples=reg_tuples, prima_sim_gp=prima_sim_gp,
+            prima_sim_info=prima_sim_info, prima_tg_live=prima_tg,
+            prima_goldens_live=prima_goldens)
+
+        violazioni = giro["violazioni"]
+        esclusi: dict[tuple, dict] = {}
+        dettagli = giro["dettagli"]
+        giro_finale = giro
+        if escludi_bulk:
+            # esclusione iterativa: attributione multicanale, poi giro di
+            # conferma col set finale; si ripete finche' le violazioni non
+            # spariscono (massimo 5 giri)
+            for _round in range(5):
+                piani_finali = [p for p in piani
+                                if (p["golden_id"], p["lei"]) not in esclusi]
+                overlay_finale = _overlay_da_piani(piani_finali)
+                righe_f, _ = _overlay_righe(righe_base, overlay_finale)
+                dom_leis_f, target_d_f, target_l_f = _prepara(righe_f, lookup)
+                reg_tuples_f, reg_chiavi_f = _reg_indici(righe_f)
+                chiavi_f = _chiavi_unione(righe_f, lookup, dom_leis_f, target_d_f,
+                                          target_l_f, ats_ids, reg_chiavi_f)
+                chiusura_f = _bfs_chiusura(chiavi_f, seed_refs)
+                del chiavi_f
+                tenant_f = sorted({righe_f["ats"][i][0] for t, i in chiusura_f
+                                   if t == "ats"})
+                prima_tg_f, prima_goldens_f, prima_comp_f = _prima_live(cur, tenant_f)
+                giro_finale = _confronta_seed(
+                    {tid for tid in seed_tenants if tid in ats_ids}, righe_f, chiusura_f,
+                    escludi_bulk=True, salta_registro=set(), lookup=lookup,
+                    dom_leis=dom_leis_f, reg_tuples=reg_tuples_f,
+                    prima_sim_gp=prima_sim_gp, prima_sim_info=prima_sim_info,
+                    prima_tg_live=prima_tg_f, prima_goldens_live=prima_goldens_f)
+                nuovi = _attribuisci_esclusi(
+                    dettagli=giro_finale["dettagli"], giro=giro_finale, piani=piani,
+                    righe=righe_f, lookup=lookup, prima_tg=prima_tg_f,
+                    prima_comp=prima_comp_f, gia_esclusi=esclusi)
+                esclusi.update(nuovi)
+                if not nuovi:
+                    break
+            violazioni_finali = giro_finale["violazioni"]
+            invarianti_zero = not violazioni_finali
+            dettagli = giro_finale["dettagli"]
+        else:
+            piani_finali = piani
+            violazioni_finali = violazioni
+            invarianti_zero = False  # la controprova non e' un set da applicare
+
+        delta_live = sorted(tid for tid in dettagli
+                            if prima_sim_gp.get(tid) != prima_tg.get(tid))
+
+        report = {
+            "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+            "disegno": disegno,
+            "completo": completo,
+            "workdir": str(workdir),
+            "export": str(percorso),
+            "export_sha256": _sha256_file(percorso),
+            "campione": campione, "seme": seme,
+            "tenant_ids_file": str(tenant_ids_path) if tenant_ids_path else None,
+            "scope": {"match_export": len(match), "match_scopo": len(scopo),
+                      "seed_tenant": len(seed_tenants),
+                      "seed_mancanti_in_ats": seed_mancanti,
+                      "delta_live_sim_prima": len(delta_live)},
+            "piani_esiti": _conta_piani(piani),
+            "chiusura": dict(_conta_chiusura(chiusura)),
+            "n_chiusura": len(chiusura),
+            "violazioni": dict(_conta_viol(violazioni)),
+            "prima_dopo": dettagli,
+            "delta_live_simprima": delta_live,
+            "fedele": not delta_live,
+            "esclusi": {
+                "n": len(esclusi),
+                "per_motivo": dict(_conta_viol(
+                    m for e in esclusi.values() for m in e["motivi"])),
+                "file": ESCLUSI_PROVA_NOME,
+            },
+            "set_finale": {"match": len(piani_finali),
+                           "violazioni": dict(_conta_viol(violazioni_finali))},
+            "invarianti_zero": invarianti_zero,
+            "controprova": None,
+            "risorse": {
+                "secondi": round(time.monotonic() - inizio, 1),
+                "max_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
+            },
+        }
+        if attesi_path is not None:
+            attesi = _carica_tenant_ids(attesi_path)
+            quar = {tid for tid, d in dettagli.items()
+                    if d["dopo"] and d["dopo"]["status"] == "quarantined"}
+            report["controprova"] = {
+                "attesi": len(attesi),
+                "quarantinati_nel_sim": len(quar),
+                "riprodotti": len(quar & attesi),
+                "mancati": sorted(attesi - quar)[:20],
+                "extra": len(quar - attesi),
+            }
+    if escludi_bulk:
+        with (workdir / ESCLUSI_PROVA_NOME).open("w", encoding="utf-8") as f:
+            for voce in sorted(esclusi.values(),
+                               key=lambda v: (v["golden_id"], v["lei"])):
+                f.write(json.dumps({**voce, "motivi": sorted(voce["motivi"]),
+                                    "seeds": sorted(voce["seeds"])},
+                                   ensure_ascii=False) + "\n")
+    (workdir / REPORT_PROVA_NOME).write_text(
+        json.dumps(report, indent=1, ensure_ascii=False, default=str))
+    log.info("prova-risoluzione (%s): violazioni=%s esclusi=%s rss=%sMB",
+             disegno, report["violazioni"], report["esclusi"]["n"],
+             report["risorse"]["max_rss_mb"])
+    return report
+
+
+def _conta_piani(piani: list[dict]) -> dict:
+    out = {}
+    for p in piani:
+        chiave = p["esito"] if p["esito"] != "salta" else f"salta:{p['motivo']}"
+        out[chiave] = out.get(chiave, 0) + 1
+    return out
+
+
+def _conta_chiusura(chiusura) -> dict:
+    out = {}
+    for tabella, _i in chiusura:
+        out[tabella] = out.get(tabella, 0) + 1
+    return out
+
+
+def _conta_viol(viol) -> dict:
+    out = {}
+    for v in viol:
+        out[v] = out.get(v, 0) + 1
+    return out
 
 
 # ── rollback chirurgico ─────────────────────────────────────────────
