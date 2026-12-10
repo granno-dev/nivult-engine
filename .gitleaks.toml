@@ -22,6 +22,8 @@ regexes = [
   '''CAMBIAMI''',
   # password dichiarata finta nei banchi (postgresql://utente:FINTA@host)
   '''FINTA''',
+  # segnaposto storici del banco canarino (password letterale «pw»)
+  ''':pw(?:-sintetica)?@''',
   '''uXXXXXX''',
   '''example\.(test|com)''',
   '''\$\{[A-Z_]+''',
