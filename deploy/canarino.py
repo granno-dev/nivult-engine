@@ -14,7 +14,9 @@ canarino muto):
   - servizi systemd chiave attivi
   - disco < 80%, RAM disponibile > 2 GB, load < core * 2
   - digest consegnati/falliti su entrambi i DB
-  - backup di stanotte completato
+  - backup di stanotte completato (ok non piu' vecchio di 26 ore)
+  - replica streaming verso il N5 attesa ma assente (arma: NIVULT_REPLICA_ATTESA=1)
+  - archiviazione verso l'N5 ferma da oltre 36 ore
   - pre-scorer, retrieval E5 v3 e scrittore sull'N5: salute e inferenza sintetica
   - errori gravi nei soli log delle ultime 24 ore (soglia, non singola riga)
   - technographics: freschezza/copertura JT, fill-rate manifest e coerenza DuckDB
@@ -45,6 +47,11 @@ PRESCORE_URL = "http://100.119.200.7:8092"
 PRESCORE_V3_URL = "http://100.119.200.7:8095"
 LOG_FILES = ("/var/log/nivult-digests.log", "/var/log/mavult-digests.log",
              "/var/log/nivult-nightly.log")
+STATO_BACKUP = Path("/opt/nivult/backup-state")
+SEGNALAZIONE_REPLICA = Path("/opt/nivult/canarino-replica-segnalata")
+LOG_ARCHIVIO_N5 = Path("/var/log/nivult-archivio.log")
+ORE_MAX_BACKUP = 26
+ORE_MAX_N5 = 36
 ALLARMI: list[str] = []
 NOTE: list[str] = []
 
@@ -241,15 +248,95 @@ def check_digest(env_niv: dict, env_mav: dict) -> None:
 
 
 def check_backup() -> None:
-    stato = Path("/opt/nivult/backup-state")
+    # 26 ore, non 30: alle 08:35 il backup di stanotte ha ~4 ore, quindi oltre
+    # le 26 l'ultimo ok e' di due notti fa — la notte scorsa e' saltata e la
+    # si scopre il mattino stesso, non il giorno dopo.
+    stato = STATO_BACKUP
     if not stato.exists():
         allarme("backup-state mancante")
         return
     parti = stato.read_text().split("\t")
     quando = datetime.fromisoformat(parti[1].strip()) if len(parti) > 1 else None
     if parti[0].strip() != "ok" or not quando or \
-            quando < datetime.now(UTC) - timedelta(hours=30):
+            quando < datetime.now(UTC) - timedelta(hours=ORE_MAX_BACKUP):
         allarme(f"backup non fresco o fallito ({parti})")
+
+
+def check_replica(env_niv: dict, adesso: datetime | None = None) -> None:
+    """Replica streaming verso il N5. Ferma dal 30/11/2026 per causa nota
+    (slot n5_replica_v2 perso al riavvio del primario e mai ricreato), quindi
+    il controllo e' DISARMATO di default: si arma con NIVULT_REPLICA_ATTESA=1
+    in /opt/nivult/.env (o nell'ambiente del cron) quando la replica sara' di
+    nuovo attesa — finche' non lo e', pg_stat_replication vuota e' lo stato
+    documentato, non un guasto. Armato, l'allarme suona al massimo una volta
+    al giorno (marcatore in SEGNALAZIONE_REPLICA)."""
+    attesa = env_niv.get("NIVULT_REPLICA_ATTESA") == "1" \
+        or os.environ.get("NIVULT_REPLICA_ATTESA") == "1"
+    if not attesa:
+        nota("replica N5: controllo disattivato (NIVULT_REPLICA_ATTESA non 1; "
+             "replica ferma per causa nota dal 30/11/2026)")
+        return
+    adesso = adesso or datetime.now(UTC)
+    with psycopg.connect(_dsn_ats(env_niv), connect_timeout=10) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pg_stat_replication")
+        repliche = cur.fetchone()[0]
+    if repliche:
+        nota(f"replica N5: {repliche} walsender attivi")
+        SEGNALAZIONE_REPLICA.unlink(missing_ok=True)
+        return
+    oggi = adesso.strftime("%Y-%m-%d")
+    if SEGNALAZIONE_REPLICA.exists() \
+            and SEGNALAZIONE_REPLICA.read_text().strip() == oggi:
+        nota("replica N5: pg_stat_replication vuota (gia' segnalata oggi)")
+        return
+    allarme("replica N5: attesa (NIVULT_REPLICA_ATTESA=1) ma "
+            "pg_stat_replication e' vuota: la replica non streamma")
+    SEGNALAZIONE_REPLICA.write_text(oggi)
+
+
+def check_n5(adesso: datetime | None = None) -> None:
+    """L'N5 e' vivo se archivia-sul-n5.sh riesce a parlarlo: lo script scrive
+    su /var/log/nivult-archivio.log e, quando l'N5 non risponde, lo dice
+    («N5 non raggiungibile: non tocco niente») senza fallire ne' toccare
+    nulla. L'ultimo «fine: disco libero» e' quindi il segnale piu' semplice e
+    affidabile: oltre le 36 ore senza successi il nodo e' fermo da ieri (sshd
+    muto il 09/12/2026), non un singolo giro andato male."""
+    adesso = adesso or datetime.now(UTC)
+    if not LOG_ARCHIVIO_N5.exists():
+        return
+    ultimo_ok = None
+    primo_rifiuto = None
+    try:
+        with LOG_ARCHIVIO_N5.open(encoding="utf-8", errors="replace") as f:
+            for riga in f:
+                quando = _data_log(riga)
+                if quando is None:
+                    continue
+                if "fine: disco libero" in riga:
+                    ultimo_ok = quando
+                    primo_rifiuto = None
+                elif "N5 non raggiungibile" in riga and primo_rifiuto is None:
+                    primo_rifiuto = quando
+    except OSError:
+        return
+    riferimento = ultimo_ok or primo_rifiuto
+    if riferimento is None:
+        return
+    ore = (adesso - riferimento.astimezone(UTC)).total_seconds() / 3600
+    if ore <= ORE_MAX_N5:
+        if ultimo_ok is not None:
+            nota(f"archiviazione N5: ultimo successo {int(ore)}h fa")
+        else:
+            nota(f"archiviazione N5: solo rifiuti nel log, ultimo {int(ore)}h fa")
+        return
+    when = riferimento.strftime("%Y-%m-%d %H:%M")
+    if ultimo_ok is not None:
+        allarme(f"archiviazione verso l'N5 ferma da {int(ore)}h: ultimo "
+                f"successo il {when} UTC e i tentativi dopo dicono «N5 non "
+                f"raggiungibile» (ssh non risponde?)")
+    else:
+        allarme(f"archiviazione verso l'N5 ferma da {int(ore)}h: solo «N5 non "
+                f"raggiungibile» nel log, dal {when} UTC")
 
 
 def check_prescore(env_mav: dict | None = None) -> None:
@@ -468,6 +555,8 @@ def main(argv: list[str] | None = None) -> int:
     prova("risorse", check_risorse)
     prova("digest", lambda: check_digest(env_niv, env_mav))
     prova("backup", check_backup)
+    prova("replica", lambda: check_replica(env_niv))
+    prova("archiviazione N5", check_n5)
     prova("pre-scorer", lambda: check_prescore(env_mav))
     prova("retrieval v3", check_retrieval_v3)
     prova("scrittore", check_scrittore)
@@ -494,8 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             testo += "\n\n<i>" + " · ".join(NOTE) + "</i>"
     else:
         testo = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, backup, pre-scorer, risorse, "
-                 "technographics.\n\n" + "\n".join(f"• {n}" for n in NOTE))
+                 "API, B2B, campioni, servizi, digest, backup, replica, N5, "
+                 "pre-scorer, risorse, technographics.\n\n" + "\n".join(f"• {n}" for n in NOTE))
 
     token = env_niv.get("TELEGRAM_BOT_TOKEN", "")
     if not token:

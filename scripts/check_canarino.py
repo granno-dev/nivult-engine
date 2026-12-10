@@ -7,9 +7,11 @@ import gzip
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
@@ -111,7 +113,7 @@ def prova_no_notify() -> None:
           contextlib.redirect_stdout(io.StringIO()),
           contextlib.redirect_stderr(io.StringIO())):
         esito = canarino.main(["--no-notify"])
-    check("--no-notify esegue tutti i controlli", controlli.call_count == 12)
+    check("--no-notify esegue tutti i controlli", controlli.call_count == 14)
     check("--no-notify sano restituisce zero", esito == 0 and invio.call_count == 0)
 
 
@@ -309,6 +311,132 @@ def prova_log_errori() -> None:
               not canarino.ALLARMI and any("senza data" in riga for riga in canarino.NOTE))
 
 
+def prova_replica() -> None:
+    env = {"ATS_DATABASE_URL": "postgresql://ats-sintetico",
+           "NIVULT_REPLICA_ATTESA": "1"}
+    connessione = mock.MagicMock()
+    connessione.__enter__.return_value = connessione
+    cursore = mock.MagicMock()
+    cursore.__enter__.return_value = cursore
+    connessione.cursor.return_value = cursore
+    adesso = datetime(2026, 12, 10, 8, 35, tzinfo=UTC)
+    with tempfile.TemporaryDirectory() as tmp:
+        marcatore = Path(tmp) / "replica-segnalata"
+        with (mock.patch.object(canarino, "SEGNALAZIONE_REPLICA", marcatore),
+              mock.patch.object(canarino.psycopg, "connect",
+                                return_value=connessione) as connette):
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_replica({})
+            check("replica disarmata: nota informativa e nessuna query al DB",
+                  not canarino.ALLARMI and connette.call_count == 0
+                  and any("NIVULT_REPLICA_ATTESA" in n for n in canarino.NOTE))
+
+            cursore.fetchone.return_value = (0,)
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_replica(env, adesso)
+            check("replica attesa ma assente: allarme",
+                  len(canarino.ALLARMI) == 1
+                  and "pg_stat_replication" in canarino.ALLARMI[0])
+
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_replica(env, adesso)
+            check("replica assente: una sola segnalazione al giorno",
+                  not canarino.ALLARMI
+                  and any("gia' segnalata oggi" in n for n in canarino.NOTE))
+
+            domani = adesso + timedelta(days=1)
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_replica(env, domani)
+            check("replica assente: il giorno dopo segnala di nuovo",
+                  len(canarino.ALLARMI) == 1)
+
+            cursore.fetchone.return_value = (2,)
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_replica(env, domani)
+            check("replica tornata: nota e marcatore azzerato",
+                  not canarino.ALLARMI and not marcatore.exists()
+                  and any("walsender" in n for n in canarino.NOTE))
+
+
+def prova_backup_26h() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        stato = Path(tmp) / "backup-state"
+        with mock.patch.object(canarino, "STATO_BACKUP", stato):
+            adesso = datetime.now(UTC)
+            stato.write_text(
+                f"ok\t{adesso - timedelta(hours=6)}\t80 byte\t1 s\tsha256 x\n")
+            canarino.ALLARMI.clear()
+            canarino.check_backup()
+            check("backup ok di 6 ore fa: silenzio", not canarino.ALLARMI)
+
+            stato.write_text(
+                f"ok\t{adesso - timedelta(hours=27)}\t80 byte\t1 s\tsha256 x\n")
+            canarino.ALLARMI.clear()
+            canarino.check_backup()
+            check("backup piu' vecchio di 26 ore: allarme",
+                  len(canarino.ALLARMI) == 1
+                  and "backup non fresco" in canarino.ALLARMI[0])
+
+            stato.write_text(f"failed\t{adesso}\tmotivo sintetico\n")
+            canarino.ALLARMI.clear()
+            canarino.check_backup()
+            check("backup fallito: allarme", len(canarino.ALLARMI) == 1)
+
+            stato.unlink()
+            canarino.ALLARMI.clear()
+            canarino.check_backup()
+            check("backup-state mancante: allarme", len(canarino.ALLARMI) == 1)
+
+
+def prova_n5() -> None:
+    adesso = datetime(2026, 12, 10, 8, 35, tzinfo=UTC)
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "nivult-archivio.log"
+        with mock.patch.object(canarino, "LOG_ARCHIVIO_N5", log):
+            log.write_text(
+                "2026-12-09T15:30:32+00:00 N5 non raggiungibile: non tocco niente\n"
+                "2026-12-09T15:35:38+00:00 fine: disco libero 108G -> 120G\n")
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_n5(adesso)
+            check("archiviazione N5 riuscita il giorno prima: nota, silenzio",
+                  not canarino.ALLARMI
+                  and any("ultimo successo 16h fa" in n for n in canarino.NOTE))
+
+            log.write_text(
+                "2026-12-08T15:35:38+00:00 fine: disco libero 108G -> 120G\n"
+                "2026-12-09T15:30:32+00:00 N5 non raggiungibile: non tocco niente\n")
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_n5(adesso)
+            check("N5 senza successi da oltre 36 ore: allarme",
+                  len(canarino.ALLARMI) == 1
+                  and "ferma da 40h" in canarino.ALLARMI[0])
+
+            log.write_text(
+                "2026-12-09T10:35:00+00:00 fine: disco libero 108G -> 120G\n"
+                "2026-12-10T04:30:01+00:00 N5 non raggiungibile: non tocco niente\n")
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_n5(adesso)
+            check("N5 visto 22 ore fa, rifiuto recente: nessun allarme",
+                  not canarino.ALLARMI)
+
+            log.write_text(
+                "2026-12-08T10:30:01+00:00 N5 non raggiungibile: non tocco niente\n")
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_n5(adesso)
+            check("log senza alcun successo: allarme dai rifiuti",
+                  len(canarino.ALLARMI) == 1
+                  and "solo «N5 non raggiungibile»" in canarino.ALLARMI[0])
+
+
 def prova_digest_override() -> None:
     cursore = mock.MagicMock()
     cursore.__enter__.return_value = cursore
@@ -381,6 +509,9 @@ def main() -> int:
     prova_campione()
     prova_log_errori()
     prova_scrittore()
+    prova_replica()
+    prova_backup_26h()
+    prova_n5()
     prova_digest_override()
     prova_digest_nessun_falso_dovuto()
     prova_digest_budget_esaurito()
