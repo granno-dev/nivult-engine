@@ -63,31 +63,6 @@ def _scrivi_a_lotti(conn, sql: str, righe: list, lotto: int = 200, tentativi: in
 
 log = logging.getLogger("nivult.ats.arricchisci")
 
-# Il predicato d'autorita' in SQL: la riga e' stata scritta dal resolver con
-# snapshot (scrittore A). Stesso significato di
-# normalizzazione.geo_autorita_snapshot, sui campi esistenti — lo scrittore
-# senza snapshot riempie i vuoti ma non sovrascrive e non azzera.
-GEO_AUTORITA_SQL = ("geo_snapshot_version IS DISTINCT FROM 'pending'"
-                    " AND geo_status = 'resolved'")
-
-# La scrittura della pagina di dettaglio (costante di modulo: il banco la
-# verifica senza DB). La pagina vince sull'URL (Arla mette /gb/en/ anche su
-# Utrecht, 1,3%% dei casi misurato), ma su una riga gia' scritta dal resolver
-# con snapshot non sostituisce: il paese non rimbalza piu' fra i due scrittori.
-SQL_SCRITTURA_DETTAGLIO = f"""
-                    UPDATE ats_jobs
-                       SET country = CASE WHEN {GEO_AUTORITA_SQL}
-                      THEN country ELSE COALESCE(%s, country) END,
-                           city = COALESCE(city, %s),
-                           location = COALESCE(location, %s),
-                           posted_at = COALESCE(posted_at, %s),
-                           raw = (CASE WHEN raw ? 'description' OR %s = '' THEN raw
-                                  ELSE jsonb_set(raw, '{{description}}',
-                                       to_jsonb(%s::text), true) END)
-                                 || '{{"dettaglio_letto": true}}'::jsonb
-                     WHERE id = %s
-                """
-
 ATS_DSN = os.environ.get(
     "ATS_DATABASE_URL",
     "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
@@ -260,10 +235,6 @@ def arricchisci_dettaglio(dsn: str, piattaforme=PIATTAFORME_DETTAGLIO,
                  LIMIT %s
             """, (list(piattaforme), limite))
             righe = cur.fetchall()
-    # la lettura e' finita: si chiude qui la transazione (commit esplicito,
-    # come in da_localita/da_azienda) in modo che nessun AccessShareLock su
-    # ats_jobs resti attaccato al lavoro HTTP che segue.
-    conn.commit()
 
     log.info("dettaglio %s: %d pagine da leggere (%d thread)", ",".join(piattaforme), len(righe), thread)
     per_piatt: dict = {}
@@ -323,8 +294,18 @@ def arricchisci_dettaglio(dsn: str, piattaforme=PIATTAFORME_DETTAGLIO,
                 log.info("  … %d lette: %s", i + 1, stats)
 
     with psycopg.connect(dsn) as conn:
-        _scrivi_a_lotti(conn, SQL_SCRITTURA_DETTAGLIO,
-                      [(dati.get("country"), dati.get("city"), dati.get("city"), dati.get("posted_at"),
+        _scrivi_a_lotti(conn, """
+                    UPDATE ats_jobs
+                       SET country = COALESCE(%s, country),   -- la pagina vince sull'URL: Arla mette /gb/en/ anche su Utrecht (1,3%% dei casi, misurato)
+                           city = COALESCE(city, %s),
+                           location = COALESCE(location, %s),
+                           posted_at = COALESCE(posted_at, %s),
+                           raw = (CASE WHEN raw ? 'description' OR %s = '' THEN raw
+                                  ELSE jsonb_set(raw, '{description}',
+                                       to_jsonb(%s::text), true) END)
+                                 || '{"dettaglio_letto": true}'::jsonb
+                     WHERE id = %s
+                """, [(dati.get("country"), dati.get("city"), dati.get("city"), dati.get("posted_at"),
                        dati.get("description") or "", dati.get("description") or "", jid)
                       for jid, dati in risultati], lotto=50)
     return stats
@@ -412,12 +393,11 @@ def arricchisci_da_localita(dsn: str) -> dict:
     passati hanno gia' sporcato.
     """
     riempiti = corretti = 0
-    from .normalizzazione import geo_autorita_snapshot
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT id, COALESCE(location,'') || ' ' || COALESCE(city,''),
-                       country, geo_snapshot_version, geo_status
+                       country
                   FROM ats_jobs
                  WHERE expired_at IS NULL
                    AND (location IS NOT NULL OR city IS NOT NULL)
@@ -430,13 +410,9 @@ def arricchisci_da_localita(dsn: str) -> dict:
         # transazione di lettura PRIMA di scrivere.
         conn.commit()
         aggiorna = []
-        for jid, testo, attuale, snap_version, snap_status in righe:
+        for jid, testo, attuale in righe:
             iso = _paese_dal_testo(testo.lower())
-            # Autorita' (flip-flop 10/12/2026): su una riga scritta dal
-            # resolver con snapshot il testo non corregge ne' sostituisce:
-            # riempie solo i vuoti, il valore non rimbalza piu'.
-            if iso and iso != attuale and not geo_autorita_snapshot(
-                    snap_version, snap_status):
+            if iso and iso != attuale:
                 aggiorna.append((iso, jid))
                 if attuale is None:
                     riempiti += 1
@@ -497,12 +473,10 @@ def arricchisci_da_azienda(dsn: str) -> dict:
     migliore (una localita' compilata, un raw piu' ricco al rifetch).
     """
     from .geografia import paese_da_localita
-    from .normalizzazione import geo_autorita_snapshot
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
             cur.execute("""
-                SELECT id, platform_id, slug, location, city, country,
-                       geo_snapshot_version, geo_status
+                SELECT id, platform_id, slug, location, city, country
                   FROM ats_jobs
                  WHERE expired_at IS NULL
             """)
@@ -517,7 +491,7 @@ def arricchisci_da_azienda(dsn: str) -> dict:
         evidenze: dict[tuple, dict] = {}
         con_evidenza: list[tuple] = []   # (id, paese_attuale, evidenza)
         senza: list[tuple] = []          # (id, azienda, paese_attuale, piattaforma)
-        for jid, pid, slug, location, city, paese, snap_version, snap_status in righe:
+        for jid, pid, slug, location, city, paese in righe:
             # Workday ha il suo passo autorevole (arricchisci_workday, che
             # legge la sede dal path): qui non la si tocca, ne' in
             # evidenza ne' in correzione, o i due passi si rincorrono.
@@ -535,11 +509,7 @@ def arricchisci_da_azienda(dsn: str) -> dict:
             if ev:
                 conta = evidenze.setdefault(chiave, {})
                 conta[ev] = conta.get(ev, 0) + 1
-                # Autorita' (flip-flop 10/12/2026): la tabella legacy (o il
-                # testo) non sostituisce un paese gia' scritto dal resolver
-                # con snapshot: riempie i vuoti, non rimbalza.
-                if ev != paese and not geo_autorita_snapshot(
-                        snap_version, snap_status):
+                if ev != paese:
                     con_evidenza.append((jid, paese, ev))
             else:
                 senza.append((jid, chiave, paese, pid))
