@@ -1502,7 +1502,8 @@ python -m nivult.migrate up              # applica
 python -m nivult.matching.worker         # digest: valuta e consegna chi è dovuto
 python -m nivult.matching.worker --user <uuid> --dry-run   # prova senza inviare
 
-python scripts/reset_and_verify.py       # azzera, applica 0001–0092 e lancia la suite integrata
+python scripts/reset_and_verify.py       # azzera, applica le migrazioni e lancia la suite integrata (no cluster prod senza NIVULT_ALLOW_PROD_CLUSTER=1)
+python scripts/check_roles.py            # privilegi del ruolo app via SET LOCAL ROLE, senza toccare i ruoli (solo db _test/_dev)
 python scripts/verify_schema.py          # struttura, sola lettura, sicuro in produzione
 python scripts/check_constraints.py      # i vincoli rifiutano davvero? (solo db _test/_dev)
 python scripts/check_modules.py          # lo strato Python committa davvero? (solo db _test/_dev)
@@ -1842,6 +1843,9 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass file:backup-password \
 I ruoli nascono dalla migrazione 0010 **senza password e senza LOGIN**: in un
 file versionato non entrano segreti. Le credenziali le assegna
 `deploy/setup-roles.sh` leggendo dall'ambiente.
+
+**I ruoli Postgres sono del cluster, non del database:** le suite `_test` non alterano più i ruoli esistenti (`check_roles.py` verifica i GRANT reali con `SET LOCAL ROLE` in transazione, senza `ALTER ROLE` né password) e si rifiutano di partire se sul cluster esistono database non di test (`nivult`, `nivult_ats`, `mavult`…), salvo `NIVULT_ALLOW_PROD_CLUSTER=1`.
+Il canarino (`deploy/canarino.py`) controlla ogni giorno che `nivult_app`, `nivult_migrator`, `nivult_api_lettura`, `nivult_opensearch_sync` e `mavult_app` abbiano `rolcanlogin = true`.
 
 `ALTER DEFAULT PRIVILEGES` non è un dettaglio: senza, la prima tabella creata da
 una migrazione futura sarebbe invisibile a `nivult_app`, e l'applicazione si

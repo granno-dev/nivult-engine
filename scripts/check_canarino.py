@@ -113,7 +113,7 @@ def prova_no_notify() -> None:
           contextlib.redirect_stdout(io.StringIO()),
           contextlib.redirect_stderr(io.StringIO())):
         esito = canarino.main(["--no-notify"])
-    check("--no-notify esegue tutti i controlli", controlli.call_count == 14)
+    check("--no-notify esegue tutti i controlli", controlli.call_count == 15)
     check("--no-notify sano restituisce zero", esito == 0 and invio.call_count == 0)
 
 
@@ -553,6 +553,49 @@ def prova_digest_budget_esaurito() -> None:
           any("3 non valutati per budget" in testo for testo in canarino.NOTE))
 
 
+def prova_ruoli() -> None:
+    env = {"POSTGRES_PASSWORD": "pw-sintetica",
+           "DATABASE_URL": "postgresql://nivult_app:pw@127.0.0.1:5432/nivult"}
+    tutti = [(r, True) for r in canarino.RUOLI_CON_LOGIN]
+
+    def connessione(righe):
+        conn = mock.MagicMock()
+        conn.__enter__.return_value = conn
+        cur = mock.MagicMock()
+        cur.__enter__.return_value = cur
+        cur.fetchall.return_value = righe
+        conn.cursor.return_value = cur
+        return conn
+
+    with mock.patch.object(canarino.psycopg, "connect",
+                           return_value=connessione(tutti)) as connette:
+        canarino.ALLARMI.clear()
+        canarino.NOTE.clear()
+        canarino.check_ruoli(env)
+    check("ruoli tutti con LOGIN: nessun allarme",
+          not canarino.ALLARMI and len(canarino.NOTE) == 1)
+    check("ruoli: il canarino entra come superutente, non come nivult_app",
+          connette.call_args.args[0].startswith("postgresql://nivult:pw-sintetica@"))
+
+    spento = [(r, r != "nivult_app") for r in canarino.RUOLI_CON_LOGIN]
+    with mock.patch.object(canarino.psycopg, "connect",
+                           return_value=connessione(spento)):
+        canarino.ALLARMI.clear()
+        canarino.NOTE.clear()
+        canarino.check_ruoli(env)
+    check("nivult_app senza LOGIN fa scattare l'allarme",
+          len(canarino.ALLARMI) == 1 and "nivult_app senza LOGIN" in canarino.ALLARMI[0])
+
+    mancante = [riga for riga in tutti if riga[0] != "mavult_app"]
+    with mock.patch.object(canarino.psycopg, "connect",
+                           return_value=connessione(mancante)):
+        canarino.ALLARMI.clear()
+        canarino.NOTE.clear()
+        canarino.check_ruoli(env)
+    check("ruolo assente dal cluster fa scattare l'allarme",
+          len(canarino.ALLARMI) == 1 and "mavult_app assente" in canarino.ALLARMI[0])
+
+
 def main() -> int:
     prova_telegram()
     prova_no_notify()
@@ -569,6 +612,7 @@ def main() -> int:
     prova_digest_override()
     prova_digest_nessun_falso_dovuto()
     prova_digest_budget_esaurito()
+    prova_ruoli()
     print(f"\n{len(PASSED)} ok, {len(FAILED)} falliti")
     return 1 if FAILED else 0
 

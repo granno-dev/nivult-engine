@@ -21,6 +21,7 @@ from psycopg import sql  # noqa: E402
 from psycopg.conninfo import conninfo_to_dict, make_conninfo  # noqa: E402
 
 import nivult.config as config  # noqa: E402
+from nivult.guardia_test import motivo_rifiuto_cluster  # noqa: E402
 
 ADMIN_DSN = os.environ.get("NIVULT_INGESTION_TEST_ADMIN_URL",
                            "postgresql://127.0.0.1:5432/postgres")
@@ -946,6 +947,9 @@ def test_skills_rest_e_serializer():
 
 def _main() -> int:
     global CONN
+    if motivo := motivo_rifiuto_cluster(ADMIN_DSN if _TEMPORANEO else DSN):
+        print(motivo)
+        return 2
     _crea_database()
     print(f"verifica ingestione — {config.safe_dsn(DSN)} (HTTP solo mock)")
     reset_schema()

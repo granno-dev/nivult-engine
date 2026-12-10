@@ -72,7 +72,9 @@ Gira tutto dentro una transazione annullata alla fine.
 viene messa alla prova e non trova il lavoro già fatto), riapplica le sette
 migrazioni e passa le due verifiche. Sul database di sviluppo ci mette ~1,5s.
 
-Distruttivo: gira solo su database che finiscono per `_test`/`_dev`.
+Distruttivo: gira solo su database che finiscono per `_test`/`_dev` e si rifiuta di
+partire se sul cluster esistono database non di test (`nivult`, `nivult_ats`,
+`mavult`…), salvo `NIVULT_ALLOW_PROD_CLUSTER=1`.
 
 ## Ingestione
 

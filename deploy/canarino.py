@@ -14,6 +14,7 @@ canarino muto):
   - servizi systemd chiave attivi
   - disco < 80%, RAM disponibile > 2 GB, load < core * 2
   - digest consegnati/falliti su entrambi i DB
+  - ruoli Postgres applicativi con rolcanlogin = true
   - backup di stanotte completato (ok non piu' vecchio di 26 ore)
   - replica streaming verso il N5 attesa ma assente (arma: NIVULT_REPLICA_ATTESA=1)
   - archiviazione verso l'N5 ferma da oltre 36 ore
@@ -52,6 +53,8 @@ SEGNALAZIONE_REPLICA = Path("/opt/nivult/canarino-replica-segnalata")
 LOG_ARCHIVIO_N5 = Path("/var/log/nivult-archivio.log")
 ORE_MAX_BACKUP = 26
 ORE_MAX_N5 = 36
+RUOLI_CON_LOGIN = ("nivult_app", "nivult_migrator", "nivult_api_lettura",
+                   "nivult_opensearch_sync", "mavult_app")
 ALLARMI: list[str] = []
 NOTE: list[str] = []
 
@@ -245,6 +248,29 @@ def check_digest(env_niv: dict, env_mav: dict) -> None:
                      "mensile esaurito, non un guasto del motore")
             if falliti:
                 allarme(f"digest {nome}: {falliti} falliti in 24 ore")
+
+
+def _dsn_admin(env_niv: dict) -> str:
+    password = env_niv.get("POSTGRES_PASSWORD")
+    if not password:
+        return env_niv["DATABASE_URL"]
+    return f"postgresql://nivult:{password}@127.0.0.1:5432/nivult"
+
+
+def check_ruoli(env_niv: dict) -> None:
+    # Connessione da superutente: se nivult_app perde LOGIN il canarino deve
+    # poter entrare lo stesso e dire QUALE ruolo e' spento. pg_roles e' del
+    # cluster, quindi copre anche mavult_app che vive sullo stesso Postgres.
+    with psycopg.connect(_dsn_admin(env_niv), connect_timeout=10) as c, c.cursor() as cur:
+        cur.execute("SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname = ANY(%s)",
+                    (list(RUOLI_CON_LOGIN),))
+        stato = dict(cur.fetchall())
+    problemi = [f"{r} assente" if r not in stato else f"{r} senza LOGIN"
+                for r in RUOLI_CON_LOGIN if not stato.get(r, False)]
+    if problemi:
+        allarme("ruoli Postgres: " + ", ".join(problemi))
+    else:
+        nota(f"ruoli Postgres: LOGIN attivo su {len(RUOLI_CON_LOGIN)} ruoli")
 
 
 def check_backup() -> None:
@@ -554,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
     prova("servizi", check_servizi)
     prova("risorse", check_risorse)
     prova("digest", lambda: check_digest(env_niv, env_mav))
+    prova("ruoli", lambda: check_ruoli(env_niv))
     prova("backup", check_backup)
     prova("replica", lambda: check_replica(env_niv))
     prova("archiviazione N5", check_n5)
@@ -583,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             testo += "\n\n<i>" + " · ".join(NOTE) + "</i>"
     else:
         testo = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, backup, replica, N5, "
+                 "API, B2B, campioni, servizi, digest, ruoli, backup, replica, N5, "
                  "pre-scorer, risorse, technographics.\n\n" + "\n".join(f"• {n}" for n in NOTE))
 
     token = env_niv.get("TELEGRAM_BOT_TOKEN", "")

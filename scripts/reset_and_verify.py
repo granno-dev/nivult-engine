@@ -13,8 +13,10 @@ ferma alla prima che fallisce:
   3. verify_schema + check_constraints + check_modules + check_roles —
      struttura, vincoli, strato Python, privilegi del ruolo applicativo.
 
-DISTRUTTIVO. Gira solo su database che finiscono per _test/_dev, a meno di
-NIVULT_ALLOW_DESTRUCTIVE=1.
+DISTRUTTIVO. Gira solo su database che finiscono per _test/_dev (a meno di
+NIVULT_ALLOW_DESTRUCTIVE=1) e si rifiuta di partire se sul cluster esistono
+database non di test (nivult, nivult_ats, mavult…), salvo NIVULT_ALLOW_PROD_CLUSTER=1:
+i ruoli Postgres sono del cluster e le migrazioni li citano per nome.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import psycopg  # noqa: E402
 
 from nivult.config import database_name, database_url, safe_dsn  # noqa: E402
+from nivult.guardia_test import motivo_rifiuto_cluster  # noqa: E402
 
 # Impostazioni che 0001 mette a livello di database. Vanno rimosse prima del
 # reset, altrimenti il test non prova che la migrazione le imposti davvero:
@@ -70,6 +73,9 @@ def main() -> int:
     if not (db.endswith(("_test", "_dev")) or os.environ.get("NIVULT_ALLOW_DESTRUCTIVE") == "1"):
         print(f"rifiuto di azzerare '{db}': non finisce per _test/_dev.\n"
               f"Se è davvero quello che vuoi: NIVULT_ALLOW_DESTRUCTIVE=1")
+        return 2
+    if motivo := motivo_rifiuto_cluster(dsn):
+        print(motivo)
         return 2
 
     started = time.monotonic()
