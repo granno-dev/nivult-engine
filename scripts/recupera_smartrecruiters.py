@@ -1,3 +1,4 @@
+# non ancora in uso: la keyset va in timeout, vedi nota 10/12
 """Recupera il TESTO delle offerte SmartRecruiters dall'interfaccia ufficiale.
 
 Perche': 327.707 offerte attive SmartRecruiters non hanno descrizione e non sono mai
@@ -8,8 +9,8 @@ contratto, livello e indicatore di remoto.
 FRENO SULLO SPAZIO: su Hetzner restano pochi GB liberi. Prima di ogni lotto si controlla
 lo spazio e sotto MIN_GB_LIBERI ci si ferma. Gira su Hetzner (mai dall'IP di casa).
 
-Copia di lavoro nel repo (scripts/): deploy/recupera-testi.sh la referenzia al
-rilascio. La lettura e' a keyset su (created_at, id) — ogni lotto riparte da dove
+Non ancora in uso: deploy/recupera-testi.sh usa /opt/nivult/recupera_smartrecruiters.py.
+La lettura e' a keyset su (created_at, id) — ogni lotto riparte da dove
 e' arrivato il precedente, niente riscansioni dall'inizio — con statement_timeout
 e lock_timeout sulla connessione e autocommit: nessuna transazione aperta, nessun
 AccessShareLock tenuto durante il lavoro (10/12/2026: la vecchia SELECT col
