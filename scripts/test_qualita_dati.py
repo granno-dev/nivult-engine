@@ -5,11 +5,14 @@ import pytest
 from nivult.ats.adapters import AtsJob, Vincere, _dt
 from nivult.ats.jobposting import _data
 from nivult.ats.qualita_dati import (
+    HASH_VERSION_ENV,
     content_hash,
     crollo_sospetto,
     decisione_ciclo_vita,
+    hash_version_attiva,
     sana_data,
     valuta_updated,
+    versione_digest,
 )
 
 NOW = datetime(2026, 11, 28, 12, tzinfo=UTC)
@@ -147,6 +150,143 @@ def test_hash_coincide_col_json_che_omette_i_campi_vuoti():
         variante = _record()
         variante["benefits"] = vuoto
         assert content_hash(variante) == content_hash(base)
+
+
+def _record_con_stima():
+    record = _record()
+    record.update(
+        salary_is_estimate=True,
+        salary_estimate_min=50000,
+        salary_estimate_median=70000,
+        salary_estimate_max=90000,
+        salary_estimate_currency="USD",
+        salary_estimate_basis="Nivult benchmark: 100 observed postings, US x USD x Data x mid",
+    )
+    return record
+
+
+def test_hash_v2_esclude_solo_la_stima_e_restano_nel_payload():
+    from nivult.ats.qualita_dati import campi_esportati
+
+    base = _record_con_stima()
+    assert content_hash(base, versione=2).startswith("v2:")
+    assert len(content_hash(base, versione=1)) == 64
+    assert content_hash(base, versione=1) != content_hash(base, versione=2)
+
+    for campo, valore in (
+        ("salary_is_estimate", None),
+        ("salary_estimate_min", 51000),
+        ("salary_estimate_median", 71000),
+        ("salary_estimate_max", 91000),
+        ("salary_estimate_currency", "EUR"),
+        ("salary_estimate_basis", "Nivult benchmark: 101 observed postings"),
+    ):
+        variante = _record_con_stima()
+        variante[campo] = valore
+        assert content_hash(variante, versione=2) == content_hash(base, versione=2)
+        assert content_hash(variante, versione=1) != content_hash(base, versione=1)
+        assert campi_esportati(variante).get(campo) == valore
+
+    reale = _record_con_stima()
+    reale["salary_min"] = 2000
+    assert content_hash(reale, versione=2) != content_hash(base, versione=2)
+
+
+def test_valuta_updated_v2_stima_silenziosa_e_cambio_vero_emesso():
+    base = _record_con_stima()
+    baseline = valuta_updated(None, base, versione=2)
+    assert baseline.motivo == "baseline"
+    assert baseline.emetti is False
+    assert versione_digest(baseline.digest) == 2
+
+    solo_stima = _record_con_stima()
+    solo_stima.update(salary_estimate_min=1, salary_estimate_basis="altra cella")
+    assert valuta_updated(baseline.digest, solo_stima, versione=2).motivo == "immutato"
+
+    for campo, valore in (("title", "Senior Data Engineer"), ("salary_min", 2000)):
+        cambiato = _record_con_stima()
+        cambiato[campo] = valore
+        decisione = valuta_updated(baseline.digest, cambiato, versione=2)
+        assert decisione.motivo == "cambiato"
+        assert decisione.emetti is True
+
+
+def test_ribaseline_v1_v2_silenziosa_solo_se_la_vecchia_formula_combacia():
+    base = _record_con_stima()
+    hash_v1 = content_hash(base, versione=1)
+
+    invariato = valuta_updated(hash_v1, _record_con_stima(), versione=2)
+    assert invariato.motivo == "ribaseline"
+    assert invariato.emetti is False
+    assert invariato.digest == content_hash(base, versione=2)
+    assert valuta_updated(invariato.digest, _record_con_stima(), versione=2).motivo == "immutato"
+
+    cambio_vero = _record_con_stima()
+    cambio_vero["description"] = "Nuova descrizione"
+    decisione = valuta_updated(hash_v1, cambio_vero, versione=2)
+    assert decisione.motivo == "cambiato"
+    assert decisione.emetti is True
+    assert versione_digest(decisione.digest) == 2
+
+    solo_stima = _record_con_stima()
+    solo_stima["salary_estimate_median"] = 75000
+    transizione = valuta_updated(hash_v1, solo_stima, versione=2)
+    assert transizione.emetti is True
+    assert versione_digest(transizione.digest) == 2
+    assert valuta_updated(transizione.digest, base, versione=2).motivo == "immutato"
+
+
+def test_rollback_v1_simmetrico_senza_tempesta_e_senza_perdite():
+    base = _record_con_stima()
+    hash_v2 = valuta_updated(None, base, versione=2).digest
+
+    invariato = valuta_updated(hash_v2, _record_con_stima(), versione=1)
+    assert invariato.motivo == "ribaseline"
+    assert invariato.emetti is False
+    assert invariato.digest == content_hash(base, versione=1)
+    assert len(invariato.digest) == 64
+
+    rumore = _record_con_stima()
+    rumore["last_seen"] = "2026-11-29T00:00:00Z"
+    assert valuta_updated(invariato.digest, rumore, versione=1).motivo == "immutato"
+
+    cambiato = _record_con_stima()
+    cambiato["title"] = "Staff Data Engineer"
+    decisione = valuta_updated(hash_v2, cambiato, versione=1)
+    assert decisione.motivo == "cambiato"
+    assert decisione.emetti is True
+    assert decisione.digest == content_hash(cambiato, versione=1)
+
+    avanti = valuta_updated(invariato.digest, base, versione=2)
+    assert avanti.motivo == "ribaseline"
+    assert avanti.emetti is False
+    assert avanti.digest == hash_v2
+
+
+def test_interruttore_env_default_v2_e_rollback_in_un_minuto(monkeypatch):
+    monkeypatch.delenv(HASH_VERSION_ENV, raising=False)
+    assert hash_version_attiva() == 2
+    base = _record_con_stima()
+    salvato = valuta_updated(None, base).digest
+    assert versione_digest(salvato) == 2
+
+    monkeypatch.setenv(HASH_VERSION_ENV, "1")
+    assert hash_version_attiva() == 1
+    rollback = valuta_updated(salvato, base)
+    assert rollback.motivo == "ribaseline"
+    assert rollback.emetti is False
+    assert versione_digest(rollback.digest) == 1
+
+    monkeypatch.setenv(HASH_VERSION_ENV, "2")
+    rientro = valuta_updated(rollback.digest, base)
+    assert rientro.motivo == "ribaseline"
+    assert rientro.emetti is False
+    assert rientro.digest == salvato
+
+    for invalida in ("0", "3", "abc"):
+        monkeypatch.setenv(HASH_VERSION_ENV, invalida)
+        with pytest.raises(ValueError, match="non valida"):
+            valuta_updated(None, base)
 
 
 def test_vincere_inizializza_il_contatore_e_legge_il_primo_annuncio():

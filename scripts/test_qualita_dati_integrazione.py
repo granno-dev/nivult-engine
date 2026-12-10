@@ -315,6 +315,127 @@ def test_new_inizializza_hash_e_primo_update_viene_pubblicato(tmp_path, monkeypa
     assert seconda.commits == 0
 
 
+def _eventi_scritti(cartella):
+    file = sorted((cartella / "flusso").glob("novita-*.jsonl.gz"))
+    assert len(file) == 1
+    with gzip.open(file[0], "rt", encoding="utf-8") as handle:
+        return [json.loads(linea) for linea in handle]
+
+
+def _batch_hash(conn):
+    return [
+        batch
+        for cur in conn.cursors
+        for sql, params in cur.calls
+        if "INSERT INTO ats_delta_hash" in sql
+        for batch in params
+    ]
+
+
+def test_flusso_stima_fuori_da_hash_ribaseline_doppia_verifica_e_rollback(tmp_path, monkeypatch):
+    cartella = tmp_path / "exports"
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    monkeypatch.delenv("NIVULT_DELTA_HASH_VERSION", raising=False)
+    bench_v1 = {("US", "USD", "Data & Analytics", "mid"): ("USD", 50000, 70000, 90000, 100)}
+    monkeypatch.setattr(esporta, "_benchmark", lambda _conn: bench_v1)
+
+    prima = Connection(new=[_row()])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: prima)
+    stats_new = esporta.flusso("postgresql://local-test")
+    assert stats_new["nuove"] == 1
+    assert _eventi_scritti(cartella)[0]["event"] == "new"
+    assert _eventi_scritti(cartella)[0]["salary_estimate_median"] == 70000
+    hash_v2 = _batch_hash(prima)[0][1]
+    assert hash_v2.startswith("v2:")
+
+    bench_v2 = {("US", "USD", "Data & Analytics", "mid"): ("USD", 52000, 73000, 95000, 101)}
+    monkeypatch.setattr(esporta, "_benchmark", lambda _conn: bench_v2)
+    seconda = Connection(updated=[_row(hash_v2)])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: seconda)
+    stats_stima = esporta.flusso("postgresql://local-test")
+    assert stats_stima["aggiornate"] == 0
+    assert stats_stima["hash_immutati"] == 1
+    assert _eventi_scritti(cartella) == []
+    assert _batch_hash(seconda) == []
+
+    terza = Connection(updated=[_row(hash_v2, title="Senior Data Engineer")])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: terza)
+    stats_vero = esporta.flusso("postgresql://local-test")
+    assert stats_vero["aggiornate"] == 1
+    assert _eventi_scritti(cartella)[0]["title"] == "Senior Data Engineer"
+    hash_v2_nuovo = _batch_hash(terza)[0][1]
+
+    record_attuale = esporta._riga_attiva(
+        _row(), bench_v2, None, technology_source="tecnologie_v1")
+    hash_v1 = content_hash(record_attuale, versione=1)
+    quarta = Connection(updated=[_row(hash_v1)])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: quarta)
+    stats_ribaseline = esporta.flusso("postgresql://local-test")
+    assert stats_ribaseline["aggiornate"] == 0
+    assert stats_ribaseline["hash_ribaseline"] == 1
+    assert _eventi_scritti(cartella) == []
+    assert _batch_hash(quarta) == [(record_attuale["id"], hash_v2, False, False)]
+
+    quinta = Connection(updated=[_row(hash_v1, title="Staff Data Engineer")])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: quinta)
+    stats_cambio_in_ribaseline = esporta.flusso("postgresql://local-test")
+    assert stats_cambio_in_ribaseline["aggiornate"] == 1
+    assert stats_cambio_in_ribaseline["hash_ribaseline"] == 0
+    assert _batch_hash(quinta)[0][1].startswith("v2:")
+
+    monkeypatch.setenv("NIVULT_DELTA_HASH_VERSION", "1")
+    sesta = Connection(updated=[_row(hash_v2_nuovo, title="Senior Data Engineer")])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: sesta)
+    stats_rollback = esporta.flusso("postgresql://local-test")
+    assert stats_rollback["aggiornate"] == 0
+    assert stats_rollback["hash_ribaseline"] == 1
+    assert _eventi_scritti(cartella) == []
+    hash_dopo_rollback = _batch_hash(sesta)[0][1]
+    assert len(hash_dopo_rollback) == 64 and not hash_dopo_rollback.startswith("v2:")
+
+    settima = Connection(updated=[_row(hash_dopo_rollback, title="Senior Data Engineer")])
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: settima)
+    stats_post_rollback = esporta.flusso("postgresql://local-test")
+    assert stats_post_rollback["aggiornate"] == 0
+    assert stats_post_rollback["hash_immutati"] == 1
+    assert stats_post_rollback["hash_ribaseline"] == 0
+
+
+def test_flusso_chiusure_invariate(tmp_path, monkeypatch):
+    monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
+    closed_at = datetime(2026, 12, 2, 10, tzinfo=UTC)
+    riga_chiusa = (
+        closed_at, "job-chiuso", "job-chiuso", "Data Engineer", "greenhouse",
+        "example", "https://example.com/jobs/1", "US", closed_at, closed_at,
+    )
+    conn = Connection()
+    originale = esporta._blocchi_delta_keyset
+
+    def pagine(con, select, where, params, *, chiave, **kwargs):
+        if chiave == "j.expired_at":
+            yield [list(riga_chiusa[2:])]
+        else:
+            yield from originale(con, select, where, params, chiave=chiave, **kwargs)
+
+    monkeypatch.setattr(esporta, "_blocchi_delta_keyset", pagine)
+    monkeypatch.setattr(esporta.psycopg, "connect", lambda dsn, **_kwargs: conn)
+    stats = esporta.flusso("postgresql://local-test")
+
+    assert stats["chiuse"] == 1
+    eventi = _eventi_scritti(tmp_path / "exports")
+    assert eventi == [{
+        "event": "closed",
+        "id": "job-chiuso",
+        "title": "Data Engineer",
+        "ats": "greenhouse",
+        "company_slug": "example",
+        "url": "https://example.com/jobs/1",
+        "country": "US",
+        "posted_at": str(closed_at),
+        "closed_at": str(closed_at),
+    }]
+
+
 def test_errore_pubblicazione_chiude_connessione_e_pulisce_tmp(tmp_path, monkeypatch):
     conn = Connection(updated=[_row("hash-precedente", title="Changed")])
     monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))

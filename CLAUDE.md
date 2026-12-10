@@ -238,7 +238,15 @@ e descritti in `docs/manuale-guasti.md`:
    SHA-256 della fotografia pubblica normalizzata. Timestamp di
    ingestione, `last_seen`, campi vuoti equivalenti e riordini degli array
    non producono `updated`; un `new` inizializza subito il proprio hash e
-   la prima baseline storica è silenziosa. Il file è reso durevole prima
+   la prima baseline storica è silenziosa. Dalla v2 (10/12/2026) anche i 6
+   campi derivati `salary_estimate_*`/`salary_is_estimate` restano nel
+   payload ma fuori dall'impronta: gli hash v2 hanno prefisso `v2:` e quelli
+   v1 restano hex nudi. Al cambio di formula (in entrambe le direzioni) la
+   doppia verifica ricalcola anche l'hash nella formula salvata: se
+   combacia riallinea l'hash in silenzio (`hash_ribaseline`), altrimenti
+   emette `updated` senza perdere eventi veri. Interruttore di rollback:
+   `NIVULT_DELTA_HASH_VERSION=1` (default `2`, costante `HASH_VERSION` in
+   `qualita_dati.py`). Il file è reso durevole prima
    del commit; cursore (`ats_delta_state`) e hash sono nella stessa
    transazione, così un errore di commit può ripetere ma non perdere
    eventi;
