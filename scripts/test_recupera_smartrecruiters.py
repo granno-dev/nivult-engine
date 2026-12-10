@@ -1,0 +1,126 @@
+"""Banco senza DB per scripts/recupera_smartrecruiters.py (demone testi SR).
+
+Copre `pezzi()`/`testo_da()`, la costruzione keyset della SELECT e la
+modalita' `--prova` (nessuna scrittura). La regressione del 10/12/2026 era
+la SELECT a LIMIT con riscansione di tutto l'arretrato: il banco aggancia il
+testo della query (clausola keyset + ORDER BY) cosi' il ritorno al vecchio
+piano si vede subito.
+"""
+import sys
+
+import pytest
+
+sys.path.insert(0, "scripts")
+import recupera_smartrecruiters as rs
+
+# ── pezzi(): azienda e id dall'URL jobs.smartrecruiters.com/{Azienda}/{id} ──
+
+@pytest.mark.parametrize("url,slug,atteso", [
+    ("https://jobs.smartrecruiters.com/AcmeCorp/1234567890",
+     "acmecorp", ("AcmeCorp", "1234567890")),
+    ("https://jobs.smartrecruiters.com/Acme-Corp/1234567890?lang=it",
+     "acme-corp", ("Acme-Corp", "1234567890")),
+    ("https://www.smartrecruiters.com/ACME/0987654321#top",
+     "acme", ("ACME", "0987654321")),
+    ("https://jobs.smartrecruiters.com/solo-slug", "soloslug", (None, None)),
+    (None, "fallback", (None, None)),
+    ("https://altro.example/1234567890", "fallback",
+     ("fallback", "1234567890")),   # id numerico nudo: ripiego sullo slug
+])
+def test_pezzi(url, slug, atteso):
+    assert rs.pezzi(url, slug) == atteso
+
+
+def test_pezzi_id_corto_non_valido():
+    # meno di 6 cifre: non e' un id SR, niente ripiego
+    assert rs.pezzi("https://x.example/12345", "s") == (None, None)
+
+
+# ── testo_da(): le sezioni del jobAd unite, vuote ignorate ─────────────────
+
+def test_testo_da_unisce_le_sezioni():
+    d = {"jobAd": {"sections": {
+        "companyDescription": {"text": "  Chi siamo.  "},
+        "jobDescription": {"text": "Cosa farai."},
+        "additionalInformation": {"text": "Benefit."},
+    }}}
+    assert rs.testo_da(d) == "Chi siamo.\n\nCosa farai.\n\nBenefit."
+
+
+def test_testo_da_sezioni_mancanti_o_malformi():
+    assert rs.testo_da({}) == ""
+    assert rs.testo_da({"jobAd": {}}) == ""
+    assert rs.testo_da({"jobAd": {"sections": {
+        "jobDescription": {"text": 42},
+        "qualifications": {"text": "   "},
+    }}}) == ""
+
+
+# ── la SELECT: keyset, niente riscansione ──────────────────────────────────
+
+def test_select_e_keyset():
+    assert "(created_at, id) <" in rs.SQL
+    assert "ORDER BY created_at DESC, id DESC" in rs.SQL
+    assert "LIMIT %s" in rs.SQL
+    # niente OFFSET: il keyset e' l'unico meccanismo di paginazione
+    assert "OFFSET" not in rs.SQL
+
+
+def test_params_keyset_prima_passata_e_successive():
+    assert rs.params_keyset(None, 500) == (None, None, None, 500)
+    creata, jid = "2026-12-01T00:00:00+00:00", "abcdefab-1234-5678-9abc-def012345678"
+    assert rs.params_keyset((creata, jid), 250) == (creata, creata, jid, 250)
+
+
+# ── --prova: gira il loop principale senza toccare il database ─────────────
+
+class _Cursore:
+    def __init__(self, righe):
+        self.righe = righe
+
+    def execute(self, *a):
+        return self
+
+    def fetchall(self):
+        return self.righe
+
+
+class _Conn:
+    def __init__(self, righe):
+        self.righe = righe
+        self.eseguiti = []
+
+    def execute(self, sql, params=None):
+        self.eseguiti.append((sql, params))
+        return _Cursore(self.righe)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def test_prova_non_scrive(monkeypatch, tmp_path, capsys):
+    con = _Conn([])   # arretrato vuoto: il loop esce subito
+    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://nivult@127.0.0.1/nivult_ats")
+    monkeypatch.setattr(rs.psycopg, "connect", lambda dsn, autocommit=True: con)
+    monkeypatch.setattr(sys, "argv", ["recupera_smartrecruiters.py", "--prova",
+                                      "--limite", "10"])
+    assert rs.main() == 0
+    # solo SET + SELECT: nessun UPDATE/INSERT
+    assert con.eseguiti and all(
+        not s.lstrip().upper().startswith(("UPDATE", "INSERT", "DELETE"))
+        for s, _ in con.eseguiti)
+    assert "niente altro da recuperare" in capsys.readouterr().out
+
+
+def test_timeout_impostati_sulla_connessione(monkeypatch):
+    con = _Conn([])
+    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://nivult@127.0.0.1/nivult_ats")
+    monkeypatch.setattr(rs.psycopg, "connect", lambda dsn, autocommit=True: con)
+    monkeypatch.setattr(sys, "argv", ["recupera_smartrecruiters.py", "--prova"])
+    rs.main()
+    testo = "\n".join(s for s, _ in con.eseguiti)
+    assert f"SET statement_timeout = '{rs.STATEMENT_TIMEOUT}'" in testo
+    assert f"SET lock_timeout = '{rs.LOCK_TIMEOUT}'" in testo
