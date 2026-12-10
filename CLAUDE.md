@@ -1768,47 +1768,57 @@ invece che atomica — nessuna finestra in cui metà dei CV è illeggibile.
 
 ### Backup
 
-Il backup notturno usa `deploy/backup-n5.sh` e legge la **replica streaming**
-sull'N5, così il dump non trattiene lock sul primario; `deploy/backup.sh` resta
-il ripiego sul server. `pg_dumpall` (include i ruoli, che non stanno dentro il
-database) → gzip → **cifratura a chiave pubblica** con `openssl cms` → copia su
-Hetzner Storage Box e archiviazione sull'N5.
+Il backup notturno è `deploy/backup-primario.sh` (cron delle **03:17 UTC**):
+**base backup fisico** dal **primario** (`pg_basebackup -Ft -X fetch`, gzip-1
+lato client, `--checkpoint=spread`, `--max-rate=50M`), non più dalla replica.
+~95 minuti per **74–82 GB** a notte: tar cifrato in streaming
+(AES-256-CBC/PBKDF2; la password casuale viaggia in una busta CMS a chiave
+pubblica) → upload rclone/SFTP sulla **Hetzner Storage Box** → sha256
+locale/remoto confrontati → smoke test che decifra la busta e l'indice del tar
+(`backup_label`, `PG_VERSION`, `backup_manifest`). Retention 10 notti. Il
+risultato (`ok <ts> <byte> <durata> <sha256>`) lo scrive in
+`/opt/nivult/backup-state`, che canarino e sentinella leggono.
+
+`deploy/backup.sh`/`backup-n5.sh` (`pg_dumpall` dalla replica) sono superati
+dal 3/12/2026 (commit `59b22f0`). La **replica streaming** verso l'N5 è **ferma
+dal 30/11/2026**: lo slot `n5_replica_v2` non è sopravvissuto al riavvio del
+primario e non è mai stato ricreato, e i retry del N5 sono cessati il 6/12.
+L'N5 **non riceve più copie**: la seconda copia 3-2-1 resta sospesa finché la
+replica non viene reimbastita a mano (slot ricreato sul primario +
+re-basebackup verso il N5).
 
 **Sul server sta solo il certificato pubblico.** Quella macchina può produrre
 backup ma non può rileggerli: se viene compromessa, l'attaccante non ottiene lo
 storico. La chiave privata vive nel password manager e sul Mac, mai altrove.
 
 Conseguenza da tenere a mente: **il server non può verificare i propri backup.**
-Riesce a controllare che il file sia una struttura CMS valida, che il suo
-sha256 coincida con quello sulla Storage Box, e che non sia sospettosamente
-piccolo — ma che il contenuto sia ripristinabile lo può dire solo un ripristino
-di prova fatto fuori, con la chiave privata. Va fatto ogni trimestre.
+Riesce a controllare che lo sha256 coincida con quello sulla Storage Box e che
+l'indice del tar si decifri con la chiave temporanea di collaudo — ma che il
+contenuto sia ripristinabile lo può dire solo un ripristino di prova fatto
+fuori, con la chiave privata. Va fatto ogni trimestre.
 
-**Eseguito il 2026-08-23** su un database di prova da 115 MB e 200.000 righe:
-dump → cifratura → Storage Box → download → decifratura sul Mac → ripristino in
-un container `pgvector/pgvector:pg17`. Impronta dei dati identica all'originale,
-indici e ruoli ripristinati.
+**Eseguito il 2026-08-23** su un database di prova da 115 MB e 200.000 righe
+(formato di allora, `pg_dumpall`): dump → cifratura → Storage Box → download →
+decifratura sul Mac → ripristino in un container `pgvector/pgvector:pg17`.
+Impronta dei dati identica all'originale, indici e ruoli ripristinati. Il
+ripristino del formato base va ripetuto su un PG 17 di prova con la stessa
+cadenza: il tar estratto è una data directory, va avviato come server (stessa
+major version), non importato con `psql`.
 
-Se la copia off-site non è configurata o fallisce, lo script **esce in errore**.
-Un backup che vive solo sul disco del database non è un backup, è una copia, e
-un off-site che smette in silenzio è il modo classico di scoprirlo troppo tardi.
+Se la copia off-site non è configurata o fallisce, lo script **esce in errore**
+(`backup-state` = `failed`, canarino e sentinella chiamano). Un backup che vive
+solo sul disco del database non è un backup, è una copia, e un off-site che
+smette in silenzio è il modo classico di scoprirlo troppo tardi.
 
 Ripristino:
 
-Dalla radice del repository, su un database di prova Postgres 17:
-
 ```bash
-python scripts/decifra_backup.py --key nivult-backup-PRIVATE.pem \
-  < nivult-AAAA-MM-GG.sql.gz.enc | gunzip | psql -U postgres
+openssl cms -decrypt -stream -inform DER \
+  -in nivult-base-AAAA-MM-GG-hybrid.tar.gz.enc.key.enc \
+  -inkey nivult-backup-PRIVATE.pem -out backup-password
+openssl enc -d -aes-256-cbc -pbkdf2 -pass file:backup-password \
+  -in nivult-base-AAAA-MM-GG-hybrid.tar.gz.enc | tar -xzf -
 ```
-
-**Non usare il solo `openssl cms -decrypt` sui backup grandi.** OpenSSL cifra
-in streaming ma la decifratura CMS carica il contenuto e fallisce sui file
-grandi ([issue 26274](https://github.com/openssl/openssl/issues/26274)).
-`decifra_backup.py` decodifica i blocchi DER con memoria limitata e lascia RSA
-e AES a OpenSSL/cryptography; `check_backup_stream.py` verifica su CMS
-sintetici sia la fedeltà sia il rifiuto dei file troncati. Hash e dimensione
-restano controlli necessari, ma non dimostrano che il contenuto sia leggibile.
 
 ### Ruoli Postgres
 
