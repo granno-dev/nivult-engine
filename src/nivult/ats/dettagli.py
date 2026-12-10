@@ -426,8 +426,15 @@ SELECT j.id, j.title, j.raw, j.city, j.country, j.seniority, j.contact_email,
 COLONNE = ("job_id", "management_level", "is_decision_maker", "shift_schedule", "shift_testo", "work_hours",
            "is_urgently_hiring", "benefits", "benefits_dichiarati", "salary_text", "valid_through", "state",
            "postal_code", "latitude", "longitude", "geo_da", "applicants_count", "is_easy_apply", "recruiter")
+# Geo fill-only (flip-flop A -> vuoto -> A, analisi 10/12/2026): il nuovo
+# valore non nullo vince, ma un NULL dal ricalcolo senza snapshot non azzera
+# mai il campo geo gia' scritto: primo valore stabile, nessun rimbalzo in
+# /v1/changes.
+_GEO_FILL_ONLY = {"state", "latitude", "longitude", "geo_da"}
 SQL_SCRIVI = ("INSERT INTO offerte_dettagli (" + ", ".join(COLONNE) + ") VALUES (" + ", ".join(["%s"] * len(COLONNE)) + ") "
-              "ON CONFLICT (job_id) DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in COLONNE[1:]) + ", calcolato_at = now()")
+              "ON CONFLICT (job_id) DO UPDATE SET " + ", ".join(
+                  f"{c} = COALESCE(EXCLUDED.{c}, offerte_dettagli.{c})" if c in _GEO_FILL_ONLY
+                  else f"{c} = EXCLUDED.{c}" for c in COLONNE[1:]) + ", calcolato_at = now()")
 
 
 ADMIN1: dict[str, str] = {}      # «DE.07» -> «North Rhine-Westphalia», da geo_admin1 (migrazione 2026-09-21)
