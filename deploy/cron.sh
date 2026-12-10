@@ -290,8 +290,16 @@ EOF
 # gia' spento la sentinella una volta.
 # Una riga obsoleta senza `/opt/nivult/` nel testo (la REFRESH lanciata con
 # docker, 21/09) finiva fra le «altrui» e sopravviveva: si toglie anche da li'.
+# I commenti di spiegazione di RIGHE e OBSOLETE non contengono '/opt/nivult/'
+# nel testo: senza questo passaggio finirebbero fra le «altrui» e a ogni
+# installazione se ne accoderebbe una copia in piu' — il 10/12/2026 lo stesso
+# commento compariva 5 volte nel crontab reale. Le righe di comando non ne
+# hanno bisogno: contengono '/opt/nivult/' e passano per «ignote», che gia'
+# riconosce le appartenenze a RIGHE e OBSOLETE.
 altrui=$(while IFS= read -r r; do
-  [[ -n "$r" ]] && grep -Fqx "$r" <<<"$OBSOLETE" && continue
+  [[ -n "$r" ]] || continue
+  grep -Fqx "$r" <<<"$RIGHE" && continue
+  grep -Fqx "$r" <<<"$OBSOLETE" && continue
   printf '%s\n' "$r"
 done <<<"$altrui")
 

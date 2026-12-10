@@ -191,6 +191,59 @@ def prova_cron() -> None:
           "altrui=$(grep -v '/opt/nivult/'" in testo)
 
 
+def prova_cron_idempotenza() -> None:
+    """Due installazioni di fila non devono duplicare ne' lavori ne' commenti.
+    Il 10/12/2026 nel crontab reale lo stesso commento compariva 5 volte: i
+    commenti di spiegazione non contengono '/opt/nivult/' e venivano conservati
+    fra le righe «altrui» a ogni giro. La prova guida il vero cron.sh in
+    --print con un crontab finto via PATH: niente viene installato."""
+    testo = (ROOT / "deploy" / "cron.sh").read_text()
+    blocco = testo.split("RIGHE=$(cat <<'EOF'", 1)[1].split("\nEOF\n)", 1)[0]
+    commenti = [r for r in blocco.splitlines()
+                if r.startswith("#") and "/opt/nivult/" not in r]
+    lavori = [r for r in blocco.splitlines() if r and not r.startswith("#")]
+    # la tabella di ieri: marcatore + RIGHE gia' installati + le copie dei
+    # commenti accumulate dai giri precedenti (come il crontab vero)
+    attuale = "# nivult\n" + blocco + "\n" + "\n".join(commenti) + "\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_ = Path(tmp) / "bin"
+        bin_.mkdir()
+        fixture = Path(tmp) / "crontab-attuale"
+        (bin_ / "crontab").write_text(
+            "#!/usr/bin/env bash\nexec cat \"${CRON_FIXTURE:?stub}\"\n")
+        os.chmod(bin_ / "crontab", 0o755)
+        env = dict(os.environ, CRON_FIXTURE=str(fixture),
+                   PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}")
+
+        def stampa(tabella: str) -> str:
+            fixture.write_text(tabella)
+            proc = subprocess.run(
+                ["bash", str(ROOT / "deploy" / "cron.sh"), "--print"],
+                check=False, capture_output=True, text=True, env=env)
+            check("cron.sh --print esce 0 sul crontab finto", proc.returncode == 0)
+            return proc.stdout
+
+        prima = stampa(attuale)
+        righe = prima.splitlines()
+        doppie = [r for r in dict.fromkeys(commenti + lavori)
+                  if righe.count(r) != 1]
+        check("installazione: una sola copia di ogni commento e ogni lavoro",
+              not doppie)
+        check("marcatore presente una volta sola", righe.count("# nivult") == 1)
+        seconda = stampa(prima)
+        check("cron.sh e' idempotente: secondo giro identico al primo",
+              seconda == prima)
+        esterna = "0 2 * * * /opt/altro/prodotto.sh >> /var/log/altro.log 2>&1"
+        check("le righe degli altri prodotti sopravvivono",
+              esterna in stampa(esterna + "\n" + attuale).splitlines())
+        sconosciuta = ("0 4 * * * /opt/nivult/engine/deploy/futuro.sh "
+                       ">> /var/log/futuro.log 2>&1")
+        con_ignota = stampa(sconosciuta + "\n" + attuale)
+        check("le righe Nivult sconosciute restano conservate e segnalate",
+              con_ignota.splitlines().count(sconosciuta) == 1
+              and "# righe Nivult non elencate" in con_ignota)
+
+
 def prova_technographics() -> None:
     esito = canarino.tech_observability.Esito
     env = {"ATS_DATABASE_URL": "postgresql://ats-sintetico",
@@ -505,6 +558,7 @@ def main() -> int:
     prova_no_notify()
     prova_fallimento_notifica()
     prova_cron()
+    prova_cron_idempotenza()
     prova_technographics()
     prova_campione()
     prova_log_errori()
