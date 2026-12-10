@@ -1,7 +1,12 @@
 -- nivult:scope ats
 -- nivult:no-transaction
 -- nivult:require-table public.ats_jobs
-SET lock_timeout = '4s';
+-- Sia DROP INDEX CONCURRENTLY (sull'indice INVALID di un tentativo fallito)
+-- sia la validazione finale di CREATE INDEX CONCURRENTLY attendono le
+-- transazioni vecchie su ats_jobs: con SELECT batch da ~20 minuti 4s non
+-- bastano. 45min copre l'attesa senza statement_timeout, che interrompendo
+-- la build lascerebbe un altro indice INVALID.
+SET lock_timeout = '45min';
 
 -- La SELECT di arricchisci_dettaglio (arricchisci.py) prende le offerte
 -- «senza marcatore dettaglio_letto» prima le piu' recenti. Oggi il planner
