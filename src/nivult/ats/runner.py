@@ -323,23 +323,55 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
     geo_version = resolver.version if resolver is not None else "pending"
     geo_status = geo["geo_status"] if resolver is not None else "unresolved"
     dq_version = "3A.1" if resolver is not None else None
-    # Regola d'autorita' (flip-flop A -> vuoto -> A, analisi 10/12/2026):
-    # il resolver con snapshot vince, ma non azzera mai: a localita'
-    # invariata, un passaggio senza evidenza lascia il valore gia' scritto
-    # (il 96% dei ritorni A->B->A passava per NULL). La pagina di dettaglio
-    # gia' letta (`dettaglio_letto`) batte la derivazione dall'URL dell'ad.
+    # Regola d'autorita' (flip-flop A -> vuoto -> A, analisi 10/12/2026),
+    # correzione di revisione (geo-fix2): la non-azzeratura vale SOLO a
+    # localita' invariata. Se la fonte cambia la localita' e il resolver non
+    # la risolve, la vecchia citta'/geoname resterebbe accanto alla location
+    # nuova: dato sbagliato, peggio del vuoto. loc_invariata := location IS
+    # NOT DISTINCT FROM (NULL = NULL incluso: phenom non dichiara location).
+    loc_invariata = ("ats_jobs.location"
+                     " IS NOT DISTINCT FROM EXCLUDED.location")
+    # Il paese non si azzera mai (CLAUDE.md). La pagina gia' letta
+    # (`dettaglio_letto`) batte la derivazione dall'URL SOLO a localita'
+    # invariata: a localita' cambiata la pagina si riferiva all'annuncio
+    # precedente, vale il resolver.
     country_update = (
         "CASE WHEN ats_jobs.raw ? 'dettaglio_letto'"
+        f" AND {loc_invariata}"
         " THEN COALESCE(ats_jobs.country, EXCLUDED.country)"
         " ELSE COALESCE(EXCLUDED.country, ats_jobs.country) END"
     )
 
     def _geoc(col: str) -> str:
-        # Con snapshot EXCLUDED vince ma mai con NULL; senza snapshot il
-        # valore gia' scritto (e la sua provenienza) non viene degradato.
-        return (f"COALESCE(EXCLUDED.{col}, ats_jobs.{col})"
-                if resolver is not None
-                else f"COALESCE(ats_jobs.{col}, EXCLUDED.{col})")
+        if resolver is not None:
+            # Con snapshot: a localita' invariata il nuovo valore non nullo
+            # vince ma non azzera (passaggio senza evidenza); a localita'
+            # cambiata vince EXCLUDED anche se NULL — la citta' vecchia non
+            # descrive la nuova localita'.
+            return (f"CASE WHEN {loc_invariata}"
+                    f" THEN COALESCE(EXCLUDED.{col}, ats_jobs.{col})"
+                    f" ELSE EXCLUDED.{col} END")
+        # Senza snapshot non c'e' autorita' geo (regola «riempi, non azzera»):
+        # a localita' invariata il valore gia' scritto (e la sua provenienza)
+        # non viene degradato; a localita' cambiata la citta' dichiarata
+        # dall'annuncio batte la vecchia, geoname/remote restano perche'
+        # nessuno li ha risolti per la nuova (NULL-safe, mai azzerati).
+        return (f"CASE WHEN {loc_invariata}"
+                f" THEN COALESCE(ats_jobs.{col}, EXCLUDED.{col})"
+                f" ELSE COALESCE(EXCLUDED.{col}, ats_jobs.{col}) END")
+
+    def _provenienza(col: str) -> str:
+        # geo_status/versione/dq seguono i campi geo. Con snapshot, a
+        # localita' invariata senza risultato (EXCLUDED.geoname_id IS NULL):
+        # riscrivere 'unresolved' sopra una riga gia' resolved lascerebbe
+        # geoname/city vecchi con provenienza persa (riga incoerente), quindi
+        # lo stato resta quello vecchio. Il resolver e' deterministico a
+        # parita' di evidenza e snapshot (sqlite immutable), quindi il caso
+        # e' solo snapshot nuovo o evidenza diversa: il CASE lo copre comunque.
+        if resolver is None:
+            return _geoc(col)
+        return (f"CASE WHEN {loc_invariata} AND EXCLUDED.geoname_id IS NULL"
+                f" THEN ats_jobs.{col} ELSE EXCLUDED.{col} END")
 
     with conn.cursor() as cur:
         cur.execute(f"""
@@ -355,7 +387,7 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
               title = EXCLUDED.title, url = EXCLUDED.url,
               location = EXCLUDED.location,
               country = {country_update},
-              city = COALESCE(EXCLUDED.city, ats_jobs.city),
+              city = {_geoc('city')},
               posted_at = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN EXCLUDED.posted_at ELSE ats_jobs.posted_at END,
               posted_at_estimated = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN false ELSE ats_jobs.posted_at_estimated END,
               department = EXCLUDED.department, raw = (CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END)
@@ -364,9 +396,9 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
               fetched_at = now(),
               absent_since = NULL,
               absence_count = 0,
-              dq_version = {_geoc('dq_version')},
-              geo_status = {_geoc('geo_status')},
-              geo_snapshot_version = {_geoc('geo_snapshot_version')},
+              dq_version = {_provenienza('dq_version')},
+              geo_status = {_provenienza('geo_status')},
+              geo_snapshot_version = {_provenienza('geo_snapshot_version')},
               geoname_id = {_geoc('geoname_id')},
               remote_scope = {_geoc('remote_scope')},
               dq_normalized_at = CASE

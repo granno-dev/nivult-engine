@@ -4,7 +4,9 @@ Regola d'autorita' (analisi `.kimi-logs/gennaio/analisi-geo-flipflop.md`):
 
 * il resolver con snapshot GeoNames (scrittore A: runner/esporta) e'
   l'autorita': vince, ma non azzera mai — a localita' invariata senza
-  evidenza il valore gia' scritto resta;
+  evidenza il valore gia' scritto resta; a localita' cambiata senza
+  risultato del resolver i campi geo tornano vuoti (la citta' vecchia non
+  descrive la nuova localita'), il paese no;
 * gli scrittori senza snapshot (arricchisci da-pagina/da-localita/da-azienda,
   dettagli) riempiono i vuoti ma non sovrascrivono una riga gia' scritta dal
   resolver e non portano mai NULL sopra un campo geo valorizzato;
@@ -129,15 +131,22 @@ def test_runner_con_snapshot_vince_ma_non_azzera(monkeypatch):
              "geo_status": "resolved", "remote_scope": None,
              "latitude": 51.65, "longitude": -0.08},
         resolver=SimpleNamespace(version=V))
-    # A non azzera: NULL dal resolver non piombo' sopra il valore scritto
+    LOC = "ats_jobs.location IS NOT DISTINCT FROM EXCLUDED.location"
+    assert LOC in sql
+    # A non azzera: NULL dal resolver non piombo' sopra il valore scritto —
+    # ma solo a localita' invariata
     assert ("CASE WHEN ats_jobs.raw ? 'dettaglio_letto'"
-            in sql)
+            f" AND {LOC}" in sql)
     assert "COALESCE(ats_jobs.country, EXCLUDED.country)" in sql
     assert "COALESCE(EXCLUDED.country, ats_jobs.country)" in sql
-    assert "city = COALESCE(EXCLUDED.city, ats_jobs.city)" in sql
-    for col in ("geo_status", "geo_snapshot_version", "geoname_id",
-                "remote_scope", "dq_version"):
-        assert f"COALESCE(EXCLUDED.{col}, ats_jobs.{col})" in sql
+    for col in ("city", "geoname_id", "remote_scope"):
+        assert (f"CASE WHEN {LOC} THEN COALESCE(EXCLUDED.{col}, ats_jobs.{col})"
+                f" ELSE EXCLUDED.{col} END" in sql)
+    # la provenienza segue: a localita' invariata senza risultato del
+    # resolver (geoname NULL) su riga gia' scritta lo stato resta il vecchio
+    for col in ("geo_status", "geo_snapshot_version", "dq_version"):
+        assert (f"CASE WHEN {LOC} AND EXCLUDED.geoname_id IS NULL"
+                f" THEN ats_jobs.{col} ELSE EXCLUDED.{col} END" in sql)
     # il marcatore di dettaglio letto sopravvive al rifetch
     assert "ats_jobs.raw ? 'dettaglio_letto'" in sql
     assert "'{\"dettaglio_letto\": true}'::jsonb" in sql
@@ -151,11 +160,16 @@ def test_runner_senza_snapshot_non_degrada_la_provenienza(monkeypatch):
              "geo_status": "legacy", "remote_scope": None,
              "latitude": None, "longitude": None},
         resolver=None)
+    LOC = "ats_jobs.location IS NOT DISTINCT FROM EXCLUDED.location"
     # senza resolver il valore gia' scritto (e la sua versione) restano
     for col in ("geo_status", "geo_snapshot_version", "geoname_id",
                 "remote_scope", "dq_version"):
         assert f"COALESCE(ats_jobs.{col}, EXCLUDED.{col})" in sql
-    assert "COALESCE(EXCLUDED.city, ats_jobs.city)" in sql
+    # a localita' cambiata la citta' dichiarata vince, il resto e'
+    # NULL-safe (mai azzerato senza autorita')
+    for col in ("city", "geoname_id", "remote_scope"):
+        assert (f"CASE WHEN {LOC} THEN COALESCE(ats_jobs.{col}, EXCLUDED.{col})"
+                f" ELSE COALESCE(EXCLUDED.{col}, ats_jobs.{col}) END" in sql)
 
 
 # ── scrittore B: riempie, non sovrascrive l'autorita' ────────────────────
@@ -220,22 +234,45 @@ def _riga(**kw):
     base = {"country": None, "city": None, "state": None,
             "latitude": None, "longitude": None, "geo_da": None,
             "geo_snapshot_version": "pending", "geo_status": "unresolved",
+            "location": None, "geoname_id": None,
             "raw": {}}
     base.update(kw)
     return base
 
 
-def passa_runner(r, paese=None, citta=None, stato="resolved", versione=V):
-    """Scrittore A (runner con snapshot): vince ma non azzera; il marcatore
-    della pagina letta resta e il suo paese batte la derivazione dall'URL."""
+def passa_runner(r, paese=None, citta=None, stato="resolved", versione=V,
+                 localita="__stessa__", geoname=None):
+    """Scrittore A (runner con snapshot): vince ma non azzera — e la non-
+    azzeratura vale solo a localita' invariata (revisione geo-fix2).
+    `localita` e' la location dell'annuncio in questo passaggio
+    ("__stessa__" = rifetch dello stesso annuncio); `geoname` e' cio' che il
+    resolver restituisce (None = nessun risultato)."""
     r = dict(r)
     r["raw"] = dict(r["raw"])
-    if r["raw"].get("dettaglio_letto"):
+    loc_nuova = r["location"] if localita == "__stessa__" else localita
+    loc_invariata = (r["location"] is None and loc_nuova is None) \
+        or r["location"] == loc_nuova
+    r["location"] = loc_nuova
+    # il paese non si azzera mai; la pagina letta batte l'URL solo a
+    # localita' invariata (a localita' cambiata si riferiva all'annuncio
+    # precedente)
+    if r["raw"].get("dettaglio_letto") and loc_invariata:
         r["country"] = r["country"] if r["country"] is not None else paese
     else:
         r["country"] = paese if paese is not None else r["country"]
-    r["city"] = citta if citta is not None else r["city"]
-    if versione is not None:
+    # citta'/geoname: a localita' invariata il nuovo non nullo vince ma non
+    # azzera; a localita' cambiata vince il resolver anche con NULL (la
+    # citta' vecchia non descrive la nuova localita')
+    if loc_invariata:
+        r["city"] = citta if citta is not None else r["city"]
+        r["geoname_id"] = geoname if geoname is not None else r["geoname_id"]
+    else:
+        r["city"] = citta
+        r["geoname_id"] = geoname
+    # provenienza: segue il resolver; a localita' invariata senza risultato
+    # (geoname None) la riga gia' resolved resta com'e', stato incluso
+    if versione is not None and not (loc_invariata and geoname is None
+                                     and r["geo_status"] == "resolved"):
         r["geo_snapshot_version"] = versione
         r["geo_status"] = stato
     return r
@@ -412,3 +449,62 @@ def test_caso_greater_sudbury():
     assert r["country"] == "CA"
     assert r["city"] == "Greater Sudbury"
     _zero_diff(r, passa_runner, paese="CA", citta="Greater Sudbury")
+
+
+# ── revisione geo-fix2 (10/12/2026): la non-azzeratura vale solo a ────────
+# ── localita' invariata; dettaglio_letto vale solo a localita' invariata ──
+
+def test_caso_localita_cambiata_resolver_senza_risultato_azzera():
+    # l'annuncio sposta sede e il resolver non risolve la nuova: la vecchia
+    # citta'/geoname non descrive la nuova localita' — meglio il vuoto del
+    # dato sbagliato. Il paese non si azzera mai.
+    r = _riga(location="Enfield, North London")
+    r = passa_runner(r, paese="GB", citta="Enfield Town", geoname=2649897)
+    assert r["country"] == "GB" and r["city"] == "Enfield Town"
+    r = passa_runner(r, localita="Edinburgh, Scotland", paese=None,
+                     citta=None, stato="unresolved", geoname=None)
+    assert r["city"] is None and r["geoname_id"] is None
+    assert r["country"] == "GB"
+    assert r["geo_status"] == "unresolved"
+    # rifetch identico: stabile (localita' ormai invariata, nessun risultato)
+    _zero_diff(r, passa_runner, localita="Edinburgh, Scotland", paese=None,
+               citta=None, stato="unresolved")
+
+
+def test_caso_localita_invariata_senza_risultato_riga_resolved_resta():
+    # passaggio senza evidenza sulla stessa localita': non cambia nulla,
+    # stato e versione inclusi — altrimenti l'autorita' si auto-cancella
+    # (riga incoerente: geoname/city vecchi con geo_status 'unresolved')
+    r = _riga(location="New York, NY")
+    r = passa_runner(r, paese="US", citta="New York", geoname=5128581)
+    prima = dict(r)
+    r = passa_runner(r, paese=None, citta=None, stato="unresolved",
+                     geoname=None)
+    assert r == prima
+
+
+def test_caso_smartrecruiters_dettaglio_letto_e_localita_cambiata():
+    # SmartRecruiters marca dettaglio_letto su tutte le righe: il marcatore
+    # non puo' congelare il paese per sempre — la pagina batte l'URL solo a
+    # localita' invariata; a localita' cambiata vale il resolver
+    r = _riga(location="Wien, Austria")
+    r = passa_pagina(r, paese="AT", citta="Wien")
+    assert r["country"] == "AT"
+    assert r["raw"].get("dettaglio_letto") is True
+    r = passa_runner(r, localita="Berlin, Germany", paese="DE",
+                     citta="Berlin", geoname=2950159)
+    assert r["country"] == "DE"
+    assert r["city"] == "Berlin"
+    assert r["raw"].get("dettaglio_letto") is True
+
+
+def test_caso_phenom_location_nulla_e_pagina_letta():
+    # phenom non dichiara location: NULL = NULL e' localita' invariata, il
+    # paese della pagina e il marcatore restano (non si azzera mai)
+    r = _riga()                          # location None da entrambe le parti
+    r = passa_pagina(r, paese="GB", citta="Exmouth")
+    assert r["country"] == "GB"
+    r = passa_runner(r, paese="AU", citta="Exmouth", geoname=2072473)
+    assert r["country"] == "GB"
+    assert r["raw"].get("dettaglio_letto") is True
+    _zero_diff(r, passa_runner, paese="AU", citta="Exmouth")
