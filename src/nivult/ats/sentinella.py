@@ -45,6 +45,12 @@ DEMONI = ["nivult-scrape", "nivult-scrape-veloce", "nivult-scrape-cpx52",
           "nivult-volano", "nivult-certificati", "nivult-api",
           "nivult-testi"]
 BOLLINO = {"critica": "🔴", "avviso": "🟠", "info": "⚪"}
+# 10/12/2026: il rebuild di api-clienti scrive ~90 GB di .tmp su / e il suo
+# pre-volo rifiuta di partire sotto i ~100 GB liberi: sotto i 40 GB liberi
+# su / (dove vive anche Postgres) la situazione e' gia' un incidente da
+# presidiare PRIMA che il nightly rischi di nuovo (22/09/2026: disco pieno,
+# checkpointer morto). Soglia assoluta, oltre alla percentuale sotto.
+DISCO_ROOT_MIN_LIBERO_GB = 40
 
 
 @dataclass
@@ -655,9 +661,19 @@ def _controlli() -> list[Condizione]:
             d = shutil.disk_usage(percorso)
         except OSError:
             continue
+        problemi = []
         if d.free / d.total < 0.10:
-            c.append(Condizione("disco", "avviso", f"{nome} quasi pieno",
-                                f"{d.free // 2**30} GB liberi su {nome}"))
+            problemi.append(f"{d.free // 2**30} GB liberi "
+                            f"({100 * d.free // d.total}%)")
+        if percorso == "/" and d.free < DISCO_ROOT_MIN_LIBERO_GB * 2**30:
+            problemi.append(
+                f"sotto i {DISCO_ROOT_MIN_LIBERO_GB} GB liberi assoluti: "
+                "il rebuild di api-clienti ne chiede ~100 al picco, Postgres "
+                "ci vive sopra")
+        if problemi:
+            c.append(Condizione("disco root" if percorso == "/" else "disco volume",
+                                "avviso", f"{nome} quasi pieno",
+                                "; ".join(problemi)))
     try:
         m = {}
         for riga in open("/proc/meminfo"):

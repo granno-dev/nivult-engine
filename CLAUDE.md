@@ -1396,6 +1396,14 @@ Le regole non negoziabili, scritte nel codice e qui:
   JSONL compresso, 2 GB si sono dimostrati insufficienti (25/10/2026).
   Il lock `/var/run/nivult-api-clienti-aggiorna.lock` è condiviso fra il
   cron e il recupero manuale, così due builder non scrivono lo stesso tmp.
+  **Guardie sullo spazio** (10/12/2026, dopo il disco pieno del 22/09 che
+  uccise il checkpointer): un **pre-volo** rifiuta di partire se sul
+  filesystem del db non ci sono `dimensione_db × 1,10 + AGG_MARGINE_DISCO_GB`
+  (default 15 GB) liberi, e durante il build un **watchdog** ricontrolla ogni
+  30 s (`AGG_GUARDIA_INTERVALLO_S`) e fra le fasi, interrompendo la query con
+  `con.interrupt()` sotto `AGG_SOGLIA_ABORT_GB` (default 8). In entrambi i
+  casi cancella il `.tmp`, lascia il db vivo e esce con
+  `stato: "spazio insufficiente: conservato il db precedente"` e codice 2.
 - **Chiave nell'header `X-Api-Key`, mai in URL**: in tabella solo lo sha256 e
   la chiave in chiaro si mostra una volta sola. Per gli account del portale
   quota e consumo sono **account-level**: il volume è il massimo fra TUTTE le

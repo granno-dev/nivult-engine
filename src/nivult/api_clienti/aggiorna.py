@@ -15,6 +15,17 @@ Idempotente per costruzione: niente migrazioni ne' upsert, ogni giro
 ricostruisce da zero. Con le ~800k righe delle attive il giro intero
 e' dell'ordine del minuto — non vale la pena fare i furbi.
 
+Guardia del disco (10/12/2026): il .tmp nasce accanto al db vivo e al
+picco pesa ~1,1 volte il db — il 22/09/2026 un disco pieno ha ucciso il
+checkpointer di Postgres e tutto il nightly. Un pre-volo rifiuta di
+partire senza db×1,10 + margine liberi (AGG_MARGINE_DISCO_GB, default 15)
+e durante il build un thread leggero controlla ogni 30 s
+(AGG_GUARDIA_INTERVALLO_S) oltre ai controlli sincroni fra le fasi,
+interrompendo la query in corso sotto AGG_SOGLIA_ABORT_GB (default 8).
+In entrambi i casi il .tmp viene cancellato, il db live resta, l'esito
+JSON e' «spazio insufficiente: conservato il db precedente» e il
+processo esce con codice 2.
+
 Schema: colonne tipizzate SOLO per quello che serve a filtrare e
 ordinare; la riga intera resta in `raw` (il JSON originale, cosi' come
 stava nel file). Quando esporta aggiunge un campo, il campo arriva ai
@@ -30,8 +41,11 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 
 import duckdb
 
@@ -47,6 +61,88 @@ DB_PATH = os.environ.get("API_CLIENTI_DB",
 
 _DATA_RX = re.compile(r"-(\d{4}-\d{2}-\d{2})(?:-[0-9a-f]{12})?\.jsonl\.gz$")
 _FLUSSO_RX = re.compile(r"novita-(\d{4})(\d{2})(\d{2})-")
+
+# ── la guardia del disco ────────────────────────────────────────────────
+MARGINE_DISCO_GB = 15.0     # pre-volo: servono db*1,10 + questo margine
+SOGLIA_ABORT_GB = 8.0       # durante il build: sotto questo, stop pulito
+GUARDIA_INTERVALLO_S = 30.0
+
+
+class SpazioInsufficiente(Exception):
+    """Il build e' stato rifiutato (pre-volo) o interrotto (guardia) per
+    mancanza di spazio sul filesystem del db. `meta` e' l'esito JSON che
+    il chiamante stampa: il db vivo non e' stato toccato."""
+
+    def __init__(self, meta: dict):
+        super().__init__(meta.get("stato", "spazio insufficiente"))
+        self.meta = meta
+
+
+def _env_gb(nome: str, default: float) -> float:
+    try:
+        return float(os.environ.get(nome, "") or default)
+    except ValueError:
+        return default
+
+
+def _libero_gb(percorso: str) -> float:
+    return shutil.disk_usage(percorso).free / 2**30
+
+
+def _fs_del_db(destinazione: str) -> str:
+    """Il filesystem che ospitera' il .tmp: la directory del db cosi' come
+    configurata (senza risolvere symlink — il tmp nasce accanto al nome
+    del db, e lì consuma i byte del picco)."""
+    return os.path.dirname(os.path.abspath(destinazione))
+
+
+class _GuardiaDisco:
+    """Thread leggero: se il filesystem scende sotto la soglia, marca lo
+    scatto e interrompe la query DuckDB in corso con `con.interrupt()`;
+    il flusso principale converte l'interruzione nello stesso esito del
+    pre-volo. Copre le fasi lunghe (il caricamento nativo di offerte e'
+    UNA query sola, decine di minuti) dove i controlli sincroni fra le
+    fasi non bastano."""
+
+    def __init__(self, percorso_fs: str, soglia_gb: float, intervallo_s: float):
+        self.fs = percorso_fs
+        self.soglia_gb = soglia_gb
+        self.intervallo_s = max(1.0, intervallo_s)
+        self.scattata = False
+        self.con = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def avvia(self) -> None:
+        self._thread = threading.Thread(target=self._gira,
+                                        name="guardia-disco", daemon=True)
+        self._thread.start()
+
+    def ferma(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def _gira(self) -> None:
+        while not self._stop.wait(self.intervallo_s):
+            try:
+                libero = _libero_gb(self.fs)
+            except OSError:
+                continue
+            if libero < self.soglia_gb:
+                self.scattata = True
+                log.error("guardia disco: su %s restano %.1f GB liberi "
+                          "(soglia %.1f): interrompo il build",
+                          self.fs, libero, self.soglia_gb)
+                con = self.con
+                if con is not None:
+                    try:
+                        con.interrupt()
+                    except Exception:                # noqa: BLE001, S110
+                        # la connessione puo' chiudersi fra il controllo e
+                        # l'interrupt: tanto la flag scattata ferma il build
+                        pass
+                return
 
 
 def _ultimo(cartella: str, prefisso: str) -> str | None:
@@ -244,14 +340,17 @@ def _carica_nativa(con: duckdb.DuckDBPyConnection, percorso: str,
 
 
 def _carica_flusso(con: duckdb.DuckDBPyConnection, cartella: str,
-                   giorni: int, temp_dir: str) -> int:
+                   giorni: int, temp_dir: str,
+                   controlla: Callable | None = None) -> int:
     """I novita-* degli ultimi `giorni` giorni, scelti dalla data nel nome.
 
     Il file delle 09:15 contiene gli eventi fra il giro delle 09:00 e
     quello delle 09:15: la data nel nome e' la data degli eventi, e
     scegliere per nome basta — non serve rileggere il contenuto per
     decidere. Un file rotto non ferma il giro: il delta feed si ricostruisce
-    da solo al file successivo.
+    da solo al file successivo. `controlla`, se passata, viene chiamata
+    prima di ogni file: la guardia disco interrompe il giro fra un file e
+    l'altro senza risultare un «file illeggibile».
     """
     taglio = dt.date.today() - dt.timedelta(days=giorni)
     n = 0
@@ -272,11 +371,15 @@ def _carica_flusso(con: duckdb.DuckDBPyConnection, cartella: str,
                     data_file = dt.date(*map(int, m.groups()))
                     if data_file < taglio:
                         continue
+                    if controlla is not None:
+                        controlla()
                     caricati = _carica_nativa(
                         con, percorso, "stage.flusso", _COLONNE_FLUSSO,
                         dove="t IS NOT NULL")
                     con.execute("CHECKPOINT stage")
                     n += caricati
+                except SpazioInsufficiente:
+                    raise
                 except Exception as e:               # noqa: BLE001
                     log.warning("flusso: %s illeggibile (%s), salto", percorso, e)
             con.execute("INSERT INTO flusso SELECT * FROM stage.flusso")
@@ -555,20 +658,91 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                      os.path.basename(f_aziende))
             live["stato"] = "saltato: db gia' aggiornato a questi export"
             return live
+    # Pre-volo sullo spazio (10/12/2026): il .tmp nasce accanto al db vivo e
+    # al picco pesa ~1,1 volte il db — senza db*1,10 + margine liberi NON si
+    # costruisce: il db live resta, il log dice i numeri e il chiamante esce
+    # non-zero (main stampa meta e ritorna 2).
+    fs_db = _fs_del_db(destinazione)
+    margine = _env_gb("AGG_MARGINE_DISCO_GB", MARGINE_DISCO_GB)
+    db_gb = os.path.getsize(destinazione) / 2**30 if os.path.exists(destinazione) else 0.0
+    richiesto_gb = db_gb * 1.10 + margine
+    try:
+        libero_gb = _libero_gb(fs_db)
+    except OSError as e:
+        raise SystemExit(f"impossibile misurare lo spazio su {fs_db}: {e}")
+    if libero_gb < richiesto_gb:
+        meta = {
+            "stato": "spazio insufficiente: conservato il db precedente",
+            "filesystem": fs_db,
+            "spazio_libero_gb": round(libero_gb, 1),
+            "spazio_richiesto_gb": round(richiesto_gb, 1),
+            "dimensione_db_gb": round(db_gb, 1),
+            "margine_gb": margine,
+            "generato_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        }
+        log.error("pre-volo spazio: su %s liberi %.1f GB, richiesti %.1f "
+                  "(db %.1f x1.10 + margine %.0f GB): non costruisco, il "
+                  "db live resta al suo posto", fs_db, libero_gb,
+                  richiesto_gb, db_gb, margine)
+        raise SpazioInsufficiente(meta)
     volume_temp = "/mnt/HC_Volume_106941692"
     temp_radice = os.environ.get(
         "DUCKDB_TEMP_DIR",
         os.path.join(volume_temp, "duckdb-tmp")
         if os.path.ismount(volume_temp) else cartella_dest)
     os.makedirs(temp_radice, exist_ok=True)
+    soglia_abort = _env_gb("AGG_SOGLIA_ABORT_GB", SOGLIA_ABORT_GB)
+    guardia = _GuardiaDisco(
+        fs_db, soglia_abort,
+        _env_gb("AGG_GUARDIA_INTERVALLO_S", GUARDIA_INTERVALLO_S))
+
+    def _meta_abort(libero: float | None = None) -> dict:
+        if libero is None:
+            try:
+                libero = _libero_gb(fs_db)
+            except OSError:
+                libero = -1.0
+        return {
+            "stato": "spazio insufficiente: conservato il db precedente",
+            "filesystem": fs_db,
+            "spazio_libero_gb": round(libero, 1),
+            "spazio_soglia_abort_gb": soglia_abort,
+            "dimensione_db_gb": round(db_gb, 1),
+            "generato_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        }
+
+    # controlli sincroni fra le fasi: il thread copre l'interno delle query
+    # lunghe, questi coprono i passaggi fra fase e fase
+    def _controllo_guardia() -> None:
+        if guardia.scattata:
+            raise SpazioInsufficiente(_meta_abort())
+        try:
+            libero = _libero_gb(fs_db)
+        except OSError:
+            return
+        if libero < soglia_abort:
+            guardia.scattata = True
+            raise SpazioInsufficiente(_meta_abort(libero))
+
+    def _pulisci_tmp() -> None:
+        for p in (tmp, tmp + ".wal"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
     try:
+        guardia.avvia()
         with tempfile.TemporaryDirectory(prefix="build-", dir=temp_radice) as temp_dir:
             log.info("DuckDB temp_directory: %s", temp_dir)
             con = duckdb.connect(tmp)
+            guardia.con = con
             _configura(con, temp_dir)
+            _controllo_guardia()
             _crea_tabelle(con)
             n_offerte = _carica_nativa(con, f_offerte, "offerte",
                                        _COLONNE_OFFERTE) if f_offerte else 0
+            _controllo_guardia()
             n_aziende = _carica_nativa(con, f_aziende, "aziende",
                                        _COLONNE_AZIENDE) if f_aziende else 0
             f_golden = _file_manifest(cartella, manifest, "golden_companies")
@@ -577,27 +751,35 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                         if f_golden else 0)
             n_aliases = (_carica_nativa(con, f_aliases, "aziende_aliases", _COLONNE_ALIASES)
                          if f_aliases else 0)
+            _controllo_guardia()
             con.execute("CHECKPOINT")
             con.close()
             con = duckdb.connect(tmp)
+            guardia.con = con
             _configura(con, temp_dir)
             invarianti = {}
             if n_offerte and n_aziende:
                 _prepara_tech_actual(con, persistente=True)
                 con.close()
                 con = duckdb.connect(tmp)
+                guardia.con = con
                 _configura(con, temp_dir)
                 _prepara_tech_declared(con, persistente=True, percorso=f_aziende)
                 con.close()
                 con = duckdb.connect(tmp)
+                guardia.con = con
                 _configura(con, temp_dir)
                 invarianti = _controlla_invarianti(con, aggregati_pronti=True)
             if any(invarianti.values()):
                 raise ValueError(f"invarianti export falliti: {invarianti}")
+            _controllo_guardia()
             con.close()
             con = duckdb.connect(tmp)
+            guardia.con = con
             _configura(con, temp_dir)
-            n_flusso = _carica_flusso(con, cartella, flusso_giorni, temp_dir)
+            n_flusso = _carica_flusso(con, cartella, flusso_giorni, temp_dir,
+                                      controlla=_controllo_guardia)
+            _controllo_guardia()
             manifest = _carica_copertura(con, manifest)
             inizio_flusso = dt.datetime.combine(
                 dt.date.today() - dt.timedelta(days=flusso_giorni), dt.time.min,
@@ -648,13 +830,18 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
             raise ValueError(
                 f"righe companies diverse dal manifest: {expected_companies} != {n_aziende}")
         os.replace(tmp, destinazione)
-    except Exception:
-        for p in (tmp, tmp + ".wal"):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+    except SpazioInsufficiente:
+        # la guardia (sincrona o thread) ha fermato il build: il .tmp e i
+        # suoi temporanei vanno via, il db live non e' mai stato toccato
+        _pulisci_tmp()
         raise
+    except Exception as e:
+        _pulisci_tmp()
+        if guardia.scattata:
+            raise SpazioInsufficiente(_meta_abort()) from e
+        raise
+    finally:
+        guardia.ferma()
     log.info("api-clienti.duckdb: %d offerte, %d aziende, %d eventi flusso, "
              "copertura %d campi, export del %s — %.1f MB",
              n_offerte, n_aziende, n_flusso, len(manifest.get("coverage") or {}),
@@ -677,10 +864,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="ricostruisci anche se il db live risulta gia' "
                          "costruito sugli stessi export")
     args = ap.parse_args(argv)
-    print(json.dumps(costruisci(args.cartella, args.flusso_giorni,
-                                attesa_minuti=args.attesa_export,
-                                forza=args.forza),
-                     ensure_ascii=False))
+    try:
+        meta = costruisci(args.cartella, args.flusso_giorni,
+                          attesa_minuti=args.attesa_export,
+                          forza=args.forza)
+    except SpazioInsufficiente as e:
+        # rifiutato o interrotto per mancanza di spazio: il db live resta,
+        # l'esito e' JSON come al solito ma il codice NON e' zero
+        print(json.dumps(e.meta, ensure_ascii=False))
+        return 2
+    print(json.dumps(meta, ensure_ascii=False))
     return 0
 
 
