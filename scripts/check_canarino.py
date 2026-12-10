@@ -555,7 +555,7 @@ def prova_digest_budget_esaurito() -> None:
 
 def prova_ruoli() -> None:
     env = {"POSTGRES_PASSWORD": "pw-sintetica",
-           "DATABASE_URL": "postgresql://nivult_app:pw@127.0.0.1:5432/nivult"}
+           "DATABASE_URL": "postgresql://nivult_app@127.0.0.1:5432/nivult"}
     tutti = [(r, True) for r in canarino.RUOLI_CON_LOGIN]
 
     def connessione(righe):
