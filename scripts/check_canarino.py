@@ -554,7 +554,7 @@ def prova_digest_budget_esaurito() -> None:
 
 
 def prova_ruoli() -> None:
-    env = {"POSTGRES_PASSWORD": "pw-sintetica",
+    env = {"POSTGRES_PASSWORD": "throwaway",
            "DATABASE_URL": "postgresql://nivult_app@127.0.0.1:5432/nivult"}
     tutti = [(r, True) for r in canarino.RUOLI_CON_LOGIN]
 
@@ -575,7 +575,7 @@ def prova_ruoli() -> None:
     check("ruoli tutti con LOGIN: nessun allarme",
           not canarino.ALLARMI and len(canarino.NOTE) == 1)
     check("ruoli: il canarino entra come superutente, non come nivult_app",
-          connette.call_args.args[0].startswith("postgresql://nivult:pw-sintetica@"))
+          connette.call_args.args[0].startswith("postgresql://nivult:throwaway@"))
 
     spento = [(r, r != "nivult_app") for r in canarino.RUOLI_CON_LOGIN]
     with mock.patch.object(canarino.psycopg, "connect",
