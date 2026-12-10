@@ -323,9 +323,24 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
     geo_version = resolver.version if resolver is not None else "pending"
     geo_status = geo["geo_status"] if resolver is not None else "unresolved"
     dq_version = "3A.1" if resolver is not None else None
-    country_update = ("EXCLUDED.country" if resolver is not None
-                      else "COALESCE(EXCLUDED.country, ats_jobs.country)")
-    geo_update = "EXCLUDED" if resolver is not None else "ats_jobs"
+    # Regola d'autorita' (flip-flop A -> vuoto -> A, analisi 10/12/2026):
+    # il resolver con snapshot vince, ma non azzera mai: a localita'
+    # invariata, un passaggio senza evidenza lascia il valore gia' scritto
+    # (il 96% dei ritorni A->B->A passava per NULL). La pagina di dettaglio
+    # gia' letta (`dettaglio_letto`) batte la derivazione dall'URL dell'ad.
+    country_update = (
+        "CASE WHEN ats_jobs.raw ? 'dettaglio_letto'"
+        " THEN COALESCE(ats_jobs.country, EXCLUDED.country)"
+        " ELSE COALESCE(EXCLUDED.country, ats_jobs.country) END"
+    )
+
+    def _geoc(col: str) -> str:
+        # Con snapshot EXCLUDED vince ma mai con NULL; senza snapshot il
+        # valore gia' scritto (e la sua provenienza) non viene degradato.
+        return (f"COALESCE(EXCLUDED.{col}, ats_jobs.{col})"
+                if resolver is not None
+                else f"COALESCE(ats_jobs.{col}, EXCLUDED.{col})")
+
     with conn.cursor() as cur:
         cur.execute(f"""
             INSERT INTO ats_jobs (platform_id, slug, external_id, title,
@@ -340,19 +355,20 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
               title = EXCLUDED.title, url = EXCLUDED.url,
               location = EXCLUDED.location,
               country = {country_update},
-              city = EXCLUDED.city,
+              city = COALESCE(EXCLUDED.city, ats_jobs.city),
               posted_at = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN EXCLUDED.posted_at ELSE ats_jobs.posted_at END,
               posted_at_estimated = CASE WHEN NOT EXCLUDED.posted_at_estimated THEN false ELSE ats_jobs.posted_at_estimated END,
-              department = EXCLUDED.department, raw = CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END,
+              department = EXCLUDED.department, raw = (CASE WHEN ats_jobs.raw ? 'description' AND NOT (EXCLUDED.raw ? 'description') THEN EXCLUDED.raw || jsonb_build_object('description', ats_jobs.raw->'description') ELSE EXCLUDED.raw END)
+                || (CASE WHEN ats_jobs.raw ? 'dettaglio_letto' AND NOT (EXCLUDED.raw ? 'dettaglio_letto') THEN '{{"dettaglio_letto": true}}'::jsonb ELSE '{{}}'::jsonb END),
               expired_at = NULL,
               fetched_at = now(),
               absent_since = NULL,
               absence_count = 0,
-              dq_version = COALESCE({geo_update}.dq_version, EXCLUDED.dq_version),
-              geo_status = COALESCE({geo_update}.geo_status, EXCLUDED.geo_status),
-              geo_snapshot_version = COALESCE({geo_update}.geo_snapshot_version, EXCLUDED.geo_snapshot_version),
-              geoname_id = COALESCE({geo_update}.geoname_id, EXCLUDED.geoname_id),
-              remote_scope = COALESCE({geo_update}.remote_scope, EXCLUDED.remote_scope),
+              dq_version = {_geoc('dq_version')},
+              geo_status = {_geoc('geo_status')},
+              geo_snapshot_version = {_geoc('geo_snapshot_version')},
+              geoname_id = {_geoc('geoname_id')},
+              remote_scope = {_geoc('remote_scope')},
               dq_normalized_at = CASE
                 WHEN EXCLUDED.dq_version IS NOT NULL
                  AND ats_jobs.dq_version IS DISTINCT FROM EXCLUDED.dq_version

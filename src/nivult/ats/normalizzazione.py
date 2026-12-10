@@ -84,8 +84,20 @@ def geografia_pubblica(
     }
 
 
+def geo_autorita_snapshot(geo_snapshot_version, geo_status) -> bool:
+    """True se country/city della riga sono state scritte dal resolver con
+    snapshot GeoNames (scrittore A). Gli scrittori senza snapshot riempiono
+    i vuoti ma non sovrascrivono e non azzerano (regola «riempi, non azzera»
+    di CLAUDE.md): e' il predicato di provenienza condiviso fra SQL e Python,
+    i campi esistenti — nessuna colonna nuova."""
+    return (geo_snapshot_version is not None
+            and geo_snapshot_version != "pending"
+            and geo_status == "resolved")
+
+
 __all__ = [
     "categoria_canonica",
+    "geo_autorita_snapshot",
     "geografia_pubblica",
     "normalizza_dominio",
     "normalizza_employment",
