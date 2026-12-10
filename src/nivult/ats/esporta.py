@@ -967,6 +967,7 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
         "chiuse": 0,
         "hash_baseline": 0,
         "hash_immutati": 0,
+        "hash_ribaseline": 0,
     }
     hash_batch: list[tuple] = []
     conn = psycopg.connect(dsn, autocommit=True)
@@ -1051,6 +1052,8 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                     ))
                 if decisione.motivo == "baseline":
                     stats["hash_baseline"] += 1
+                elif decisione.motivo == "ribaseline":
+                    stats["hash_ribaseline"] += 1
                 else:
                     f.write(_riga(event="updated", **record))
                     stats["aggiornate"] += 1
