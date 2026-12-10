@@ -28,6 +28,24 @@ Regole della fase B (decisioni del capocantiere, 08/12/2026):
 5. Le guardie di fase A (canonical non-dominio, LEI in bilanci, LEI diverso
    sul Golden, conflitti dominio/LEI, ...) restano invariate.
 6. Mai T3/T5/T6/conflitti.
+7. Guardie di qualita' QC (STOP pre-scrittura 10/12/2026, 7 match chiaramente
+   sbagliati su campione 55): i match per NOME (T2/T4) passano tre guardie,
+   ciascuna con contatore di scarto nel riepilogo (salta:<motivo>). Il match
+   di registro T1 — identificativo identico, stessa giurisdizione — resta
+   l'unico canale sempre ammesso:
+   a. registry-id: Golden gia' con numero di registro (qualsiasi fonte) ->
+      vale SOLO il match esatto su quel numero, nessun match per nome
+      (AVEVA Ltd -> AVEVA Group, Browns -> Farfetch, Petroineos UK ->
+      Jersey, LayerZero Canada -> BVI);
+   b. sede legale: il paese della sede LEGALE dell'entita' GLEIF deve
+      coincidere col paese del Golden — la «headquarters» che una controllata
+      estera dichiara come HQ globale non basta; Golden senza paese ->
+      nessun match per nome (Air Products PL su golden US, Zimmer PT con
+      legale BE);
+   c. entita' non ordinarie: categorie GLEIF non GENERAL (enti pubblici,
+      branch, fondi, ...) e Golden su dominio governativo (.gov, ca.gov,
+      gov.uk, .gouv.fr, .edu) -> nessun match per nome (Sanbruno ca.gov ->
+      State of California).
 
 Il canale durevole NON e' una scrittura diretta su companies_golden ne' su
 company_claims: il build notturno (company_shadow -> company_outcore)
@@ -107,6 +125,27 @@ TIER_AMMESSI = ("T1", "T2", "T4")
 LEI_SOURCE = GLEIF_BULK_MARKER
 # decisione 4: T4 con n_lei >= soglia = nome generico con troppi omonimi
 T4_N_LEI_MAX = 5
+
+# Guardie di qualita' (STOP QC 10/12/2026, campione 55: 7 match chiaramente
+# sbagliati). Valgono sui match per NOME (T2/T4): il match di registro T1 —
+# identificativo identico, stessa giurisdizione — resta l'unico canale
+# sempre ammesso. La prima guardia che scatta decide il motivo: un match
+# scartato si conta una volta sola nel riepilogo (salta:<motivo>).
+MOTIVO_GOLDIA_REGISTRATO = "golden_gia_registrato"
+MOTIVO_SEDE_LEGALE = "sede_legale_non_coincide"
+MOTIVO_ENTITA_NON_ORDINARIA = "entita_non_ordinaria"
+# Categorie GLEIF (Entity.EntityCategory, gia' in staging) escluse dal match
+# per nome: enti pubblici/governativi, branch, fondi, ...
+CATEGORIE_ESCLUSE_NOME = frozenset({
+    "FUND", "BRANCH", "SOLE_PROPRIETOR", "INTERNATIONAL_ORGANIZATION",
+    "RESIDENT_GOVERNMENT_ENTITY",
+})
+# Golden su dominio governativo/istituzionale: niente match per nome (dominio
+# condiviso o sporco attacca enti pubblici a bacheche locali: ca.gov sporco
+# su una citta' -> State of California).
+SUFFISSI_DOMINIO_ENTE_PUBBLICO = (
+    ".gov", ".gov.uk", ".ca.gov", ".gouv.fr", ".edu",
+)
 CAMPI_SCHEDA = ("legal_name", "registro_id", "legal_form_code", "legal_form",
                 "street", "postal_code", "city", "region", "country",
                 "founded", "website", "categoria", "status", "evidence")
@@ -186,6 +225,54 @@ def t4_n_lei_alto(match: Mapping[str, Any]) -> bool:
         return int((match.get("evidence") or {}).get("n_lei") or 0) >= T4_N_LEI_MAX
     except (TypeError, ValueError):
         return False
+
+
+def _dominio_ente_pubblico(dominio: Any) -> bool:
+    """Dominio governativo/istituzionale del Golden (o di un suo tenant)."""
+    if not dominio:
+        return False
+    d = str(dominio).strip().casefold()
+    return any(d == s or d.endswith(s) for s in SUFFISSI_DOMINIO_ENTE_PUBBLICO)
+
+
+def guardie_qualita_nome(match: Mapping[str, Any],
+                         stato: Mapping[str, Any]) -> str | None:
+    """Le tre guardie QC sui match per nome (T2/T4); il match di registro T1
+    passa sempre. Ritorna il motivo di scarto o None. Le guardie girano
+    DOPO le guardie di policy (canonical/LEI/bilanci): i contatori
+    salta:<motivo> misurano i match che altrimenti scriverebbero."""
+    if match.get("tier") == "T1":
+        return None
+    # 1) registry-id: il Golden gia' identificato da un numero di registro
+    #    (qualsiasi fonte) vale SOLO col match esatto su quel numero (T1);
+    #    un nome simile — anche 'other'/'transliterated' — non basta piu':
+    #    controllate traslitterate e capogruppi restano fuori (AVEVA Ltd ->
+    #    AVEVA Group, Browns -> Farfetch, Petroineos UK -> Jersey,
+    #    LayerZero Canada -> BVI).
+    if stato.get("registry_country") and stato.get("registry_id"):
+        return MOTIVO_GOLDIA_REGISTRATO
+    gleif = match.get("gleif") or {}
+    # 2) sede legale: il paese della sede LEGALE dell'entita' GLEIF deve
+    #    coincidere col paese del Golden. La «headquarters» — quella che una
+    #    controllata estera dichiara come HQ globale del gruppo — non basta
+    #    (Air Products: sede legale PL su golden US; Zimmer PT: legale BE).
+    #    Golden senza paese: nessun match per nome.
+    paese_golden = _norm_paese(stato.get("hq_country"))
+    paese_legale = _norm_paese((gleif.get("legal") or {}).get("country"))
+    if (paese_golden is None or paese_legale is None
+            or paese_golden != paese_legale):
+        return MOTIVO_SEDE_LEGALE
+    # 3) entita' non ordinarie: enti pubblici/governativi, branch, fondi
+    #    (categoria GLEIF) e Golden su dominio governativo (ca.gov sporco su
+    #    una bacheca municipale -> State of California).
+    if (gleif.get("entity_category") or "GENERAL") != "GENERAL":
+        return MOTIVO_ENTITA_NON_ORDINARIA
+    domini: list[Any] = [stato.get("primary_domain")]
+    for t in stato.get("tenants") or []:
+        domini.extend((t.get("site_domain"), t.get("logo_domain")))
+    if any(_dominio_ente_pubblico(d) for d in domini):
+        return MOTIVO_ENTITA_NON_ORDINARIA
+    return None
 
 
 def esporta_accettati(workdir: Path) -> dict:
@@ -362,6 +449,9 @@ def piano_match(match: Mapping[str, Any], stato: Mapping[str, Any]) -> dict:
         # la riga ESEF entrerebbe (o gia' entra) nel build e i suoi claim
         # (headcount!) si attaccherebbero al Golden: fuori policy
         return {"esito": "salta", "motivo": "lei_in_bilanci"}
+    motivo_guardia = guardie_qualita_nome(match, stato)
+    if motivo_guardia:
+        return {"esito": "salta", "motivo": motivo_guardia}
     conflitti = stato.get("domini_conflitto") or set()
     schede = stato.get("schede_esistenti") or set()
     tenant = None
@@ -425,11 +515,14 @@ def _preload(cur, gids: list[uuid.UUID], leis: list[str]) -> dict:
     """Tutte le letture per i piani, una volta sola. Solo SELECT."""
     stato: dict[str, Any] = {}
     cur.execute("SELECT golden_id::text, canonical_key, lei, founded_date::text, "
-                "hq_country, hq_city FROM companies_golden "
+                "hq_country, hq_city, registry_country, registry_id, primary_domain "
+                "FROM companies_golden "
                 "WHERE golden_id = ANY(%s::uuid[])", (gids,))
     stato["golden"] = {g: {"canonical_key": ck, "lei": l, "founded_date": f,
-                           "hq_country": c, "hq_city": ct}
-                       for g, ck, l, f, c, ct in cur.fetchall()}
+                           "hq_country": c, "hq_city": ct,
+                           "registry_country": rc, "registry_id": ri,
+                           "primary_domain": pd}
+                       for g, ck, l, f, c, ct, rc, ri, pd in cur.fetchall()}
     cur.execute("""
         SELECT m.golden_id::text, a.id::text, a.lei, a.site_domain, a.logo_domain
           FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
@@ -598,10 +691,17 @@ def _stato_match(m: Mapping[str, Any], pre: Mapping[str, Any]) -> dict:
     da `_preload`, solo SELECT)."""
     gid = m["golden_id"]
     g = pre["golden"].get(gid) or {}
+    snap = (m.get("golden") or {})
     return {
         "golden_lei": g.get("lei"), "canonical_key": g.get("canonical_key"),
         "founded_date": g.get("founded_date"),
         "hq_country": g.get("hq_country"), "hq_city": g.get("hq_city"),
+        # guardie di qualita': il live vince, l'export (snapshot) e' il
+        # ripiego — un numero di registro o un dominio visti a export
+        # valgono comunque come «qualsiasi fonte»
+        "registry_country": g.get("registry_country") or snap.get("registry_country"),
+        "registry_id": g.get("registry_id") or snap.get("registry_id"),
+        "primary_domain": g.get("primary_domain") or snap.get("primary_domain"),
         "tenants": pre["tenants"].get(gid, []),
         "domini_membri": pre["domini"].get(gid, []),
         "domini_conflitto": {d for d in

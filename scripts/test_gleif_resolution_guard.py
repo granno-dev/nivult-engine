@@ -16,6 +16,7 @@ Senza DB e senza rete. Copre:
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import json
 import socket
 from pathlib import Path
@@ -267,8 +268,10 @@ def test_overlay_da_piani_solo_applica():
 
 
 def _report_finto(percorso: Path, **override) -> dict:
+    # generato_at relativo a ORA: la guardia dell'eta' (24h) si applica ai
+    # report difettosi sotto, quello buono deve essere accettato sempre
     report = {
-        "generato_at": "2026-12-09T12:00:00+00:00",
+        "generato_at": (dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)).isoformat(),
         "disegno": "nuovo",
         "completo": True,
         "invarianti_zero": True,
