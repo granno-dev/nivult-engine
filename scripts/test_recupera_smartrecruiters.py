@@ -4,9 +4,13 @@ Copre `pezzi()`/`testo_da()`, la costruzione keyset della SELECT e la
 modalita' `--prova` (nessuna scrittura). La regressione del 10/12/2026 era
 la SELECT a LIMIT con riscansione di tutto l'arretrato: il banco aggancia il
 testo della query (clausola keyset + ORDER BY) cosi' il ritorno al vecchio
-piano si vede subito.
+piano si vede subito. Il predicato della query deve combaciare testualmente
+(col normale) col predicato dell'indice parziale 0129: se il planner non
+puo' piu' usare l'indice la lettura rallenta di nuovo. Infine: un
+QueryCanceled (statement_timeout) non deve uccidere il demone.
 """
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -58,12 +62,28 @@ def test_testo_da_sezioni_mancanti_o_malformi():
 
 # ── la SELECT: keyset, niente riscansione ──────────────────────────────────
 
+def _norm(testo: str) -> str:
+    return " ".join(testo.split())
+
+
 def test_select_e_keyset():
     assert "(created_at, id) <" in rs.SQL
     assert "ORDER BY created_at DESC, id DESC" in rs.SQL
     assert "LIMIT %s" in rs.SQL
     # niente OFFSET: il keyset e' l'unico meccanismo di paginazione
     assert "OFFSET" not in rs.SQL
+
+
+def test_predicato_query_uguale_a_indice():
+    # la query deve implicare ALLA LETTERA il predicato dell'indice parziale
+    # (migrations/0129): testo normalizzato identico, cosi' una riscrittura
+    # della SELECT che allontani il planner dall'indice si vede subito
+    assert _norm(rs.PREDICATO_INDICE) in _norm(rs.SQL)
+    migrazione = (Path(__file__).resolve().parents[1] / "migrations"
+                  / "0129_ats_sr_da_leggere_idx.sql").read_text()
+    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_sr_da_leggere_idx" \
+        in migrazione
+    assert _norm(rs.PREDICATO_INDICE) in _norm(migrazione)
 
 
 def test_params_keyset_prima_passata_e_successive():
@@ -124,3 +144,47 @@ def test_timeout_impostati_sulla_connessione(monkeypatch):
     testo = "\n".join(s for s, _ in con.eseguiti)
     assert f"SET statement_timeout = '{rs.STATEMENT_TIMEOUT}'" in testo
     assert f"SET lock_timeout = '{rs.LOCK_TIMEOUT}'" in testo
+
+
+# ── QueryCanceled: il demone aspetta e riprova, non muore ──────────────────
+
+class _ConnQueryCanceled:
+    """Connection finta: le prime N SELECT vanno in QueryCanceled (lo
+    statement_timeout del keyset), poi rispondono con l'arretrato dato.
+    I SET passano sempre."""
+
+    def __init__(self, righe, fallimenti: int):
+        self.righe = righe
+        self.fallimenti = fallimenti
+        self.select_eseguite = 0
+
+    def execute(self, sql, params=None):
+        if sql.lstrip().upper().startswith("SELECT"):
+            self.select_eseguite += 1
+            if self.fallimenti > 0:
+                self.fallimenti -= 1
+                raise rs.psycopg.errors.QueryCanceled(
+                    "canceling statement due to statement timeout")
+        return _Cursore(self.righe)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+@pytest.mark.parametrize("fallimenti", [1, 3])
+def test_query_canceled_attesa_e_riprova(monkeypatch, capsys, fallimenti):
+    con = _ConnQueryCanceled([], fallimenti)
+    attese = []
+    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://nivult@127.0.0.1/nivult_ats")
+    monkeypatch.setattr(rs.psycopg, "connect", lambda dsn, autocommit=True: con)
+    monkeypatch.setattr(rs.time, "sleep", lambda s: attese.append(s))
+    monkeypatch.setattr(sys, "argv", ["recupera_smartrecruiters.py", "--prova",
+                                      "--limite", "10"])
+    # non deve morire: dopo gli N fallimenti riprova e trova l'arretrato vuoto
+    assert rs.main() == 0
+    assert attese == [rs.ATTESA_QUERY_CANCELED] * fallimenti
+    assert con.select_eseguite == fallimenti + 1
+    assert "QueryCanceled" in capsys.readouterr().out
