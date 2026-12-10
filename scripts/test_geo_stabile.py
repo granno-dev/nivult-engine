@@ -143,9 +143,13 @@ def test_runner_con_snapshot_vince_ma_non_azzera(monkeypatch):
         assert (f"CASE WHEN {LOC} THEN COALESCE(EXCLUDED.{col}, ats_jobs.{col})"
                 f" ELSE EXCLUDED.{col} END" in sql)
     # la provenienza segue: a localita' invariata senza risultato del
-    # resolver (geoname NULL) su riga gia' scritta lo stato resta il vecchio
+    # resolver (geoname NULL) su riga gia' RESOLVED CON geoname lo stato
+    # resta il vecchio; una riga mai risolta riceve invece versione/stato/
+    # dq di EXCLUDED (altrimenti resterebbe «pending» per sempre)
     for col in ("geo_status", "geo_snapshot_version", "dq_version"):
         assert (f"CASE WHEN {LOC} AND EXCLUDED.geoname_id IS NULL"
+                f" AND ats_jobs.geo_status = 'resolved'"
+                f" AND ats_jobs.geoname_id IS NOT NULL"
                 f" THEN ats_jobs.{col} ELSE EXCLUDED.{col} END" in sql)
     # il marcatore di dettaglio letto sopravvive al rifetch
     assert "ats_jobs.raw ? 'dettaglio_letto'" in sql
@@ -234,7 +238,7 @@ def _riga(**kw):
     base = {"country": None, "city": None, "state": None,
             "latitude": None, "longitude": None, "geo_da": None,
             "geo_snapshot_version": "pending", "geo_status": "unresolved",
-            "location": None, "geoname_id": None,
+            "location": None, "geoname_id": None, "dq_version": None,
             "raw": {}}
     base.update(kw)
     return base
@@ -270,11 +274,16 @@ def passa_runner(r, paese=None, citta=None, stato="resolved", versione=V,
         r["city"] = citta
         r["geoname_id"] = geoname
     # provenienza: segue il resolver; a localita' invariata senza risultato
-    # (geoname None) la riga gia' resolved resta com'e', stato incluso
+    # (geoname None) la riga gia' resolved CON geoname resta com'e', stato e
+    # dq inclusi; una riga mai risolta (pending, o esito senza geoname come
+    # remote/unresolved) riceve invece versione/stato/dq di EXCLUDED —
+    # mai bloccata a «pending» per sempre (revisione geo-fix3)
     if versione is not None and not (loc_invariata and geoname is None
-                                     and r["geo_status"] == "resolved"):
+                                     and r["geo_status"] == "resolved"
+                                     and r["geoname_id"] is not None):
         r["geo_snapshot_version"] = versione
         r["geo_status"] = stato
+        r["dq_version"] = "3A.1"
     return r
 
 
@@ -481,6 +490,34 @@ def test_caso_localita_invariata_senza_risultato_riga_resolved_resta():
     r = passa_runner(r, paese=None, citta=None, stato="unresolved",
                      geoname=None)
     assert r == prima
+
+
+# ── revisione geo-fix3 (10/12/2026): la non-azzeratura vale solo su riga ──
+# ── gia' resolved con geoname; una riga mai risolta non resta «pending» ────
+
+def test_caso_localita_invariata_senza_risultato_riga_mai_risolta_si_aggiorna():
+    # regressione di revisione: con il CASE senza il predicato «riga gia'
+    # resolved», una riga mai risolta (pending/dq NULL, o esito senza
+    # geoname come remote/unresolved) NON riceveva mai versione/stato/dq
+    # nuovi e restava «pending» per sempre — su main, con resolver, vinceva
+    # EXCLUDED. Ora versione/stato/dq diventano quelli di EXCLUDED.
+    r = _riga(location="Narre Warren, VIC")
+    # primo passaggio: il resolver non trova la citta' (unresolved, geoname None)
+    r = passa_runner(r, paese="AU", citta=None, stato="unresolved",
+                     geoname=None)
+    assert r["geo_snapshot_version"] == V    # non resta 'pending'
+    assert r["geo_status"] == "unresolved"   # stato di EXCLUDED
+    assert r["dq_version"] == "3A.1"         # dq di EXCLUDED
+    # esito remoto (senza geoname per costruzione): la riga si sblocca uguale
+    r2 = _riga(location="Remote EMEA")
+    r2 = passa_runner(r2, paese=None, citta=None, stato="remote",
+                      geoname=None)
+    assert r2["geo_snapshot_version"] == V and r2["geo_status"] == "remote"
+    assert r2["dq_version"] == "3A.1"
+    # il passaggio seguente con evidenza risolve come prima
+    r = passa_runner(r, paese="AU", citta="Narre Warren", stato="resolved",
+                     geoname=2157639)
+    assert r["city"] == "Narre Warren" and r["geo_status"] == "resolved"
 
 
 def test_caso_smartrecruiters_dettaglio_letto_e_localita_cambiata():

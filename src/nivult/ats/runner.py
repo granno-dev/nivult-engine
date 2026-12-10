@@ -365,12 +365,19 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
         # localita' invariata senza risultato (EXCLUDED.geoname_id IS NULL):
         # riscrivere 'unresolved' sopra una riga gia' resolved lascerebbe
         # geoname/city vecchi con provenienza persa (riga incoerente), quindi
-        # lo stato resta quello vecchio. Il resolver e' deterministico a
-        # parita' di evidenza e snapshot (sqlite immutable), quindi il caso
-        # e' solo snapshot nuovo o evidenza diversa: il CASE lo copre comunque.
+        # lo stato resta quello vecchio — MA solo se la riga e' davvero gia'
+        # resolved con geoname: una riga mai risolta (pending/dq NULL o esito
+        # solo-paese/remote/unresolved) deve ricevere versione/stato/dq di
+        # EXCLUDED, altrimenti resterebbe «pending» per sempre (regressione
+        # rispetto a main, dove con resolver vinceva EXCLUDED). Il resolver
+        # e' deterministico a parita' di evidenza e snapshot (sqlite
+        # immutable), quindi il caso e' solo snapshot nuovo o evidenza
+        # diversa: il CASE lo copre comunque.
         if resolver is None:
             return _geoc(col)
         return (f"CASE WHEN {loc_invariata} AND EXCLUDED.geoname_id IS NULL"
+                f" AND ats_jobs.geo_status = 'resolved'"
+                f" AND ats_jobs.geoname_id IS NOT NULL"
                 f" THEN ats_jobs.{col} ELSE EXCLUDED.{col} END")
 
     with conn.cursor() as cur:
