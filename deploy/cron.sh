@@ -281,6 +281,40 @@ OBSOLETE=$(cat <<'EOF'
 # temporanei): ora e' deploy/rete-aggiorna.sh, che esce subito se la
 # catena dell'export gira ancora (guardia pgrep a monte del lock).
 30 14 * * * cd /opt/nivult/engine && export AGG_THREADS=1 AGG_MEMORIA=4GB API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb && flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock .venv/bin/python -m nivult.api_clienti.aggiorna >> /var/log/nivult-api-clienti.log 2>&1
+# 10/12/2026 — frammenti-commento di vecchie generazioni di RIGHE, accumulati
+# nella sezione «altrui» dai giri precedenti (i commenti non contengono
+# '/opt/nivult/' e prima del filtro per RIGHE/OBSOLETE se ne conservava una
+# copia a ogni installazione). Testo esatto, preso dal crontab reale: una
+# sola installazione li toglie e non tornano piu'.
+# Dopo i due passi che scrivono i domini (06:30 e 08:15): azzera i domini
+# rivendicati da 10+ aziende diverse — sono di fornitori, non di datori (19/09/2026).
+# le schede azienda si ricostruiscono ogni notte, prima dell export delle 05:45: dal 19 al 20/09 erano ferme e 24.000 domini non arrivavano nel prodotto
+# mai dal Postgres di produzione. Sul volume dedicato (23/09/2026: il
+# disco di root non regge il file da 15 GB + il ciclo notturno).
+# ALLE 07:40, non alle 05:55 (26/09/2026): l'export delle 05:45 finisce
+# alle 07:17-07:21 misurati, quindi il builder delle 05:55 fotografava
+# l'export di IERI e l'API serviva dati vecchi di 30 ore. Ora parte a
+# export completato e la pagina /v1 serve la mattina stessa.
+# a 2.000 righe. Il retention di notte lo cancella: questa riga lo rifa'.
+# il lettore tiene il file vecchio fino alla prima query: un riavvio mattutino rilascia i ~20 GB dell\x27inode sostituito (03/10/2026)
+# E se l'export sfora (07:58 il 29/09/2026, cresce coi dati) il builder
+# ASPETTA il file di oggi fino a 60 minuti invece di costruire con le
+# tabelle vuote — e se manca del tutto tiene il db di ieri.
+# le pagine SEO della vetrina (11/10/2026): numeri vivi dal DB ATS, letti
+# DOPO che l'ATS delle 02:30 ha scaricato; non dipendono dai file di
+# export. Il lastmod delle sitemap e' il max(fetched_at) reale, non la
+# data di build: Google lo confronta col contenuto, e una freschezza
+# finta si paga. Query leggere (4 SELECT per piattaforma).
+# L'orario operativo e' 13:30, DOPO gli export: alle 05:55 il builder
+# fotografava l'export di IERI e l'API serviva dati vecchi di 30 ore.
+# Un thread e 2 GB: il motore riversa sul volume invece di chiedere RAM
+# per ogni thread sulle righe JSONL piu' grandi.
+# export DuckDB. Il lastmod segue content_updated_at, non la data di build.
+# Dopo il builder delle 13:30: prima archiviazione protetta, poi retention.
+# fermo a ieri tutto il giorno. Se la catena ha gia' costruito dagli export
+# di oggi, la guardia «gia' aggiornato» in aggiorna.py esce in secondi
+# senza riscrivere 70 GB; se la catena e' ancora in corso il flock
+# condiviso fa attendere il turno, e poi la guardia salta.
 EOF
 )
 
