@@ -46,6 +46,8 @@ class RispostaFinta:
         self.controllata = True
 
     def json(self):
+        if isinstance(self.payload, Exception):
+            raise self.payload
         return self.payload
 
 
@@ -83,17 +85,66 @@ def prova_telegram() -> None:
     risposta = RispostaFinta()
     with mock.patch.object(canarino.httpx, "post", return_value=risposta) as post:
         canarino.telegram("token-sintetico", "chat-sintetica", "prova")
-    check("Telegram verifica lo status HTTP", risposta.controllata)
+    check("Telegram verifica lo status HTTP", risposta.status_code == 200)
     check("Telegram usa il canale atteso", post.call_count == 1)
 
     with mock.patch.object(canarino.httpx, "post",
                            return_value=RispostaFinta({"ok": False})):
         try:
             canarino.telegram("token-sintetico", "chat-sintetica", "prova")
-        except RuntimeError:
-            check("payload Telegram negativo rifiutato", True)
+        except RuntimeError as exc:
+            check("payload Telegram negativo rifiutato", "HTTP 200" in str(exc))
         else:
             check("payload Telegram negativo rifiutato", False)
+
+    errore_400 = RispostaFinta(
+        {"ok": False, "error_code": 400,
+         "description": "Bad Request: can't parse entities: Unsupported start tag"},
+        status_code=400)
+    with mock.patch.object(canarino.httpx, "post", return_value=errore_400):
+        try:
+            canarino.telegram("token-sintetico", "chat-sintetica", "<24h")
+        except RuntimeError as exc:
+            check("errore 400 riporta codice HTTP e descrizione Telegram",
+                  "HTTP 400" in str(exc) and "can't parse entities" in str(exc))
+        else:
+            check("errore 400 riporta codice HTTP e descrizione Telegram", False)
+
+    non_json = RispostaFinta(ValueError("no json"), status_code=502)
+    with mock.patch.object(canarino.httpx, "post", return_value=non_json):
+        try:
+            canarino.telegram("token-sintetico", "chat-sintetica", "prova")
+        except RuntimeError as exc:
+            check("risposta non JSON riporta comunque il codice HTTP",
+                  str(exc) == "HTTP 502")
+        else:
+            check("risposta non JSON riporta comunque il codice HTTP", False)
+
+
+def prova_componi_messaggio() -> None:
+    testo = canarino.componi_messaggio(
+        ["disco < 80% & load > 2"],
+        ["ultima scrittura (1.0h fa, <24h)", "copertura >=10.0%"], False)
+    check("messaggio canarino escapa <, > e & in allarmi e note",
+          "disco &lt; 80% &amp; load &gt; 2" in testo
+          and "(1.0h fa, &lt;24h)" in testo and "copertura &gt;=10.0%" in testo
+          and "<24h" not in testo)
+    check("messaggio canarino mantiene i tag HTML propri",
+          testo.count("<b>") == testo.count("</b>") == 1
+          and testo.count("<i>") == testo.count("</i>") == 1)
+
+    lungo = canarino.componi_messaggio(
+        [f"allarme {i} " + "x" * 300 for i in range(30)],
+        [f"nota {i} " + "y" * 300 for i in range(30)], False)
+    check("messaggio canarino lungo resta sotto 4096 caratteri",
+          len(lungo) <= canarino.LIMITE_TELEGRAM)
+    check("messaggio canarino lungo non lascia tag <i> aperti ne' entita' troncate",
+          lungo.count("<i>") == lungo.count("</i>") == 1
+          and lungo.endswith("</i>") and "&" not in lungo)
+
+    lunedi = canarino.componi_messaggio([], ["tutto <ok> & stabile"] * 40, True)
+    check("riepilogo del lunedi' escapa e resta entro il limite",
+          len(lunedi) <= canarino.LIMITE_TELEGRAM and "&lt;ok&gt; &amp; stabile" in lunedi)
 
 
 def prova_no_notify() -> None:
@@ -130,6 +181,23 @@ def prova_fallimento_notifica() -> None:
         esito = canarino.main([])
     check("notifica fallita restituisce errore", esito == 1 and invio.call_count == 1)
     check("errore notifica non rivela il token", "token-riservato-test" not in stderr.getvalue())
+    check("errore notifica riporta il motivo ripulito dal token",
+          "invio notifica Telegram fallito" in stderr.getvalue()
+          and "***" in stderr.getvalue())
+
+    with (mock.patch.object(canarino, "env_di", return_value=env),
+          mock.patch.object(canarino, "prova", side_effect=_allarme),
+          mock.patch.object(canarino.psycopg, "connect", return_value=ConnessioneFinta()),
+          mock.patch.object(canarino.httpx, "post",
+                            side_effect=canarino.httpx.ConnectError(
+                                "https://api.telegram.org/bottoken-riservato-test/sendMessage")),
+          contextlib.redirect_stdout(io.StringIO()),
+          contextlib.redirect_stderr(io.StringIO()) as stderr_rete):
+        esito = canarino.main([])
+    check("errore di rete con URL nel messaggio non rivela mai il token",
+          esito == 1 and "token-riservato-test" not in stderr_rete.getvalue()
+          and "ConnectError" not in stderr_rete.getvalue()
+          and "***" in stderr_rete.getvalue())
 
     with (mock.patch.object(canarino, "env_di", return_value=env),
           mock.patch.object(canarino, "prova", side_effect=_allarme),
@@ -598,6 +666,7 @@ def prova_ruoli() -> None:
 
 def main() -> int:
     prova_telegram()
+    prova_componi_messaggio()
     prova_no_notify()
     prova_fallimento_notifica()
     prova_cron()

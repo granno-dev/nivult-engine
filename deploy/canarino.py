@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import html
 import json
 import math
 import os
@@ -53,6 +54,7 @@ SEGNALAZIONE_REPLICA = Path("/opt/nivult/canarino-replica-segnalata")
 LOG_ARCHIVIO_N5 = Path("/var/log/nivult-archivio.log")
 ORE_MAX_BACKUP = 26
 ORE_MAX_N5 = 36
+LIMITE_TELEGRAM = 4096
 RUOLI_CON_LOGIN = ("nivult_app", "nivult_migrator", "nivult_api_lettura",
                    "nivult_opensearch_sync", "mavult_app")
 ALLARMI: list[str] = []
@@ -281,7 +283,7 @@ def check_backup() -> None:
     if not stato.exists():
         allarme("backup-state mancante")
         return
-    parti = stato.read_text().split("\t")
+    parti = stato.read_text().strip().split("\t")
     quando = datetime.fromisoformat(parti[1].strip()) if len(parti) > 1 else None
     if parti[0].strip() != "ok" or not quando or \
             quando < datetime.now(UTC) - timedelta(hours=ORE_MAX_BACKUP):
@@ -554,14 +556,61 @@ def check_technographics(env_niv: dict) -> None:
             nota(testo)
 
 
+def _esc(testo: str) -> str:
+    return html.escape(testo, quote=False)
+
+
+def componi_messaggio(allarmi: list[str], note: list[str], lunedi: bool) -> str:
+    """HTML valido per Telegram: ogni voce e' escaped (<24h rompeva il 400)
+    e il totale resta sotto i 4096 caratteri senza tagliare tag o entita'."""
+    if allarmi:
+        testa = "🚨 <b>Canarino Nivult/Mavult</b>\n\n"
+        voci = [f"• {_esc(a)}" for a in allarmi]
+        note_finali = note
+    else:
+        testa = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
+                 "API, B2B, campioni, servizi, digest, ruoli, backup, replica, N5, "
+                 "pre-scorer, risorse, technographics.\n\n")
+        voci = [f"• {_esc(n)}" for n in note]
+        note_finali = []
+    testo = testa
+    for i, voce in enumerate(voci):
+        pezzo = voce if i == 0 else "\n" + voce
+        if len(testo) + len(pezzo) > LIMITE_TELEGRAM - 300:
+            testo += f"\n• … altri {len(voci) - i} elementi omessi"
+            break
+        testo += pezzo
+    if note_finali:
+        escaped = [_esc(n) for n in note_finali]
+        incluse: list[str] = []
+        for n in escaped:
+            coda = " · …" if len(incluse) < len(escaped) - 1 else ""
+            prova = "\n\n<i>" + " · ".join([*incluse, n]) + coda + "</i>"
+            if len(testo) + len(prova) > LIMITE_TELEGRAM:
+                break
+            incluse.append(n)
+        if incluse:
+            if len(incluse) < len(escaped):
+                incluse.append("…")
+            testo += "\n\n<i>" + " · ".join(incluse) + "</i>"
+        else:
+            testo += "\n\n<i>… note omesse per lunghezza</i>"
+    return testo
+
+
 def telegram(token: str, chat_id: str, testo: str) -> None:
     r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage",
                    json={"chat_id": chat_id, "text": testo,
                          "parse_mode": "HTML", "disable_web_page_preview": True},
                    timeout=15)
-    r.raise_for_status()
-    if r.json().get("ok") is not True:
-        raise RuntimeError("Telegram non ha confermato l'invio")
+    try:
+        dati = r.json()
+    except Exception:  # noqa: BLE001
+        dati = {}
+    desc = str(dati.get("description") or "")[:200] if isinstance(dati, dict) else ""
+    if r.status_code != 200 or not isinstance(dati, dict) or dati.get("ok") is not True:
+        dettaglio = f"HTTP {r.status_code}" + (f": {desc}" if desc else "")
+        raise RuntimeError(dettaglio)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -603,15 +652,7 @@ def main(argv: list[str] | None = None) -> int:
     if not ALLARMI and not lunedi:
         return 0  # silenzio verificato: e' la risposta giusta
 
-    if ALLARMI:
-        testo = ("🚨 <b>Canarino Nivult/Mavult</b>\n\n" +
-                 "\n".join(f"• {a}" for a in ALLARMI))
-        if NOTE:
-            testo += "\n\n<i>" + " · ".join(NOTE) + "</i>"
-    else:
-        testo = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, ruoli, backup, replica, N5, "
-                 "pre-scorer, risorse, technographics.\n\n" + "\n".join(f"• {n}" for n in NOTE))
+    testo = componi_messaggio(ALLARMI, NOTE, lunedi)
 
     token = env_niv.get("TELEGRAM_BOT_TOKEN", "")
     if not token:
@@ -628,8 +669,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         telegram(token, chat, testo)
-    except Exception:  # noqa: BLE001 — l'eccezione HTTP contiene l'URL col token
-        print("Canarino: invio notifica Telegram fallito", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — l'eccezione HTTP contiene l'URL col token
+        motivo = str(exc).replace(token, "***")
+        print(f"Canarino: invio notifica Telegram fallito ({motivo[:250]})", file=sys.stderr)
         return 1
     return 1 if ALLARMI else 0
 
