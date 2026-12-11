@@ -145,6 +145,41 @@ def test_prova_non_scrive(monkeypatch, tmp_path, capsys):
     assert "niente altro da recuperare" in capsys.readouterr().out
 
 
+def test_pagina_con_righe_a_quattro_colonne(monkeypatch, capsys):
+    # la SELECT keyset restituisce (id, url, slug, created_at): il 18/12/2026
+    # il demone moriva perche' il loop spacchettava 3 valori. Una riga con
+    # url nullo esercita unpacking + conteggio 'saltate' senza toccare la rete.
+    class _ConnPagina:
+        def __init__(self, righe):
+            self.pagina = [righe, []]
+            self.select = 0
+
+        def execute(self, sql, params=None):
+            if sql.lstrip().upper().startswith("SELECT"):
+                self.select += 1
+                return _Cursore(self.pagina[0] if self.select == 1
+                                else self.pagina[1])
+            return _Cursore([])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    riga = ("abcdefab-1234-5678-9abc-def012345678", None, None,
+            "2026-12-01T00:00:00+00:00")
+    con = _ConnPagina([riga])
+    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://nivult@127.0.0.1/nivult_ats")
+    monkeypatch.setattr(rs.psycopg, "connect", lambda dsn, autocommit=True: con)
+    monkeypatch.setattr(sys, "argv", ["recupera_smartrecruiters.py", "--prova",
+                                      "--limite", "5"])
+    assert rs.main() == 0
+    out = capsys.readouterr().out
+    assert "saltate 1" in out
+    assert "niente altro da recuperare" in out
+
+
 def test_timeout_impostati_sulla_connessione(monkeypatch):
     con = _Conn([])
     monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://nivult@127.0.0.1/nivult_ats")

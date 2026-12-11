@@ -144,7 +144,9 @@ def main() -> int:
                 time.sleep(300); continue
             ultima = (righe[-1][3], righe[-1][0])
             def una(r):
-                jid, url, slug = r
+                # la SELECT keyset restituisce 4 colonne (id, url, slug,
+                # created_at): created_at serve al cursore del lotto successivo
+                jid, url, slug, _creata = r
                 azienda, pid = pezzi(url, slug)
                 if not azienda or not pid: return jid, None, "url"
                 try:
