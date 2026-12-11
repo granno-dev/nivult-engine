@@ -49,13 +49,22 @@ Regole della fase B (decisioni del capocantiere, 08/12/2026):
    d. dominio non corrobora (STOP QC 11/12/2026): sempre sui T4 (omonimi,
       2-4 LEI candidati) e sui T2 il cui nome agganciato — tolti forma
       giuridica e stopword — e' un token solo. La SLD del dominio del
-      Golden deve «parlare» col nome agganciato: contenerne un token >= 4,
-      esserne contenuta nel nome compattato, o iniziarne l'acronimo delle
+      Golden deve «parlare» col nome agganciato: contenerne un token >= 4
+      NON generico (TOKEN_GENERICI_NOME), esserne contenuta nel nome
+      compattato (SLD >= 5 e non generica), o iniziarne l'acronimo delle
       iniziali (>= 3). Golden senza dominio -> escluso. Un nome generico
       monoparola agganciato per omonimia a un'entita' GLEIF senza alcun
       legame col dominio del Golden — «Connect» (mheducation.com, McGraw
-      Hill) -> Connect Holding LLC — e' il difetto che questa guardia
-      intercetta. Solo restrittiva: non puo' aggiungere match.
+      Hill) -> Connect Holding LLC — e un suffisso condiviso come
+      «bank.in» su «HDFC BANK» sono i difetti che questa guardia
+      intercetta;
+   e. ex ragione sociale (STOP QC 11/12/2026, seconda stretta): se il
+      match T2/T4 e' su un altro nome (`match_su=other`) di tipo
+      `PREVIOUS_LEGAL_NAME`, il dominio del Golden deve corroborare anche
+      il nome legale ATTUALE (stessa funzione e regole di d); altrimenti
+      escluso con `ex_nome_non_corrobora` (Seokratie -> Dziki Investment,
+      Harklinikken -> MH-Investment, Boardtalk -> AB SoLiamo).
+      Entrambe le stretta 2 sono solo restrittive: non aggiungono match.
 
 Il canale durevole NON e' una scrittura diretta su companies_golden ne' su
 company_claims: il build notturno (company_shadow -> company_outcore)
@@ -97,8 +106,10 @@ paracadute (ROLLBACK.md nella directory di backup).
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import hashlib
+import io
 import json
 import logging
 import random
@@ -106,6 +117,7 @@ import re
 import resource
 import time
 import uuid
+import zipfile
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from pathlib import Path
@@ -131,6 +143,7 @@ from nivult.domain_guard import inspect_domain
 log = logging.getLogger("nivult.ats.gleif_merge")
 
 EXPORT_NOME = "export-accettati.jsonl"
+ZIP_GLEIF_NOME = "gleif-lei2.csv.zip"
 REPORT_PROVA_NOME = "prova-risoluzione-report.json"
 ESCLUSI_PROVA_NOME = "esclusi-risoluzione.jsonl"
 TIER_AMMESSI = ("T1", "T2", "T4")
@@ -147,6 +160,7 @@ MOTIVO_GOLDIA_REGISTRATO = "golden_gia_registrato"
 MOTIVO_SEDE_LEGALE = "sede_legale_non_coincide"
 MOTIVO_ENTITA_NON_ORDINARIA = "entita_non_ordinaria"
 MOTIVO_DOMINIO_NON_CORROBORA = "dominio_non_corrobora"
+MOTIVO_EX_NOME_NON_CORROBORA = "ex_nome_non_corrobora"
 # Categorie GLEIF (Entity.EntityCategory, gia' in staging) escluse dal match
 # per nome: enti pubblici/governativi, branch, fondi, ...
 CATEGORIE_ESCLUSE_NOME = frozenset({
@@ -255,9 +269,37 @@ STOPWORDS_NOME = frozenset({
     "van", "von", "und", "en", "et", "y", "le", "la", "les", "el", "los",
     "las",
 })
-# Soglie della guardia «dominio non corrobora»: token significativo del
-# nome, SLD contenuta nel nome compattato, acronimo delle iniziali.
+# Token generici che NON valgono come prova di identita' fra nome e
+# dominio (STOP QC 11/12/2026, seconda stretta: «bank.in» e' il suffisso
+# condiviso delle banche indiane — tmb.bank.in, hdfc.bank.in — e «bank»
+# in «HDFC BANK» non corrobora Tmb -> HDFC BANK). Forme giuridiche e
+# stopword non si duplicano qui: sono gia' tolte a monte da `_norm` e da
+# `tokens_nome_agganciato` (STOPWORDS_NOME).
+TOKEN_GENERICI_NOME = frozenset({
+    "bank", "banque", "banca",
+    "group", "gruppe", "holding", "holdings",
+    "international", "global", "capital", "media",
+    "service", "services", "solutions", "systems",
+    "tech", "technology", "technologies",
+    "consulting", "partners", "industries", "management",
+    "finance", "financial", "energy", "digital", "software", "labs",
+    "first", "national", "american", "united", "trust",
+    "invest", "investment", "investments",
+    "insurance", "credit", "union", "company", "corporation",
+})
+# Precedenza fra i tipi GLEIF quando lo stesso (lei, name_norm) compare
+# piu' volte fra gli altri nomi: vincono i nomi d'uso/attuali sui previous.
+PRECEDENZA_TIPO_ALTRO = {
+    "TRADING_OR_OPERATING_NAME": 0,
+    "ALTERNATIVE_LANGUAGE_LEGAL_NAME": 1,
+    "PREFERRED_ASCII_TRANSLITERATED_LEGAL_NAME": 2,
+    "AUTO_ASCII_TRANSLITERATED_LEGAL_NAME": 3,
+    "PREVIOUS_LEGAL_NAME": 4,
+}
+# Soglie della guardia «dominio non corrobora»: token distintivo del nome,
+# SLD contenuta nel nome compattato (>= 5 e non generica), acronimo (>= 3).
 MIN_TOKEN_DOMINIO = 4
+MIN_SLD_COMPATTATO = 5
 MIN_ACRONIMO_DOMINIO = 3
 
 
@@ -287,12 +329,15 @@ def etichetta_sld_dominio(dominio: Any) -> str | None:
 
 
 def dominio_corrobora_nome(sld: str, tokens: list[str]) -> bool:
-    """La SLD «parla» col nome agganciato: ne contiene un token >= 4, o il
-    nome compattato la contiene (SLD >= 4 caratteri), o la SLD inizia con
-    l'acronimo delle iniziali del nome (>= 3 lettere)."""
-    if any(len(t) >= MIN_TOKEN_DOMINIO and t in sld for t in tokens):
+    """La SLD «parla» col nome senza usare token generici come prova: ne
+    contiene un token distintivo >= 4, oppure (SLD >= 5 e non generica) e'
+    contenuta nel nome compattato, oppure la SLD inizia con l'acronimo
+    delle iniziali del nome (>= 3 lettere, clausola invariata)."""
+    if any(len(t) >= MIN_TOKEN_DOMINIO and t not in TOKEN_GENERICI_NOME
+           and t in sld for t in tokens):
         return True
-    if len(sld) >= MIN_TOKEN_DOMINIO and sld in "".join(tokens):
+    if (len(sld) >= MIN_SLD_COMPATTATO and sld not in TOKEN_GENERICI_NOME
+            and sld in "".join(tokens)):
         return True
     acronimo = "".join(t[0] for t in tokens)
     return len(acronimo) >= MIN_ACRONIMO_DOMINIO and sld.startswith(acronimo)
@@ -344,13 +389,27 @@ def guardie_qualita_nome(match: Mapping[str, Any],
     #    generico monoparola agganciato per omonimia a un'entita' GLEIF
     #    omonima senza legame col dominio del Golden (Connect su
     #    mheducation.com -> Connect Holding LLC) deve essere corroborato
-    #    dalla SLD del dominio del Golden. Golden senza dominio: escluso.
+    #    dalla SLD del dominio del Golden. I token generici
+    #    (TOKEN_GENERICI_NOME: «bank» su bank.in, «software», «group», ...)
+    #    non valgono come prova. Golden senza dominio: escluso.
+    #    4b) match su ex ragione sociale (`match_su=other` con tipo
+    #    `PREVIOUS_LEGAL_NAME`, qualunque tier per nome T2/T4): il nome di
+    #    oggi puo' non c'entrare piu' col Golden (Seokratie -> Dziki
+    #    Investment): il dominio deve corroborare anche il nome legale
+    #    ATTUALE, altrimenti `ex_nome_non_corrobora`. Solo restrittiva: si
+    #    somma al controllo sul nome agganciato, non lo sostituisce.
     if guardia_dominio:
-        tokens = tokens_nome_agganciato((match.get("evidence") or {}).get("nome"))
-        if match.get("tier") == "T4" or len(tokens) <= 1:
-            sld = etichetta_sld_dominio(stato.get("primary_domain"))
-            if sld is None or not dominio_corrobora_nome(sld, tokens):
-                return MOTIVO_DOMINIO_NON_CORROBORA
+        ev = match.get("evidence") or {}
+        tokens = tokens_nome_agganciato(ev.get("nome"))
+        sld = etichetta_sld_dominio(stato.get("primary_domain"))
+        if (match.get("tier") == "T4" or len(tokens) <= 1) and (
+                sld is None or not dominio_corrobora_nome(sld, tokens)):
+            return MOTIVO_DOMINIO_NON_CORROBORA
+        if (ev.get("match_su") == "other"
+                and ev.get("tipo_altro_nome") == "PREVIOUS_LEGAL_NAME"):
+            tokens_attuali = tokens_nome_agganciato(gleif.get("legal_name"))
+            if sld is None or not dominio_corrobora_nome(sld, tokens_attuali):
+                return MOTIVO_EX_NOME_NON_CORROBORA
     return None
 
 
@@ -393,9 +452,68 @@ def esporta_accettati(workdir: Path) -> dict:
     return meta
 
 
+def _arricchisci_match_su(workdir: Path, righe: list[dict]) -> None:
+    """Popola `evidence['match_su']` ('legal'/'other') e, per i match su
+    altro nome, `evidence['tipo_altro_nome']` leggendo in streaming le
+    colonne `.type` di OtherEntityNames dallo zip GLEIF del workdir,
+    ristretto ai LEI dell'export (mai l'intera tabella nomi in memoria).
+    Senza zip (banchi sintetici) lascia `evidence` invariato."""
+    bersaglio = [r for r in righe
+                 if r.get("tier") != "T1" and (r.get("evidence") or {}).get("nome")]
+    archivio = workdir / ZIP_GLEIF_NOME
+    if not bersaglio or not archivio.is_file():
+        return
+    from nivult.ats.gleif_bulk import norm_nome_gleif  # import locale: modulo leggero
+
+    da_verificare: dict[str, set[str]] = defaultdict(set)
+    for r in bersaglio:
+        ev = r["evidence"]
+        if norm_nome_gleif((r.get("gleif") or {}).get("legal_name")) == ev["nome"]:
+            ev["match_su"] = "legal"
+        else:
+            da_verificare[r["lei"]].add(ev["nome"])
+    if not da_verificare:
+        return
+    tipi: dict[tuple[str, str], str] = {}
+    with zipfile.ZipFile(archivio) as zf:
+        nome_csv = next(n for n in zf.namelist() if n.lower().endswith(".csv"))
+        with zf.open(nome_csv) as grezzo, \
+                io.TextIOWrapper(grezzo, encoding="utf-8-sig", errors="replace") as testo:
+            lettore = csv.reader(testo)
+            header = next(lettore)
+            coppie = [(header.index(c[:-len(".type")]), i)
+                      for i, c in enumerate(header)
+                      if c.endswith(".type") and "OtherEntityName" in c]
+            for riga in lettore:
+                if riga[0] not in da_verificare:
+                    continue
+                attesi = da_verificare[riga[0]]
+                for i_val, i_tipo in coppie:
+                    if i_val >= len(riga) or not riga[i_val].strip():
+                        continue
+                    nome_norm = norm_nome_gleif(riga[i_val])
+                    if nome_norm not in attesi:
+                        continue
+                    tipo = riga[i_tipo].strip() if i_tipo < len(riga) else ""
+                    chiave = (riga[0], nome_norm)
+                    if (PRECEDENZA_TIPO_ALTRO.get(tipo, 9)
+                            < PRECEDENZA_TIPO_ALTRO.get(tipi.get(chiave, ""), 9)):
+                        tipi[chiave] = tipo
+    for r in bersaglio:
+        ev = r["evidence"]
+        if ev.get("match_su") == "legal":
+            continue
+        ev["match_su"] = "other"
+        tipo = tipi.get((r["lei"], ev["nome"]))
+        if tipo:
+            ev["tipo_altro_nome"] = tipo
+
+
 def carica_export(percorso: Path) -> list[dict]:
     with percorso.open(encoding="utf-8") as f:
-        return [json.loads(riga) for riga in f if riga.strip()]
+        righe = [json.loads(riga) for riga in f if riga.strip()]
+    _arricchisci_match_su(percorso.parent, righe)
+    return righe
 
 
 def _blocco_sede(gleif: Mapping[str, Any]) -> tuple[Mapping[str, Any], str]:
