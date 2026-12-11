@@ -1,4 +1,3 @@
-# non ancora in uso: la keyset va in timeout, vedi nota 10/12
 """Recupera il TESTO delle offerte SmartRecruiters dall'interfaccia ufficiale.
 
 Perche': 327.707 offerte attive SmartRecruiters non hanno descrizione e non sono mai
@@ -9,12 +8,14 @@ contratto, livello e indicatore di remoto.
 FRENO SULLO SPAZIO: su Hetzner restano pochi GB liberi. Prima di ogni lotto si controlla
 lo spazio e sotto MIN_GB_LIBERI ci si ferma. Gira su Hetzner (mai dall'IP di casa).
 
-Non ancora in uso: deploy/recupera-testi.sh usa /opt/nivult/recupera_smartrecruiters.py.
-La lettura e' a keyset su (created_at, id) — ogni lotto riparte da dove
-e' arrivato il precedente, niente riscansioni dall'inizio — con statement_timeout
-e lock_timeout sulla connessione e autocommit: nessuna transazione aperta, nessun
-AccessShareLock tenuto durante il lavoro (10/12/2026: la vecchia SELECT col
-LIMIT + riscansione duro' 20+ minuti e blocco' una migrazione).
+deploy/recupera-testi.sh punta a questo script. La lettura e' a keyset su
+(created_at, id) — ogni lotto riparte da dove e' arrivato il precedente,
+niente riscansioni dall'inizio — con statement_timeout e lock_timeout sulla
+connessione e autocommit: nessuna transazione aperta, nessun AccessShareLock
+tenuto durante il lavoro (10/12/2026: la vecchia SELECT col LIMIT +
+riscansione duro' 20+ minuti e blocco' una migrazione). Se la SELECT va in
+QueryCanceled (statement_timeout) il demone aspetta 300 s e riprova:
+non muore, non gira a vuoto in crash-loop.
 
 Le righe lette (con esito o con errore/assente) vengono marcate
 `raw.dettaglio_letto`: non si rileggono, non si riallacciano all'infinito.
@@ -44,15 +45,26 @@ SEZIONI = ("companyDescription", "jobDescription", "qualifications", "additional
 # cursore NULL (si parte dalla piu' recente). ORDER BY ... DESC, id DESC e
 # (created_at, id) < (cursore) sono la coppia keyset standard per l'ordine
 # discendente: nessun OFFSET, nessun sort dell'arretrato intero.
+# Il predicato deve combaciare ALLA LETTERA (testualmente, a parita' di
+# normalizzazione) col WHERE dell'indice parziale
+# migrations/0129_ats_sr_da_leggere_idx.sql: se anche solo l'ordine dei
+# termini divergesse la query implicherebbe comunque l'indice, ma il banco
+# tiene i due testi agganciati cosi' una riscrittura della SELECT che
+# allontani il planner dal nuovo indice si vede subito.
+PREDICATO_INDICE = ("expired_at IS NULL AND platform_id = 'smartrecruiters' "
+                    "AND NOT (raw ? 'dettaglio_letto')")
+
 SQL = """
 SELECT id, url, slug, created_at FROM ats_jobs
- WHERE platform_id = 'smartrecruiters' AND expired_at IS NULL
+ WHERE expired_at IS NULL AND platform_id = 'smartrecruiters'
    AND NOT (raw ? 'dettaglio_letto')
    AND length(coalesce(raw->>'description','')) < 300
    AND (%s::timestamptz IS NULL OR (created_at, id) < (%s::timestamptz, %s::uuid))
  ORDER BY created_at DESC, id DESC
  LIMIT %s
 """
+
+ATTESA_QUERY_CANCELED = 300
 
 STATEMENT_TIMEOUT = "60s"
 LOCK_TIMEOUT = "5s"
@@ -104,8 +116,18 @@ def main() -> int:
         while st["viste"] < a.limite:
             if liberi_gb() < MIN_GB_LIBERI:
                 print(f"FRENO: spazio libero {liberi_gb():.2f} GB sotto la soglia, mi fermo", flush=True); break
-            righe = c.execute(SQL, params_keyset(
-                ultima, min(500, a.limite - st["viste"]))).fetchall()
+            try:
+                righe = c.execute(SQL, params_keyset(
+                    ultima, min(500, a.limite - st["viste"]))).fetchall()
+            except psycopg.errors.QueryCanceled:
+                # statement_timeout della SELECT keyset (carico sul DB o
+                # transazione vecchia): autocommit, la connessione sopravvive.
+                # Il demone aspetta e riprova dallo stesso cursore: niente
+                # morte, niente crash-loop.
+                print(f"SELECT keyset in timeout (QueryCanceled): attesa "
+                      f"{ATTESA_QUERY_CANCELED}s e riprovo", flush=True)
+                time.sleep(ATTESA_QUERY_CANCELED)
+                continue
             if not righe:
                 ultima = None
                 if not a.continuo: print("niente altro da recuperare", flush=True); break
