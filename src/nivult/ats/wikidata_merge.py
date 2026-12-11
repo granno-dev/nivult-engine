@@ -292,17 +292,17 @@ def staging(workdir: Path, dsn: str, refresh: bool = False,
     un passo a parte, da autorizzare (rate limit, niente dump)."""
     inizio = time.perf_counter()
     snap = workdir / "snapshot"
-    if refresh or not (snap / "golden.csv").exists():
-        conteggi = estrai_snapshot(workdir, dsn)
-    else:
-        log.info("staging: snapshot gia' presente, riuso i CSV")
-        conteggi = {}
     percorso_candidati = Path(candidati or snap / "wikidata_candidates.csv")
     if not percorso_candidati.is_file():
         raise SystemExit(
             f"candidati wikidata non trovati: {percorso_candidati} — il fetch "
             "SPARQL e' un passo a parte (rate limit, niente dump): vedi il "
             "runbook in .kimi-logs/gennaio/wikidata-preparazione-20261212.md")
+    if refresh or not (snap / "golden.csv").exists():
+        conteggi = estrai_snapshot(workdir, dsn)
+    else:
+        log.info("staging: snapshot gia' presente, riuso i CSV")
+        conteggi = {}
     con = _apri_duckdb(workdir)
     try:
         s = workdir / "snapshot"
