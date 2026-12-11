@@ -367,7 +367,8 @@ def test_backfill_con_una_fonte_riuscita_e_una_saltata():
     original = runner.CLIENTS
     runner.CLIENTS = (good, MissingLinkedIn)
     try:
-        runner.ingest_cluster(CONN, cluster, limit=100, dry_run=False, max_pages=5)
+        with u_mock.patch.dict(os.environ, {"NIVULT_LINKEDIN_ATTIVO": "1"}):
+            runner.ingest_cluster(CONN, cluster, limit=100, dry_run=False, max_pages=5)
     finally:
         runner.CLIENTS = original
     esiti = one("SELECT string_agg(source || ':' || status, ',' ORDER BY source) "

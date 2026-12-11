@@ -51,6 +51,13 @@ Fonti:
   auth `Bearer`, parametri `title`, `location`, `time_frame`, `limit`.
 - **API pubbliche nazionali gratuite** — France Travail, Arbetsförmedlingen,
   NAV, Työmarkkinatori.
+- **LinkedIn (SPENTO dall'11/12/2026, decisione di Giuseppe)** — il client
+  `nivult.ingestion.sources.linkedin` resta nel codice ma è in
+  `FONTI_SPENTE_DEFAULT` (`runner.py`): rendeva 2–4 pagine/giorno con `429`
+  sistematici e le offerte `job_board` non entrano nel digest. Per riaccenderlo:
+  `NIVULT_LINKEDIN_ATTIVO=1` in `/opt/nivult/engine/.env` (o nell'ambiente del
+  nightly). `nivult.report` ignora gli allarmi solo delle fonti spente; le
+  offerte LinkedIn già archiviate non vengono toccate.
 - **Sistema ATS interno** — legge direttamente le pagine carriere delle
   aziende, vive in un database suo (`nivult_ats`) e arriva nel funnel
   attraverso un ponte. Vedi «Il ponte ATS» più sotto.

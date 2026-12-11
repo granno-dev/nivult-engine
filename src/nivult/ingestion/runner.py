@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,12 @@ log = logging.getLogger("nivult.ingestion.runner")
 
 CLIENTS = (FranceTravailClient, ArbetsformedlingenClient,  # Fantastic pensionato 23/10/2026
            LinkedInClient, IndeedClient)
+
+# 11/12/2026 (decisione di Giuseppe): LinkedIn spento di default. Rendeva solo
+# 2–4 pagine/giorno con 429 sistematici, e le sue offerte (job_board) non
+# entrano comunque nel digest. Il client resta nel codice: per riaccenderlo
+# basta NIVULT_LINKEDIN_ATTIVO=1 in /opt/nivult/engine/.env (o nell'ambiente).
+FONTI_SPENTE_DEFAULT = frozenset({"linkedin"})
 
 # Fonti che sanno filtrare per tassonomia: non serve un termine di ricerca,
 # si chiede direttamente la famiglia professionale.
@@ -134,8 +141,15 @@ def riserva(cur, *, cluster_id: str, source: str, in_backfill: bool,
     return True, ""
 
 
+def fonti_spente() -> frozenset[str]:
+    if os.environ.get("NIVULT_LINKEDIN_ATTIVO") == "1":
+        return frozenset()
+    return FONTI_SPENTE_DEFAULT
+
+
 def clients_for(country: str):
-    return [c for c in CLIENTS if country in c.countries]
+    spente = fonti_spente()
+    return [c for c in CLIENTS if country in c.countries and c.source not in spente]
 
 
 def _concilia(cur, *, source: str, cluster_id: str, in_backfill: bool,

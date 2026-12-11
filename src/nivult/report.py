@@ -17,6 +17,7 @@ from datetime import date
 import psycopg
 
 from nivult.config import load_dotenv, migrator_database_url, safe_dsn
+from nivult.ingestion.runner import fonti_spente
 
 # Una fonte che fallisce una notte capita. Due di fila è un guasto.
 GIORNI_FALLIMENTO = 2
@@ -89,22 +90,27 @@ def riepilogo(cur, giorni: int) -> None:
 def allarmi(cur) -> list[str]:
     """Solo ciò che merita di svegliare qualcuno."""
     fuori: list[str] = []
+    # Le fonti spente di proposito (linkedin dall'11/12/2026, fantastic prima)
+    # non girano piu': i loro fallimenti passati e l'assenza di nuovi run non
+    # sono un guasto. Se vengono riaccese, gli allarmi tornano attivi da soli.
+    spente = sorted(fonti_spente() | {"fantastic"})
 
     # Una fonte che fallisce due giorni di fila.
     for source, giorni in _fetch(cur,
         "SELECT source, count(DISTINCT date_trunc('day', started_at)) "
         "FROM ingestion_runs "
         "WHERE started_at > now() - interval '3 days' AND status = 'failed' "
+        "AND NOT (source = ANY(%s)) "
         "GROUP BY 1 HAVING count(DISTINCT date_trunc('day', started_at)) >= %s",
-        (GIORNI_FALLIMENTO,)):
+        (spente, GIORNI_FALLIMENTO)):
         fuori.append(f"{source}: fallita in {giorni} giorni distinti negli ultimi 3")
 
-    # Una fonte attiva che non gira più affatto. Fantastic e' pensionata:
-    # lo storico delle sue esecuzioni non deve generare un falso allarme.
+    # Una fonte attiva che non gira più affatto.
     for source, ultima in _fetch(cur,
         "SELECT source, max(finished_at) FROM ingestion_runs "
-        "WHERE source <> 'fantastic' GROUP BY 1 "
-        "HAVING max(finished_at) < now() - interval '48 hours'"):
+        "WHERE NOT (source = ANY(%s)) GROUP BY 1 "
+        "HAVING max(finished_at) < now() - interval '48 hours'",
+        (spente,)):
         fuori.append(f"{source}: nessuna esecuzione riuscita da {ultima:%d/%m %H:%M}")
 
     # Il ritmo di consumo esaurirebbe il mese prima della fine.
