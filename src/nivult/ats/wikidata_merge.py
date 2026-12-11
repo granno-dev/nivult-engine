@@ -16,15 +16,28 @@ dei Golden. Formato candidato (una riga per item):
 
     qid, lei, sito, nome, p31, settore, dipendenti, fondata, paese,
     capogruppo, isin, linkedin, sede, descrizione, provenienza
+    (+ dipendenti_anno, lei_ambiguo: colonne AGGIUNTE dal parser, mai
+    rinominate o tolte)
 
   - qid:       id item ("Q339142")
-  - lei:       P1278 (LEI) o NULL
+  - lei:       P1278 (LEI) o NULL; 'lei_ambiguo'=vero quando l'item ha piu'
+               LEI validi: niente match LEI ambiguo (esito esplicito)
   - sito:      P856 (sito ufficiale, URL grezzo) o NULL
   - nome:      label inglese (conferma, MAI chiave di match)
   - p31:       istanze (QID separati da ';') o NULL
   - settore:   P452 (label) / dipendenti: P1128 (intero) / fondata: P571
+  - dipendenti_anno: l'anno P585 (point in time) del valore P1128 scelto,
+               conservato accanto al numero
   - paese:     P17 come ISO 3166-1 alpha-2 (il fetch risolve il QID)
   - capogruppo: P749 (qid) / isin: P946 / linkedin: P4264 / sede: P159 (label)
+
+I valori arrivano dal parser `candidato_da_entita()` (piu' sotto), che
+applica le regole di selezione sui claim: rank 'deprecated' scartato per
+tutte le proprieta'; P856 senza qualificatore P582 (end time), piu' siti
+-> 'preferred' poi piu' recente P580; P1128 'preferred' altrimenti P585
+piu' recente; P1278 senza 'deprecated', ambiguita' esplicita. Un test per
+regola in scripts/test_wikidata_merge.py, statement finti nel formato
+reale di wbgetentities/SPARQL.
 
 Chiavi di match, in ordine di preferenza (come da disegno Sprint 2):
 
@@ -197,6 +210,167 @@ def nome_monoparola(nome: Any) -> bool:
 
 def cctld_paese(cc: Any) -> str | None:
     return pdl_merge.cctld_paese(cc)
+
+
+# ── parser dei claim (JSON di wbgetentities/SPARQL che il modulo usa) ──
+# Le regole di selezione dei valori per il file dei candidati; il fetch
+# SPARQL e' un passo a parte (da autorizzare), questo parser ne e' il
+# quality gate. Statement nel formato reale: {rank, mainsnak.datavalue,
+# qualifiers}. Regole (decisione Giuseppe 11/12, un test ciascuna in
+# scripts/test_wikidata_merge.py):
+# - rank 'deprecated' scartato per TUTTE le proprieta' usate;
+# - P856: scartati i valori con qualificatore P582 (end time = sito chiuso);
+#   piu' siti validi -> prima rank 'preferred', poi il piu' recente per
+#   P580 (start time), a parita' ordine del documento;
+# - P1128: prima rank 'preferred', altrimenti il valore con P585 (point in
+#   time) piu' recente; l'anno P585 resta accanto al numero;
+# - P1278: ignora 'deprecated'; piu' LEI validi distinti -> niente match
+#   LEI ambiguo, esito esplicito (None, True).
+
+def _statements(claims: Any, prop: str) -> list[dict]:
+    if not isinstance(claims, dict):
+        return []
+    return [st for st in claims.get(prop) or [] if isinstance(st, dict)]
+
+
+def _rank_valido(st: dict) -> bool:
+    return st.get("rank", "normal") != "deprecated"
+
+
+def _valore_st(st: dict) -> Any:
+    return (st.get("mainsnak") or {}).get("datavalue", {}).get("value")
+
+
+def _qualificatori(st: dict, prop: str) -> list[dict]:
+    return [q for q in (st.get("qualifiers") or {}).get(prop) or []
+            if isinstance(q, dict)]
+
+
+def _anno_da_tempo(valore: Any) -> int | None:
+    t = str((valore or {}).get("time") or "")
+    if len(t) >= 5 and t[0] in "+-" and t[1:5].isdigit():
+        return int(t[1:5])
+    return None
+
+
+def _anno_qualificatore(st: dict, prop: str) -> int | None:
+    for q in _qualificatori(st, prop):
+        anno = _anno_da_tempo((q.get("datavalue") or {}).get("value"))
+        if anno is not None:
+            return anno
+    return None
+
+
+def sito_da_claims(claims: Any) -> str | None:
+    """P856: ignora rank deprecated e valori con P582 (end time). Piu' siti
+    validi: prima rank 'preferred', poi il piu' recente per P580."""
+    validi = [st for st in _statements(claims, "P856")
+              if _rank_valido(st) and not _qualificatori(st, "P582")
+              and isinstance(_valore_st(st), str) and _valore_st(st).strip()]
+    if not validi:
+        return None
+    scelta = [st for st in validi if st.get("rank") == "preferred"] or validi
+    scelta = sorted(scelta,
+                    key=lambda st: _anno_qualificatore(st, "P580") or -(10 ** 9),
+                    reverse=True)
+    return str(_valore_st(scelta[0])).strip()
+
+
+def dipendenti_da_claims(claims: Any) -> tuple[int | None, int | None]:
+    """P1128: mai rank deprecated; prima rank 'preferred', altrimenti il
+    valore con P585 (point in time) piu' recente. Restituisce
+    (numero, anno P585): l'anno resta accanto al numero."""
+    validi = [st for st in _statements(claims, "P1128") if _rank_valido(st)]
+    scelta = [st for st in validi if st.get("rank") == "preferred"] or validi
+    if not scelta:
+        return None, None
+    scelta = sorted(scelta,
+                    key=lambda st: _anno_qualificatore(st, "P585") or -(10 ** 9),
+                    reverse=True)
+    prescelto = scelta[0]
+    valore = _valore_st(prescelto)
+    try:
+        numero = int(float(str((valore or {}).get("amount"))))
+    except (TypeError, ValueError):
+        numero = None
+    return numero, _anno_qualificatore(prescelto, "P585")
+
+
+def lei_da_claims(claims: Any) -> tuple[str | None, bool]:
+    """P1278: ignora rank deprecated; piu' LEI validi DISTINTI -> niente
+    match LEI ambiguo: (None, True), esito esplicito."""
+    leii = {_norm_lei(_valore_st(st)) for st in _statements(claims, "P1278")
+            if _rank_valido(st)}
+    leii.discard(None)
+    if len(leii) > 1:
+        return None, True
+    return (leii.pop(), False) if leii else (None, False)
+
+
+def _primo_valore(claims: Any, prop: str) -> str | None:
+    for st in _statements(claims, prop):
+        if _rank_valido(st):
+            valore = _valore_st(st)
+            if valore is not None and str(valore).strip():
+                return str(valore).strip()
+    return None
+
+
+def _qid_primo(claims: Any, prop: str) -> str | None:
+    valore = _primo_valore(claims, prop)
+    return valore if valore and valore.startswith("Q") else None
+
+
+def _qid_tutti(claims: Any, prop: str) -> str | None:
+    visti: dict[str, None] = {}
+    for st in _statements(claims, prop):
+        if not _rank_valido(st):
+            continue
+        valore = _valore_st(st)
+        if isinstance(valore, dict) and valore.get("id"):
+            visti.setdefault(str(valore["id"]))
+    return ";".join(visti) or None
+
+
+def _anno_da_claims(claims: Any, prop: str) -> str | None:
+    for st in _statements(claims, prop):
+        if _rank_valido(st):
+            anno = _anno_da_tempo(_valore_st(st))
+            if anno is not None:
+                return str(anno)
+    return None
+
+
+def candidato_da_entita(qid: str, entity: dict) -> dict:
+    """Dal JSON wbgetentities di UN item alla riga candidato del file
+    snapshot/wikidata_candidates.csv dello staging (colonne + le due
+    aggiunte 'dipendenti_anno' e 'lei_ambiguo': colonne in piu', mai
+    rinominate o tolte). Le etichette dei settori (P452) e il paese (P17)
+    arrivano come QID e si risolvono a fetch time, in blocco."""
+    claims = entity.get("claims") or {}
+    labels = entity.get("labels") or {}
+    descrizioni = entity.get("descriptions") or {}
+    dipendenti, dipendenti_anno = dipendenti_da_claims(claims)
+    lei, lei_ambiguo = lei_da_claims(claims)
+    return {
+        "qid": qid,
+        "lei": lei,
+        "sito": sito_da_claims(claims),
+        "nome": (labels.get("en") or {}).get("value"),
+        "p31": _qid_tutti(claims, "P31"),
+        "settore": _qid_tutti(claims, "P452"),
+        "dipendenti": dipendenti,
+        "dipendenti_anno": dipendenti_anno,
+        "fondata": _anno_da_claims(claims, "P571"),
+        "paese": _qid_tutti(claims, "P17"),
+        "capogruppo": _qid_primo(claims, "P749"),
+        "isin": _primo_valore(claims, "P946"),
+        "linkedin": _primo_valore(claims, "P4264"),
+        "sede": _qid_primo(claims, "P159"),
+        "descrizione": (descrizioni.get("en") or {}).get("value"),
+        "provenienza": FONTE,
+        "lei_ambiguo": lei_ambiguo,
+    }
 
 
 # ── snapshot: UNICA transazione read-only verso Postgres ─────────────

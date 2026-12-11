@@ -369,3 +369,133 @@ def test_end_to_end_dry_run(con_banco, tmp_path):
     assert {r["qid"] for r in righe} == {"Q1", "Q3"}
     assert all(r["provenienza"]["fonte"] == wikidata_merge.FONTE for r in righe)
     assert next(r for r in righe if r["qid"] == "Q3")["chiave"] == "lei"
+
+
+# ── parser dei claim: le regole di selezione sui valori (Sprint 2) ──────
+# Statement finti nel formato reale di wbgetentities/SPARQL che il modulo
+# usa: {rank, mainsnak.datavalue.value, qualifiers}. Un test per regola.
+
+def _st(rank="normal", value=None, qualifiers=None):
+    return {
+        "id": "Q1$00000000-0000-0000-0000-000000000000",
+        "rank": rank,
+        "mainsnak": {"snaktype": "value",
+                     "datatype": "string",
+                     "datavalue": {"value": value, "type": "string"}},
+        "qualifiers": qualifiers or {},
+    }
+
+
+def _q_time(anno):
+    return [{"snaktype": "value",
+             "datavalue": {"value": {
+                 "time": f"+{anno}-01-01T00:00:00Z", "precision": 11,
+                 "calendarmodel":
+                     "http://www.wikidata.org/entity/Q1985727"}}}]
+
+
+def _amount(n):
+    return {"amount": f"+{n}", "unit": "1"}
+
+
+def test_rank_deprecated_scartato_per_tutte_le_proprieta():
+    # un deprecated NON vince mai sul valido, per ogni proprieta' usata
+    claims = {
+        "P856": [_st("deprecated", "https://vecchio.example.com"),
+                 _st(value="https://acme.example.com")],
+        "P1128": [_st("deprecated", _amount(999999)), _st(value=_amount(120))],
+        "P1278": [_st("deprecated", LEI_GOLDEN)],
+    }
+    assert wikidata_merge.sito_da_claims(claims) == "https://acme.example.com"
+    assert wikidata_merge.dipendenti_da_claims(claims) == (120, None)
+    # solo un LEI deprecated = come non averlo
+    assert wikidata_merge.lei_da_claims(claims) == (None, False)
+
+
+def test_p856_p582_scartato_e_preferenza_rank():
+    # P582 (end time) = sito chiuso: scartato, anche se e' l'unico
+    chiuso = {"P856": [_st(value="https://acme.example.com",
+                            qualifiers={"P582": _q_time(2020)})]}
+    assert wikidata_merge.sito_da_claims(chiuso) is None
+    # rank 'preferred' batte anche un sito piu' recente
+    preferito = {"P856": [
+        _st(value="https://nuovo.example.com", qualifiers={"P580": _q_time(2023)}),
+        _st("preferred", "https://ufficiale.example.com",
+            qualifiers={"P580": _q_time(2019)}),
+    ]}
+    assert wikidata_merge.sito_da_claims(preferito) == "https://ufficiale.example.com"
+    # senza preferiti: il piu' recente per P580 (start time)
+    start = {"P856": [
+        _st(value="https://vecchio.example.com", qualifiers={"P580": _q_time(2010)}),
+        _st(value="https://recente.example.com", qualifiers={"P580": _q_time(2022)}),
+    ]}
+    assert wikidata_merge.sito_da_claims(start) == "https://recente.example.com"
+
+
+def test_p1128_preferred_poi_p585_piu_recente():
+    # senza preferiti: il valore con P585 (point in time) piu' recente,
+    # e l'anno resta conservato accanto al numero
+    claims = {"P1128": [
+        _st(value=_amount(50), qualifiers={"P585": _q_time(2018)}),
+        _st(value=_amount(80), qualifiers={"P585": _q_time(2022)}),
+    ]}
+    assert wikidata_merge.dipendenti_da_claims(claims) == (80, 2022)
+    # 'preferred' batte anche un P585 piu' recente
+    preferito = {"P1128": [
+        _st(value=_amount(80), qualifiers={"P585": _q_time(2022)}),
+        _st("preferred", _amount(55), qualifiers={"P585": _q_time(2015)}),
+    ]}
+    assert wikidata_merge.dipendenti_da_claims(preferito) == (55, 2015)
+    # deprecated da solo: niente (non un valore, non un anno)
+    solo_dep = {"P1128": [_st("deprecated", _amount(700))]}
+    assert wikidata_merge.dipendenti_da_claims(solo_dep) == (None, None)
+
+
+def test_p1278_multipli_niente_match_ambiguo():
+    # un LEI valido: match certo
+    assert wikidata_merge.lei_da_claims({"P1278": [_st(value=LEI_GOLDEN)]}) == \
+        (LEI_GOLDEN, False)
+    # piu' LEI validi: NIENTE match LEI ambiguo, esito esplicito (None, True)
+    due = {"P1278": [_st(value=LEI_GOLDEN), _st(value=LEI_ITEM_DIVERSO)]}
+    assert wikidata_merge.lei_da_claims(due) == (None, True)
+    # il deprecated non rende ambiguo un LEI unico
+    dep_e_valido = {"P1278": [_st("deprecated", LEI_ITEM_DIVERSO),
+                              _st(value=LEI_GOLDEN)]}
+    assert wikidata_merge.lei_da_claims(dep_e_valido) == (LEI_GOLDEN, False)
+    # nessun LEI: (None, False) — non ambiguo, semplicemente assente
+    assert wikidata_merge.lei_da_claims({"P1278": []}) == (None, False)
+
+
+def test_candidato_da_entita_formato_riga():
+    ent = {
+        "labels": {"en": {"language": "en", "value": "Acme Corporation"}},
+        "descriptions": {"en": {"language": "en", "value": "test entity"}},
+        "claims": {
+            "P31": [_st(value={"entity-type": "item", "numeric-id": 43229,
+                               "id": "Q43229"})],
+            "P856": [_st(value="https://acme.example.com",
+                         qualifiers={"P580": _q_time(2015)})],
+            "P1128": [_st(value=_amount(120), qualifiers={"P585": _q_time(2021)})],
+            "P1278": [_st(value=LEI_GOLDEN)],
+            "P571": [_st(value={"time": "+1994-06-01T00:00:00Z",
+                                "precision": 11,
+                                "calendarmodel":
+                                    "http://www.wikidata.org/entity/Q1985727"})],
+            "P452": [_st(value={"entity-type": "item", "numeric-id": 380334,
+                               "id": "Q380334"})],
+            "P17": [_st(value={"entity-type": "item", "numeric-id": 38,
+                              "id": "Q38"})],
+        },
+    }
+    c = wikidata_merge.candidato_da_entita("Q1", ent)
+    assert c["qid"] == "Q1" and c["nome"] == "Acme Corporation"
+    assert c["sito"] == "https://acme.example.com"
+    assert c["lei"] == LEI_GOLDEN and c["lei_ambiguo"] is False
+    assert c["dipendenti"] == 120 and c["dipendenti_anno"] == 2021
+    assert c["fondata"] == "1994"
+    assert c["p31"] == "Q43229" and c["settore"] == "Q380334"
+    assert c["paese"] == "Q38"  # il fetch risolve il QID in ISO alpha-2
+    assert c["provenienza"] == wikidata_merge.FONTE
+    assert c["descrizione"] == "test entity"
+    # 17 chiavi: le 15 originarie + dipendenti_anno + lei_ambiguo
+    assert len(c) == 17
