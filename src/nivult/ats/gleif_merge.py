@@ -45,7 +45,17 @@ Regole della fase B (decisioni del capocantiere, 08/12/2026):
    c. entita' non ordinarie: categorie GLEIF non GENERAL (enti pubblici,
       branch, fondi, ...) e Golden su dominio governativo (.gov, ca.gov,
       gov.uk, .gouv.fr, .edu) -> nessun match per nome (Sanbruno ca.gov ->
-      State of California).
+      State of California);
+   d. dominio non corrobora (STOP QC 11/12/2026): sempre sui T4 (omonimi,
+      2-4 LEI candidati) e sui T2 il cui nome agganciato — tolti forma
+      giuridica e stopword — e' un token solo. La SLD del dominio del
+      Golden deve «parlare» col nome agganciato: contenerne un token >= 4,
+      esserne contenuta nel nome compattato, o iniziarne l'acronimo delle
+      iniziali (>= 3). Golden senza dominio -> escluso. Un nome generico
+      monoparola agganciato per omonimia a un'entita' GLEIF senza alcun
+      legame col dominio del Golden — «Connect» (mheducation.com, McGraw
+      Hill) -> Connect Holding LLC — e' il difetto che questa guardia
+      intercetta. Solo restrittiva: non puo' aggiungere match.
 
 Il canale durevole NON e' una scrittura diretta su companies_golden ne' su
 company_claims: il build notturno (company_shadow -> company_outcore)
@@ -115,6 +125,8 @@ from nivult.ats.company_resolution import (
     scheda_gleif_bulk,
     subjects_from_ats_rows,
 )
+from nivult.ats.registri_imprese import _norm as norm_nome
+from nivult.domain_guard import inspect_domain
 
 log = logging.getLogger("nivult.ats.gleif_merge")
 
@@ -134,6 +146,7 @@ T4_N_LEI_MAX = 5
 MOTIVO_GOLDIA_REGISTRATO = "golden_gia_registrato"
 MOTIVO_SEDE_LEGALE = "sede_legale_non_coincide"
 MOTIVO_ENTITA_NON_ORDINARIA = "entita_non_ordinaria"
+MOTIVO_DOMINIO_NON_CORROBORA = "dominio_non_corrobora"
 # Categorie GLEIF (Entity.EntityCategory, gia' in staging) escluse dal match
 # per nome: enti pubblici/governativi, branch, fondi, ...
 CATEGORIE_ESCLUSE_NOME = frozenset({
@@ -235,12 +248,65 @@ def _dominio_ente_pubblico(dominio: Any) -> bool:
     return any(d == s or d.endswith(s) for s in SUFFISSI_DOMINIO_ENTE_PUBBLICO)
 
 
+# Stopword tolte dal nome agganciato prima di contare i token (la forma
+# giuridica e' gia' tolta da _norm a monte, nel name_norm dell'export).
+STOPWORDS_NOME = frozenset({
+    "the", "and", "of", "de", "del", "della", "der", "des", "di", "du",
+    "van", "von", "und", "en", "et", "y", "le", "la", "les", "el", "los",
+    "las",
+})
+# Soglie della guardia «dominio non corrobora»: token significativo del
+# nome, SLD contenuta nel nome compattato, acronimo delle iniziali.
+MIN_TOKEN_DOMINIO = 4
+MIN_ACRONIMO_DOMINIO = 3
+
+
+def tokens_nome_agganciato(nome_norm: Any) -> list[str]:
+    """Token del nome agganciato (gia' normalizzato come name_norm) senza
+    stopword: e' la misura «un token solo» della guardia sul dominio."""
+    return [t for t in norm_nome(str(nome_norm or "")).split()
+            if t not in STOPWORDS_NOME]
+
+
+def etichetta_sld_dominio(dominio: Any) -> str | None:
+    """Etichetta registrabile del dominio del Golden (SLD eTLD+1-aware,
+    come `qualita_golden.etichetta_registrable` — qui per non importare
+    qualita_golden, che dipende da questo modulo): minuscola, senza
+    trattini ne' altro non alfanumerico — la stessa traslitterazione con
+    cui il modulo normalizza i nomi, applicata alla SLD."""
+    if not dominio:
+        return None
+    estratto = inspect_domain(dominio)
+    if estratto.domain:
+        grezza = estratto.domain.split(".")[0]
+    else:
+        parti = str(dominio).lower().split(".")
+        grezza = parti[-2] if len(parti) >= 2 else parti[0]
+    sld = re.sub(r"[^a-z0-9]+", "", grezza)
+    return sld or None
+
+
+def dominio_corrobora_nome(sld: str, tokens: list[str]) -> bool:
+    """La SLD «parla» col nome agganciato: ne contiene un token >= 4, o il
+    nome compattato la contiene (SLD >= 4 caratteri), o la SLD inizia con
+    l'acronimo delle iniziali del nome (>= 3 lettere)."""
+    if any(len(t) >= MIN_TOKEN_DOMINIO and t in sld for t in tokens):
+        return True
+    if len(sld) >= MIN_TOKEN_DOMINIO and sld in "".join(tokens):
+        return True
+    acronimo = "".join(t[0] for t in tokens)
+    return len(acronimo) >= MIN_ACRONIMO_DOMINIO and sld.startswith(acronimo)
+
+
 def guardie_qualita_nome(match: Mapping[str, Any],
-                         stato: Mapping[str, Any]) -> str | None:
-    """Le tre guardie QC sui match per nome (T2/T4); il match di registro T1
-    passa sempre. Ritorna il motivo di scarto o None. Le guardie girano
-    DOPO le guardie di policy (canonical/LEI/bilanci): i contatori
-    salta:<motivo> misurano i match che altrimenti scriverebbero."""
+                         stato: Mapping[str, Any], *,
+                         guardia_dominio: bool = True) -> str | None:
+    """Le quattro guardie QC sui match per nome (T2/T4); il match di
+    registro T1 passa sempre. Ritorna il motivo di scarto o None. Le
+    guardie girano DOPO le guardie di policy (canonical/LEI/bilanci): i
+    contatori salta:<motivo> misurano i match che altrimenti scriverebbero.
+    `guardia_dominio=False` disattiva solo la guardia 4: serve al banco per
+    verificare che sia solo restrittiva (applica nuovo ⊆ applica vecchio)."""
     if match.get("tier") == "T1":
         return None
     # 1) registry-id: il Golden gia' identificato da un numero di registro
@@ -272,6 +338,19 @@ def guardie_qualita_nome(match: Mapping[str, Any],
         domini.extend((t.get("site_domain"), t.get("logo_domain")))
     if any(_dominio_ente_pubblico(d) for d in domini):
         return MOTIVO_ENTITA_NON_ORDINARIA
+    # 4) dominio non corrobora: sempre sui T4 (omonimi, 2-4 LEI candidati) e
+    #    sui T2 il cui nome agganciato — tolti forma giuridica (gia' tolta
+    #    nel name_norm) e stopword — si riduce a un token solo: un nome
+    #    generico monoparola agganciato per omonimia a un'entita' GLEIF
+    #    omonima senza legame col dominio del Golden (Connect su
+    #    mheducation.com -> Connect Holding LLC) deve essere corroborato
+    #    dalla SLD del dominio del Golden. Golden senza dominio: escluso.
+    if guardia_dominio:
+        tokens = tokens_nome_agganciato((match.get("evidence") or {}).get("nome"))
+        if match.get("tier") == "T4" or len(tokens) <= 1:
+            sld = etichetta_sld_dominio(stato.get("primary_domain"))
+            if sld is None or not dominio_corrobora_nome(sld, tokens):
+                return MOTIVO_DOMINIO_NON_CORROBORA
     return None
 
 
