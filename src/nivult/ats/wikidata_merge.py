@@ -1,0 +1,912 @@
+"""Merge Wikidata -> Golden Record: staging, match LEI/dominio, guardie, merge.
+
+Sprint 2 blocco Wikidata (12/12/2026), sul modello di pdl_merge/gleif_merge
+con la stessa disciplina: DRY-RUN di default, scrittura solo con --conferma +
+--backup-file, rollback chirurgico con --annulla. ZERO scrittura su Postgres
+senza --conferma (connessione aperta read-only) e zero scrittura sulle
+tabelle del build in ogni caso.
+
+Fonte: Wikidata Query Service / API, licenza CC0 1.0 (pubblico dominio:
+nessuna attribuzione richiesta; la provenienza resta in `fonte`). I candidati
+sono gli ITEM Wikidata con i claim che ci servono, in un file JSONL/CSV
+prodotto da un fetch a parte (da autorizzare: il fetch SPARQL va a rate
+limit, niente dump — il dump Wikidata e' ~100 GB, escluso per regola). Il
+modulo NON fa rete: legge solo il file dei candidati e lo snapshot read-only
+dei Golden. Formato candidato (una riga per item):
+
+    qid, lei, sito, nome, p31, settore, dipendenti, fondata, paese,
+    capogruppo, isin, linkedin, sede, descrizione, provenienza
+
+  - qid:       id item ("Q339142")
+  - lei:       P1278 (LEI) o NULL
+  - sito:      P856 (sito ufficiale, URL grezzo) o NULL
+  - nome:      label inglese (conferma, MAI chiave di match)
+  - p31:       istanze (QID separati da ';') o NULL
+  - settore:   P452 (label) / dipendenti: P1128 (intero) / fondata: P571
+  - paese:     P17 come ISO 3166-1 alpha-2 (il fetch risolve il QID)
+  - capogruppo: P749 (qid) / isin: P946 / linkedin: P4264 / sede: P159 (label)
+
+Chiavi di match, in ordine di preferenza (come da disegno Sprint 2):
+
+  1) LEI esatto (P1278 == companies_golden.lei): identita' certa, analogo
+     del match di registro T1 GLEIF: nessuna guardia QC, accettato diretto;
+  2) dominio registrabile (P856 normalizzato eTLD+1 == primary_domain del
+     Golden, stessa normalizzazione di domain_guard);
+  3) MAI il solo nome: il nome dell'item e' solo conferma dentro le guardie.
+
+Una coppia (golden, item) trovata da ENTRAMBE le chiavi tiene la 'lei'
+(precedenza esplicita). Se il Golden ha un LEI e l'item ne ha uno DIVERSO,
+il match per dominio e' un conflitto d'identita' (`lei_non_coincide`): il
+dominio non sposta la firma del registro.
+
+Guardie (funzioni pure, registrate come UDF DuckDB; le stesse di GLEIF/PDL,
+nessuna copia — la parita' e' verificata dai test):
+
+  policy 0. lei_non_coincide: entrambi i LEI noti e diversi (solo match per
+     dominio) -> scarta;
+  1. item_non_azienda: l'item ha P31 da NON-impresa (Q5 umano, Q4167410
+     disambiguazione, Q431289 marchio, Q7889 videogioco, Q7397 software,
+     Q2221906 luogo geografico) -> scarta. Una denylist, non una chiusura
+     transitiva: le sottoclassi di company/organization non elencate
+     passano e sono coperte dalle altre guardie;
+  2. sito_condiviso: il P856 dell'item e' dominio condiviso/piattaforma/
+     social (stessa denylist + domain_guard di PDL: un item il cui «sito
+     ufficiale» e' linkedin.com o un hosted ATS non prova identita' per
+     dominio) -> scarta;
+  3. golden_gia_registrato (GLEIF 1): Golden gia' con numero di registro ->
+     il nome item deve combaciare con un nome attuale del Golden;
+  4. paese_non_coincide (GLEIF 2): hq_country e paese item entrambi noti e
+     diversi -> scarta; Golden senza paese ammesso, marcato in evidence;
+  5. entita_non_ordinaria (GLEIF 3): Golden (o un suo dominio membro) su
+     dominio governativo/istituzionale (.gov, .gov.uk, .ca.gov, .gouv.fr,
+     .edu);
+  6. dominio_non_corrobora (GLEIF 4): la SLD del dominio deve «parlare» col
+     nome item (stessa funzione e soglie GLEIF; TOKEN_GENERICI_NOME non
+     valgono);
+  7. nome_attuale_non_corrobora (GLEIF 5): il nome item deve combaciare con
+     un nome attuale del Golden, non con un'ex ragione sociale.
+
+La prima guardia che scatta decide il motivo (come in gleif_merge/pdl_merge).
+Le guardie 1-7 valgono SOLO sul match per dominio: il match per LEI e'
+l'identificativo esatto ed e' l'unico canale sempre ammesso.
+
+Fasi (default: staging -> match -> report):
+
+    python -m nivult.ats.wikidata_merge --workdir /mnt/HC_Volume_106941692/wikidata-staging --staging
+    python -m nivult.ats.wikidata_merge --match
+    python -m nivult.ats.wikidata_merge --report
+    python -m nivult.ats.wikidata_merge --esporta-accettati
+    python -m nivult.ats.wikidata_merge --applica                 # DRY-RUN
+    python -m nivult.ats.wikidata_merge --applica --conferma --backup-file <path>
+    python -m nivult.ats.wikidata_merge --annulla                 # DRY-RUN
+
+Lettura a flusso: snapshot Golden + domini membri in UNICA transazione
+read-only verso Postgres (COPY), i candidati da file, matching in DuckDB,
+export a blocchi fetchmany: niente dataset intero in RAM.
+
+Nota di perimetro (stato di fatto, quantificato il 12/12 in
+.kimi-logs/gennaio/wikidata-preparazione-20261212.md): i claim wikidata
+che il build notturno genera oggi da `organizations` (7 righe, ferme al
+27/08) sono 13 claim su 2 entita', 0 Golden toccati — il canale esistente
+e' un rigagnolo senza guardie; questo modulo e' il quality gate sul
+perimetro vero (Golden con LEI: 547; item con P1278 su Wikidata: ~53.9k).
+Nessuna modifica al build.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import os
+import resource
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psycopg
+
+from nivult.ats import gleif_bulk, gleif_merge, pdl_merge
+from nivult.ats.company_resolution import normalize_lei
+from nivult.domain_guard import normalize_company_domain
+
+log = logging.getLogger("nivult.ats.wikidata_merge")
+
+WORKDIR_DEFAULT = "/mnt/HC_Volume_106941692/wikidata-staging"
+EXPORT_NOME = "export-accettati-wikidata.jsonl"
+REPORT_NOME = "report-wikidata"
+FONTE = "Wikidata Query Service, CC0 1.0"
+MERGE_MARKER = "wikidata:merge"
+
+MOTIVO_LEI_NON_COINCIDE = "lei_non_coincide"
+MOTIVO_ITEM_NON_AZIENDA = "item_non_azienda"
+MOTIVO_SITO_CONDIVISO = "sito_condiviso"
+MOTIVO_PAESE_NON_COINCIDE = "paese_non_coincide"
+MOTIVO_NOME_ATTUALE_NON_CORROBORA = "nome_attuale_non_corrobora"
+
+# P31 (istanza di) che rendono l'item NON un'impresa/organizzazione:
+# persona, disambiguazione, marchio, prodotto (videogioco, software), luogo.
+# Verificati su Wikidata il 12/12/2026 (label: human, Wikimedia disambiguation
+# page, brand, video game, software, geographic location). E' una denylist:
+# le sottoclassi di company/organization non elencate passano.
+P31_ESCLUSI_NON_AZIENDA = frozenset({
+    "Q5",        # umano
+    "Q4167410",  # pagina di disambiguazione
+    "Q431289",   # marchio
+    "Q7889",     # videogioco
+    "Q7397",     # software
+    "Q2221906",  # luogo geografico
+})
+
+# ── guardie (funzioni pure: le stesse che DuckDB registra come UDF) ──
+
+def _norm_lei(valore: Any) -> str | None:
+    return normalize_lei(str(valore)) if valore and str(valore).strip() else None
+
+
+def item_non_azienda(p31: Any) -> bool:
+    """Guardia 1: l'item ha una P31 fra quelle escluse (persona, prodotto,
+    marchio, luogo, disambiguazione) -> non e' un'impresa/organizzazione."""
+    if not p31:
+        return False
+    qids = {q.strip().upper() for q in str(p31).replace(",", ";").split(";")
+            if q.strip()}
+    return bool(qids & P31_ESCLUSI_NON_AZIENDA)
+
+
+def sito_condiviso(sito: Any) -> bool:
+    """Guardia 2: il P856 dell'item e' dominio condiviso/piattaforma/social
+    (stessa denylist PDL + domain_guard: sito 'ufficiale' su linkedin.com o
+    hosted ATS non prova identita')."""
+    return pdl_merge.dominio_piattaforma(sito)
+
+
+def lei_non_coincide(lei_golden: Any, lei_item: Any) -> bool:
+    """Policy 0: entrambi i LEI noti e diversi -> il match per dominio
+    contraddice la firma di registro del Golden (e di GLEIF)."""
+    g, w = _norm_lei(lei_golden), _norm_lei(lei_item)
+    return g is not None and w is not None and g != w
+
+
+def dominio_corrobora_nome_wd(dominio: Any, nome_item: Any) -> bool:
+    """Guardia 6: la SLD del dominio «parla» col nome item (stessa funzione
+    e soglie GLEIF; token generici non valgono come prova)."""
+    tokens = gleif_merge.tokens_nome_agganciato(
+        gleif_bulk.norm_nome_gleif(str(nome_item or "")))
+    sld = gleif_merge.etichetta_sld_dominio(dominio)
+    return bool(sld) and gleif_merge.dominio_corrobora_nome(sld, tokens)
+
+
+def _nome_combacia_3(nome_item: Any, trade_name: Any, legal_name: Any) -> bool:
+    return pdl_merge.nomi_combaciano(nome_item, trade_name, legal_name)
+
+
+def _gia_registrato(registry_country: Any, registry_id: Any,
+                    nome_item: Any, trade_name: Any, legal_name: Any) -> bool:
+    return pdl_merge.golden_gia_registrato(
+        registry_country, registry_id, nome_item, trade_name, legal_name)
+
+
+def nome_monoparola(nome: Any) -> bool:
+    """Il nome normalizzato si riduce a un token solo (misura di rischio)."""
+    norm = gleif_bulk.norm_nome_gleif(str(nome or ""))
+    return bool(norm) and " " not in norm
+
+
+def cctld_paese(cc: Any) -> str | None:
+    return pdl_merge.cctld_paese(cc)
+
+
+# ── snapshot: UNICA transazione read-only verso Postgres ─────────────
+_COPY_WD_GOLDEN = """
+COPY (
+  SELECT golden_id::text, canonical_key, entity_kind, trade_name, legal_name,
+         primary_domain, hq_country, hq_region, hq_city, lei,
+         registry_country, registry_id, founded_date::text,
+         industry, size_range, linkedin_url
+    FROM companies_golden
+   WHERE status = 'active' AND merged_into IS NULL
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+_COPY_WD_DOMINI_MEMBRI = """
+COPY (
+  SELECT m.golden_id::text, a.site_domain AS dominio
+    FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
+   WHERE m.link_status = 'active' AND a.site_domain IS NOT NULL
+     AND btrim(a.site_domain) <> ''
+  UNION
+  SELECT m.golden_id::text, a.logo_domain
+    FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
+   WHERE m.link_status = 'active' AND a.logo_domain IS NOT NULL
+     AND btrim(a.logo_domain) <> ''
+  UNION
+  SELECT m.golden_id::text, d.domain
+    FROM company_entity_members m JOIN company_domains d ON d.id = m.domain_id
+   WHERE m.link_status = 'active' AND d.domain IS NOT NULL
+     AND btrim(d.domain) <> ''
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+
+def estrai_snapshot(workdir: Path, dsn: str) -> dict:
+    """Golden + domini membri in UNA transazione read-only: nessun lock
+    resta aperto, nessuna scrittura possibile. I candidati Wikidata NON si
+    scaricano qui: arrivano da file (--candidati), prodotto da un fetch a
+    parte da autorizzare."""
+    out = workdir / "snapshot"
+    out.mkdir(parents=True, exist_ok=True)
+    conteggi = {}
+    opzioni = "-c default_transaction_read_only=on -c statement_timeout=30000"
+    with psycopg.connect(dsn, autocommit=False, options=opzioni) as con:
+        with con.cursor() as cur:
+            for nome, sql in (("golden", _COPY_WD_GOLDEN),
+                              ("domini_membri", _COPY_WD_DOMINI_MEMBRI)):
+                percorso = out / f"{nome}.csv"
+                with cur.copy(sql) as copia, open(percorso, "wb") as f:
+                    f.writelines(copia)
+                with open(percorso, "rb") as f:
+                    conteggi[nome] = max(sum(1 for _ in f) - 1, 0)
+        con.rollback()  # era tutto SELECT: si chiude senza scrivere nulla
+    log.info("snapshot wikidata: %s", conteggi)
+    return conteggi
+
+
+def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
+    (workdir / "duckdb-tmp").mkdir(parents=True, exist_ok=True)
+    config = {**gleif_bulk.DUCKDB_CONFIG,
+              "temp_directory": str(workdir / "duckdb-tmp")}
+    con = duckdb.connect(str(workdir / "wikidata.duckdb"), config=config)
+    udf = (
+        ("nivult_wd_company_domain", normalize_company_domain, [str], str),
+        ("nivult_wd_norm_lei", _norm_lei, [str], str),
+        ("nivult_wd_non_azienda", item_non_azienda, [str], bool),
+        ("nivult_wd_sito_condiviso", sito_condiviso, [str], bool),
+        ("nivult_wd_lei_non_coincide", lei_non_coincide, [str] * 2, bool),
+        ("nivult_wd_gia_registrato", _gia_registrato, [str] * 5, bool),
+        ("nivult_wd_ente_pubblico", gleif_merge._dominio_ente_pubblico, [str], bool),
+        ("nivult_wd_corrobora", dominio_corrobora_nome_wd, [str] * 2, bool),
+        ("nivult_wd_nome_combacia", _nome_combacia_3, [str] * 3, bool),
+        ("nivult_wd_monoparola", nome_monoparola, [str], bool),
+        ("nivult_wd_cctld_paese", cctld_paese, [str], str),
+    )
+    for nome, funzione, params, ritorno in udf:
+        con.create_function(nome, funzione, parameters=params,
+                            return_type=ritorno, null_handling="SPECIAL")
+    return con
+
+
+CANDIDATI_COLONNE = (
+    "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti", "fondata",
+    "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
+    "provenienza",
+)
+
+
+def staging(workdir: Path, dsn: str, refresh: bool = False,
+            candidati: Path | None = None) -> dict:
+    """Snapshot Golden (+ domini membri) e caricamento dei candidati da
+    file. I candidati mancanti sono un errore esplicito: il fetch SPARQL e'
+    un passo a parte, da autorizzare (rate limit, niente dump)."""
+    inizio = time.perf_counter()
+    snap = workdir / "snapshot"
+    if refresh or not (snap / "golden.csv").exists():
+        conteggi = estrai_snapshot(workdir, dsn)
+    else:
+        log.info("staging: snapshot gia' presente, riuso i CSV")
+        conteggi = {}
+    percorso_candidati = Path(candidati or snap / "wikidata_candidates.csv")
+    if not percorso_candidati.is_file():
+        raise SystemExit(
+            f"candidati wikidata non trovati: {percorso_candidati} — il fetch "
+            "SPARQL e' un passo a parte (rate limit, niente dump): vedi il "
+            "runbook in .kimi-logs/gennaio/wikidata-preparazione-20261212.md")
+    con = _apri_duckdb(workdir)
+    try:
+        s = workdir / "snapshot"
+        con.execute(f"CREATE OR REPLACE TABLE golden_snapshot AS "
+                    f"SELECT * FROM read_csv('{s / 'golden.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE domini_membri AS "
+                    f"SELECT * FROM read_csv('{s / 'domini_membri.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE wikidata_candidates AS "
+                    f"SELECT * FROM read_csv('{percorso_candidati}', header=true, all_varchar=true)")
+        conteggi_db = {
+            t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+            for t in ("golden_snapshot", "domini_membri", "wikidata_candidates")}
+    finally:
+        con.close()
+    stats = {"snapshot": conteggi, "duckdb": conteggi_db,
+             "candidati": str(percorso_candidati),
+             "secondi": round(time.perf_counter() - inizio, 1)}
+    log.info("staging wikidata: %s", stats)
+    return stats
+
+
+# ── match (SQL puro, guardie come UDF; una sola passata, niente drift
+# fra scarti e accettati: status e motivo nascono dallo stesso CASE) ──
+_SQL_MATCH_WD = [
+    # uso del dominio fra TUTTI i golden company: un dominio su piu' golden
+    # e' conflitto anche quando il match tocca un golden solo.
+    """CREATE OR REPLACE TEMP TABLE _dg AS
+       SELECT coalesce(nivult_wd_company_domain(primary_domain),
+                       lower(trim(primary_domain))) AS dom_norm,
+              count(*) AS n_golden
+         FROM golden_snapshot
+        WHERE entity_kind = 'company'
+          AND primary_domain IS NOT NULL AND primary_domain <> ''
+        GROUP BY 1""",
+    # candidati con LEI, sito normalizzato e host di riserva (la norm e' la
+    # stessa del resto del codice; siti che domain_guard respinge — linkedin,
+    # hosted ATS, ... — hanno sito_norm NULL ma restano agganciabili
+    # sull'host grezzo: il match entra e la guardia sito_condiviso lo scarta
+    # con motivo, invece di sparire invisibile).
+    """CREATE OR REPLACE TEMP TABLE _cand AS
+       SELECT *, nivult_wd_norm_lei(lei) AS lei_norm,
+                  nivult_wd_company_domain(sito) AS sito_norm,
+                  nullif(lower(trim(regexp_replace(
+                      regexp_extract(sito, '^[a-zA-Z][a-zA-Z0-9+.-]*://([^/]+)', 1),
+                      '^www\\.', ''))), '') AS sito_host
+         FROM wikidata_candidates""",
+    # join sulle due chiavi: LEI esatto prima, dominio registrabile poi.
+    # una coppia (golden, item) trovata da entrambe tiene la riga 'lei'.
+    """CREATE OR REPLACE TEMP TABLE _join AS
+       SELECT golden_id, canonical_key, trade_name, legal_name,
+              primary_domain, hq_country, hq_city, hq_region,
+              registry_country, registry_id, founded_date,
+              industry, size_range, linkedin_url, g.lei AS golden_lei,
+              qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
+              c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
+              c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
+              'lei' AS chiave
+         FROM golden_snapshot g JOIN _cand c
+           ON nivult_wd_norm_lei(g.lei) IS NOT NULL
+          AND nivult_wd_norm_lei(g.lei) = c.lei_norm
+        WHERE g.entity_kind = 'company'
+       UNION ALL
+       SELECT golden_id, canonical_key, trade_name, legal_name,
+              primary_domain, hq_country, hq_city, hq_region,
+              registry_country, registry_id, founded_date,
+              industry, size_range, linkedin_url, g.lei AS golden_lei,
+              qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
+              c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
+              c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
+              'dominio' AS chiave
+         FROM golden_snapshot g
+         JOIN _cand c ON coalesce(c.sito_norm, c.sito_host) = coalesce(
+                             nivult_wd_company_domain(g.primary_domain),
+                             lower(trim(g.primary_domain)))
+        WHERE g.entity_kind = 'company'
+          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
+    """CREATE OR REPLACE TEMP TABLE _base AS
+       SELECT * FROM (
+         SELECT j.*,
+                row_number() OVER (
+                  PARTITION BY golden_id, qid
+                  ORDER BY CASE chiave WHEN 'lei' THEN 0 ELSE 1 END) AS rn
+           FROM _join j
+       ) t WHERE rn = 1""",
+    # conflitti: un LEI (o un dominio) che aggancia piu' golden company e'
+    # ambiguita' d'identita', mai un match. Il LEI dell'item ambiguo sporca
+    # tutte le sue righe (identita' dell'item in dubbio); il dominio condiviso
+    # sporca solo i match PER DOMINIO (il LEI esatto non usa il dominio).
+    """CREATE OR REPLACE TEMP TABLE _conf_lei AS
+       SELECT lei_norm, count(DISTINCT golden_id) AS n_golden
+         FROM _base WHERE chiave = 'lei' GROUP BY 1 HAVING count(DISTINCT golden_id) > 1""",
+    """CREATE OR REPLACE TABLE wikidata_match_candidates AS
+       SELECT golden_id, qid, chiave, trade_name, legal_name, primary_domain,
+              hq_country, registry_country, registry_id, industry, size_range,
+              founded_date, linkedin_url, golden_lei,
+              sito, nome, p31,
+              settore, dipendenti, fondata, paese, capogruppo, isin, linkedin,
+              sede, descrizione, provenienza,
+              CASE WHEN cl.lei_norm IS NOT NULL
+                     OR (chiave = 'dominio' AND dg.n_golden > 1)
+                   THEN 'conflitto_n1'
+                   WHEN motivo IS NOT NULL THEN 'scartato'
+                   ELSE 'accettato' END AS status,
+              CASE WHEN cl.lei_norm IS NOT NULL THEN 'lei_su_piu_golden'
+                   WHEN chiave = 'dominio' AND dg.n_golden > 1
+                   THEN 'dominio_su_piu_golden'
+                   ELSE motivo END AS motivo,
+              CASE WHEN cl.lei_norm IS NOT NULL
+                     OR (chiave = 'dominio' AND dg.n_golden > 1) OR motivo IS NOT NULL
+                   THEN 0.0 ELSE 1.0 END AS confidence,
+              json_object(
+                  'chiave', chiave, 'qid', qid,
+                  'lei_item', lei, 'lei_golden', golden_lei,
+                  'sito', sito, 'nome_item', nome,
+                  'paese_item', paese, 'paese_golden', hq_country,
+                  'paese_mancante_golden', hq_country IS NULL,
+                  'n_golden_dominio', coalesce(dg.n_golden, 0),
+                  'motivo', CASE WHEN cl.lei_norm IS NOT NULL THEN 'lei_su_piu_golden'
+                                 WHEN chiave = 'dominio' AND dg.n_golden > 1
+                                 THEN 'dominio_su_piu_golden'
+                                 ELSE motivo END,
+                  'fonte', FONTE_FISSA,
+                  'guardie', json_object(
+                      'lei_non_coincide', nivult_wd_lei_non_coincide(golden_lei, lei),
+                      'item_non_azienda', nivult_wd_non_azienda(p31),
+                      'sito_condiviso', nivult_wd_sito_condiviso(sito),
+                      'gia_registrato', nivult_wd_gia_registrato(
+                          registry_country, registry_id, nome, trade_name, legal_name),
+                      'ente_pubblico', nivult_wd_ente_pubblico(
+                          coalesce(nivult_wd_company_domain(primary_domain),
+                                   lower(trim(primary_domain)))),
+                      'dominio_corrobora', nivult_wd_corrobora(primary_domain, nome),
+                      'nome_combacia', nivult_wd_nome_combacia(
+                          nome, trade_name, legal_name))) AS evidence
+         FROM (
+           SELECT b.*,
+                  CASE
+                    WHEN chiave = 'dominio'
+                         AND nivult_wd_lei_non_coincide(golden_lei, lei)
+                         THEN 'lei_non_coincide'
+                    WHEN chiave = 'dominio' AND nivult_wd_non_azienda(p31)
+                         THEN 'item_non_azienda'
+                    WHEN chiave = 'dominio' AND nivult_wd_sito_condiviso(sito)
+                         THEN 'sito_condiviso'
+                    WHEN chiave = 'dominio'
+                         AND nivult_wd_gia_registrato(registry_country, registry_id,
+                                                      nome, trade_name, legal_name)
+                         THEN 'golden_gia_registrato'
+                    WHEN chiave = 'dominio'
+                         AND hq_country IS NOT NULL AND paese IS NOT NULL
+                         AND upper(trim(hq_country)) <> upper(trim(paese))
+                         THEN 'paese_non_coincide'
+                    WHEN chiave = 'dominio'
+                         AND (nivult_wd_ente_pubblico(
+                                  coalesce(nivult_wd_company_domain(primary_domain),
+                                           lower(trim(primary_domain))))
+                              OR EXISTS (SELECT 1 FROM domini_membri dm
+                                          WHERE dm.golden_id = b.golden_id
+                                            AND nivult_wd_ente_pubblico(dm.dominio)))
+                         THEN 'entita_non_ordinaria'
+                    WHEN chiave = 'dominio'
+                         AND NOT nivult_wd_corrobora(primary_domain, nome)
+                         THEN 'dominio_non_corrobora'
+                    WHEN chiave = 'dominio'
+                         AND (trade_name IS NOT NULL OR legal_name IS NOT NULL)
+                         AND NOT nivult_wd_nome_combacia(nome, trade_name, legal_name)
+                         THEN 'nome_attuale_non_corrobora'
+                  END AS motivo
+             FROM _base b
+         ) scarti
+         LEFT JOIN _dg dg
+           ON dg.dom_norm = coalesce(nivult_wd_company_domain(primary_domain),
+                                     lower(trim(primary_domain)))
+         LEFT JOIN _conf_lei cl ON cl.lei_norm = scarti.lei_norm""",
+]
+
+# DuckDB non vede il modulo Python dentro il SQL: la fonte entra come
+# costante testuale nel json_object.
+_FONTE_SQL = FONTE.replace("'", "''")
+_SQL_MATCH_WD = [s.replace("FONTE_FISSA", f"'{_FONTE_SQL}'") for s in _SQL_MATCH_WD]
+
+
+def esegui_match(con: duckdb.DuckDBPyConnection) -> dict:
+    for sql in _SQL_MATCH_WD:
+        con.execute(sql)
+    righe = con.execute(
+        "SELECT status, coalesce(motivo, '-'), count(*) FROM wikidata_match_candidates "
+        "GROUP BY 1, 2 ORDER BY 1, 2").fetchall()
+    return {f"{s}/{m}": n for s, m, n in righe}
+
+
+def match(workdir: Path) -> dict:
+    inizio = time.perf_counter()
+    con = _apri_duckdb(workdir)
+    try:
+        conteggi = esegui_match(con)
+    finally:
+        con.close()
+    log.info("match wikidata: %s (%ss)", conteggi,
+             round(time.perf_counter() - inizio, 1))
+    return conteggi
+
+
+# ── report ───────────────────────────────────────────────────────────
+_TLD_GENERICI = frozenset({
+    "com", "org", "net", "io", "co", "ai", "app", "inc", "dev", "xyz", "biz",
+    "info", "jobs", "careers",
+})
+
+
+def report(workdir: Path) -> dict:
+    inizio = time.perf_counter()
+    con = _apri_duckdb(workdir)
+    try:
+        base = {
+            "golden_attivi": con.execute(
+                "SELECT count(*) FROM golden_snapshot").fetchone()[0],
+            "golden_company": con.execute(
+                "SELECT count(*) FROM golden_snapshot WHERE entity_kind = 'company'"
+            ).fetchone()[0],
+            "candidati_item": con.execute(
+                "SELECT count(*) FROM wikidata_candidates").fetchone()[0],
+            "candidati_con_lei": con.execute(
+                "SELECT count(*) FROM wikidata_candidates WHERE lei IS NOT NULL "
+                "AND trim(lei) <> ''").fetchone()[0],
+            "candidati_con_sito": con.execute(
+                "SELECT count(*) FROM wikidata_candidates WHERE sito IS NOT NULL "
+                "AND trim(sito) <> ''").fetchone()[0],
+            "golden_con_match": con.execute(
+                "SELECT count(DISTINCT golden_id) FROM wikidata_match_candidates"
+            ).fetchone()[0],
+        }
+        per_status = {f"{s}/{m}": n for s, m, n in con.execute(
+            "SELECT status, coalesce(motivo, '-'), count(*) FROM wikidata_match_candidates "
+            "GROUP BY 1, 2 ORDER BY 1, 2").fetchall()}
+        cop = con.execute("""
+            SELECT count(*),
+              count(*) FILTER (chiave = 'lei'),
+              count(*) FILTER (dipendenti IS NOT NULL AND (size_range IS NULL OR trim(size_range) = '')),
+              count(*) FILTER (settore IS NOT NULL AND (industry IS NULL OR trim(industry) = '')),
+              count(*) FILTER (fondata IS NOT NULL AND founded_date IS NULL),
+              count(*) FILTER (isin IS NOT NULL),
+              count(*) FILTER (linkedin IS NOT NULL AND (linkedin_url IS NULL OR trim(linkedin_url) = '')),
+              count(*) FILTER (paese IS NOT NULL AND hq_country IS NULL),
+              count(*) FILTER (paese IS NOT NULL AND hq_country IS NOT NULL
+                               AND upper(trim(hq_country)) <> upper(trim(paese)))
+            FROM wikidata_match_candidates WHERE status = 'accettato'""").fetchone()
+        copertura = dict(zip(
+            ("match", "per_lei", "size_range", "industry", "fondata", "isin",
+             "linkedin_url", "hq_country", "disaccordo_paese"), cop, strict=True))
+        campione = _campione(con)
+    finally:
+        con.close()
+    risultato = {
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+        "fonte": FONTE,
+        "base": base,
+        "match": per_status,
+        "copertura": copertura,
+        "campione": campione,
+        "risorse": {"secondi": round(time.perf_counter() - inizio, 1),
+                    "max_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024},
+    }
+    _scrivi_report(workdir, risultato)
+    return risultato
+
+
+def _tld_sql() -> str:
+    return "(" + ", ".join(f"'{t}'" for t in sorted(_TLD_GENERICI)) + ")"
+
+
+def _campione(con: duckdb.DuckDBPyConnection, n_casuali: int = 30,
+              n_rischiosi: int = 20, n_esclusi: int = 5) -> list[dict]:
+    """30 accettati casuali (md5 deterministico) + i piu' rischiosi (match
+    solo per dominio: senza paese Golden, nome item monoparola, ccTLD
+    dominio != paese item) + esclusi per ogni motivo."""
+    righe: list[dict] = []
+
+    def aggiungi(rows: list, strato: str) -> None:
+        for r in rows:
+            (gid, qid, chiave, nome, sito, paese_item, settore, dipendenti,
+             trade, legal, gdom, paese_g, stato, motivo) = r
+            righe.append({
+                "golden_id": gid, "qid": qid, "chiave": chiave,
+                "nome_item": nome, "sito": sito, "paese_item": paese_item,
+                "settore": settore, "dipendenti": dipendenti,
+                "trade_name": trade, "legal_name": legal,
+                "golden_dominio": gdom, "paese_golden": paese_g,
+                "status": stato, "motivo": motivo, "strato": strato,
+                "giudizio": None,
+            })
+
+    colonne = """golden_id, qid, chiave, nome, sito, paese, settore, dipendenti,
+                 trade_name, legal_name, primary_domain, hq_country, status, motivo"""
+    aggiungi(con.execute(f"""
+        SELECT {colonne} FROM wikidata_match_candidates
+         WHERE status = 'accettato'
+         ORDER BY md5(golden_id || qid) LIMIT {n_casuali}""").fetchall(), "A-casuale")
+    aggiungi(con.execute(f"""
+        SELECT {colonne} FROM wikidata_match_candidates
+         WHERE status = 'accettato' AND chiave = 'dominio'
+           AND (hq_country IS NULL
+                OR nivult_wd_monoparola(nome)
+                OR (length(nivult_wd_cctld_paese(regexp_extract(sito, '([a-z]+)$', 1))) = 2
+                    AND lower(regexp_extract(sito, '([a-z]+)$', 1)) NOT IN {_tld_sql()}
+                    AND paese IS NOT NULL
+                    AND upper(nivult_wd_cctld_paese(regexp_extract(sito, '([a-z]+)$', 1)))
+                        <> upper(paese)))
+         ORDER BY md5(golden_id || qid || 'rischio') LIMIT {n_rischiosi}""").fetchall(), "B-rischioso")
+    for (motivo,) in con.execute(
+            "SELECT DISTINCT motivo FROM wikidata_match_candidates "
+            "WHERE status = 'scartato' AND motivo IS NOT NULL ORDER BY 1").fetchall():
+        aggiungi(con.execute(f"""
+            SELECT {colonne} FROM wikidata_match_candidates
+             WHERE status = 'scartato' AND motivo = ?
+             ORDER BY md5(golden_id || qid || 'escluso') LIMIT {n_esclusi}""",
+            (motivo,)).fetchall(), f"C-escluso:{motivo}")
+    return righe
+
+
+def _scrivi_report(workdir: Path, r: dict) -> None:
+    (workdir / f"{REPORT_NOME}.json").write_text(
+        json.dumps(r, indent=1, ensure_ascii=False, default=str))
+    base, match, cop = r["base"], r["match"], r["copertura"]
+    righe_match = "\n".join(f"| {k} | {v} |" for k, v in sorted(match.items()))
+    campione_md = "\n".join(
+        "| {strato} | {chiave} | {qid} | {sito} | {nome_item} | {trade_name} / {legal_name} | "
+        "{paese_item} / {paese_golden} |".format(**{
+            k: (str(v)[:60] if v is not None else "")
+            for k, v in x.items() if k in {
+                "strato", "chiave", "qid", "sito", "nome_item", "trade_name",
+                "legal_name", "paese_item", "paese_golden"}})
+        for x in r["campione"])
+    md = f"""# Report Wikidata — match LEI/dominio sui Golden (dry-run)
+
+Generato: {r['generato_at']} — fonte: {r['fonte']}
+
+## 1. Base
+- Golden attivi: **{base['golden_attivi']}** (company: **{base['golden_company']}**)
+- Item candidati: **{base['candidati_item']}** (con P1278/LEI: **{base['candidati_con_lei']}**, con P856/sito: **{base['candidati_con_sito']}**)
+- Golden con match candidato: **{base['golden_con_match']}**
+
+## 2. Match per status/motivo
+| status/motivo | n |
+|---|---|
+{righe_match}
+
+## 3. Copertura sugli accettati
+| voce | n |
+|---|---|
+| match accettati | {cop['match']} |
+| di cui per LEI esatto (P1278) | {cop['per_lei']} |
+| size_range oggi NULL (Wikidata la riempirebbe) | {cop['size_range']} |
+| industry oggi NULL (Wikidata la riempirebbe) | {cop['industry']} |
+| founded_date oggi NULL (Wikidata la riempirebbe) | {cop['fondata']} |
+| ISIN presente (campo nuovo) | {cop['isin']} |
+| linkedin_url oggi NULL (Wikidata la riempirebbe) | {cop['linkedin_url']} |
+| hq_country oggi NULL (Wikidata la riempirebbe) | {cop['hq_country']} |
+| disaccordo paese Golden!=item fra accettati | {cop['disaccordo_paese']} |
+
+## 4. Risorse
+```json
+{json.dumps(r['risorse'], indent=1)}
+```
+
+## 5. Campione di {len(r['campione'])} righe (selezione deterministica, giudizio in revisione)
+| strato | chiave | qid | sito item | nome item | Golden trade/legal | paese item/Golden |
+|---|---|---|---|---|---|---|
+{campione_md}
+"""
+    (workdir / f"{REPORT_NOME}.md").write_text(md)
+
+
+# ── esporta accettati ────────────────────────────────────────────────
+def esporta_accettati(workdir: Path) -> dict:
+    con = _apri_duckdb(workdir)
+    percorso = workdir / EXPORT_NOME
+    provenienza = {"fonte": FONTE,
+                   "esportato_at": dt.datetime.now(dt.UTC).isoformat()}
+    viste: set[tuple[str, str]] = set()
+    n = 0
+    try:
+        cur = con.execute("""
+            SELECT golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
+                   fondata, paese, capogruppo, isin, linkedin, sede, descrizione,
+                   provenienza, evidence, trade_name, legal_name, primary_domain,
+                   hq_country, founded_date, industry, size_range, linkedin_url
+              FROM wikidata_match_candidates
+             WHERE status = 'accettato'
+             ORDER BY golden_id, qid""")
+        with percorso.open("w", encoding="utf-8") as f:
+            while True:
+                lotti = cur.fetchmany(5000)
+                if not lotti:
+                    break
+                for r in lotti:
+                    (golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
+                     fondata, paese, capogruppo, isin, linkedin, sede, descrizione,
+                     _provenienza_c, evidence, trade_name, legal_name,
+                     primary_domain, hq_country, founded_date, _industry,
+                     _size_range, _linkedin_url) = r
+                    chiave_export = (golden_id, qid)
+                    if chiave_export in viste:
+                        raise RuntimeError(f"export non 1:1: coppia duplicata {chiave_export}")
+                    viste.add(chiave_export)
+                    f.write(json.dumps({
+                        "golden_id": golden_id, "qid": qid, "chiave": chiave,
+                        "wikidata": {"nome": nome, "sito": sito, "p31": p31,
+                                     "settore": settore, "dipendenti": dipendenti,
+                                     "fondata": fondata, "paese": paese,
+                                     "capogruppo": capogruppo, "isin": isin,
+                                     "linkedin": linkedin, "sede": sede,
+                                     "descrizione": descrizione},
+                        "golden": {"trade_name": trade_name, "legal_name": legal_name,
+                                   "primary_domain": primary_domain,
+                                   "hq_country": hq_country,
+                                   "founded_date": founded_date},
+                        "evidence": json.loads(evidence) if evidence else {},
+                        "provenienza": provenienza,
+                    }, ensure_ascii=False) + "\n")
+                    n += 1
+    finally:
+        con.close()
+    meta = {"righe": n, "file": EXPORT_NOME, "provenienza": provenienza}
+    (workdir / "export-accettati-wikidata.meta.json").write_text(
+        json.dumps(meta, indent=1, ensure_ascii=False))
+    log.info("export accettati wikidata: %s righe", n)
+    return meta
+
+
+# ── merge: applica / annulla (DRY-RUN di default) ────────────────────
+_SQL_TABELLA_MERGE = """
+SELECT count(*) FROM information_schema.tables
+ WHERE table_schema = 'public' AND table_name = 'wikidata_match_candidates'
+"""
+
+
+def _verifica_schema_merge(cur) -> None:
+    cur.execute(_SQL_TABELLA_MERGE)
+    if cur.fetchone()[0] != 1:
+        raise SystemExit(
+            "manca la tabella wikidata_match_candidates: applicare prima la "
+            "migrazione 0135 (`python -m nivult.migrate up --scope ats`)")
+
+
+_SQL_INSERT_CANDIDATO = """
+INSERT INTO wikidata_match_candidates (golden_id, qid, chiave, status,
+    motivo, confidence, evidence, fonte, merge)
+VALUES (%(golden_id)s, %(qid)s, %(chiave)s, %(status)s,
+    %(motivo)s, %(confidence)s, %(evidence)s::jsonb, %(fonte)s, %(merge)s)
+ON CONFLICT (golden_id, qid) DO NOTHING
+"""
+
+
+def _itera_export(percorso: Path):
+    with percorso.open(encoding="utf-8") as f:
+        for riga in f:
+            if riga.strip():
+                yield json.loads(riga)
+
+
+def applica(workdir: Path, dsn: str, *, conferma: bool = False,
+            backup_file: str | None = None, export_path: Path | None = None,
+            batch_size: int = 5000) -> dict:
+    """DRY-RUN di default: conta cosa scriverebbe e basta. Con --conferma
+    (dopo verifica_backup + migrazione 0135) scrive i candidati accettati
+    in wikidata_match_candidates in UNICA transazione, a blocchi per non
+    tenere l'intero export in RAM."""
+    if conferma:
+        gleif_merge.verifica_backup(backup_file)
+    percorso = export_path or workdir / EXPORT_NOME
+    if not percorso.is_file():
+        raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
+    opzioni = None if conferma else "-c default_transaction_read_only=on"
+    da_scrivere: dict | None = None
+    scritti: dict | None = None
+    if not conferma:
+        # dry-run: conteggio dell'export, nessuna connessione al DB
+        da_scrivere = {"candidati": sum(1 for _ in _itera_export(percorso))}
+    else:
+        with psycopg.connect(dsn, autocommit=True, options=opzioni) as con, \
+                con.cursor() as cur:
+            _verifica_schema_merge(cur)
+            scritti = {"candidati": 0}
+            with con.transaction():
+                lotti: list[dict] = []
+                for m in _itera_export(percorso):
+                    lotti.append({
+                        "golden_id": uuid.UUID(m["golden_id"]),
+                        "qid": m["qid"], "chiave": m["chiave"],
+                        "status": "accettato", "motivo": None,
+                        "confidence": 1.0,
+                        "evidence": json.dumps(m.get("evidence") or {},
+                                               ensure_ascii=False),
+                        "fonte": FONTE, "merge": MERGE_MARKER,
+                    })
+                    if len(lotti) >= batch_size:
+                        cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
+                        scritti["candidati"] += len(lotti)
+                        lotti = []
+                if lotti:
+                    cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
+                    scritti["candidati"] += len(lotti)
+    report = {
+        "conferma": conferma, "backup_file": backup_file if conferma else None,
+        "export": str(percorso),
+        "da_scrivere": da_scrivere, "scritti": scritti,
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+    }
+    nome = "applica-wikidata-report.json" if conferma else "applica-wikidata-dryrun.json"
+    (workdir / nome).write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    log.info("applica wikidata (conferma=%s): %s", conferma,
+             scritti if conferma else da_scrivere)
+    return report
+
+
+_SQL_ANNULLA_WD = "DELETE FROM wikidata_match_candidates WHERE merge = %s"
+
+
+def _conteggi_annulla(cur) -> dict:
+    cur.execute("SELECT count(*) FROM wikidata_match_candidates WHERE merge = %s",
+                (MERGE_MARKER,))
+    return {"candidati": cur.fetchone()[0]}
+
+
+def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
+            backup_file: str | None = None) -> dict:
+    """Rollback chirurgico: DELETE dei candidati scritti dal merge
+    (marcatore merge='wikidata:merge'). DRY-RUN di default; con --conferma
+    scrive dopo verifica_backup e verifica che l'impronta torni a zero."""
+    if conferma:
+        gleif_merge.verifica_backup(backup_file)
+    opzioni = None if conferma else "-c default_transaction_read_only=on"
+    with psycopg.connect(dsn, autocommit=True, options=opzioni) as con, \
+            con.cursor() as cur:
+        prima = _conteggi_annulla(cur)
+        eseguito = None
+        dopo = None
+        if conferma:
+            _verifica_schema_merge(cur)
+            with con.transaction():
+                eseguito = {"candidati": cur.execute(
+                    _SQL_ANNULLA_WD, (MERGE_MARKER,)).rowcount}
+            dopo = _conteggi_annulla(cur)
+            if any(dopo.values()):
+                raise RuntimeError(
+                    f"annulla non pulito, impronte residue: {dopo} — STOP")
+    report = {
+        "conferma": conferma, "backup_file": backup_file if conferma else None,
+        "impronte_prima": prima, "eseguito": eseguito, "impronte_dopo": dopo,
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+    }
+    nome = "annulla-wikidata-report.json" if conferma else "annulla-wikidata-dryrun.json"
+    (workdir / nome).write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    log.info("annulla wikidata (conferma=%s): prima=%s eseguito=%s",
+             conferma, prima, eseguito)
+    return report
+
+
+def _dsn_ats() -> str:
+    return gleif_bulk._dsn_ats()
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    ap = argparse.ArgumentParser(prog="wikidata_merge", description=__doc__.splitlines()[0])
+    ap.add_argument("--workdir", default=os.environ.get("WIKIDATA_WORKDIR", WORKDIR_DEFAULT))
+    ap.add_argument("--staging", action="store_true")
+    ap.add_argument("--match", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--refresh-snapshot", action="store_true")
+    ap.add_argument("--candidati", default=None,
+                    help="CSV dei candidati Wikidata (default: snapshot/wikidata_candidates.csv)")
+    ap.add_argument("--dsn", default=None)
+    ap.add_argument("--esporta-accettati", action="store_true")
+    ap.add_argument("--applica", action="store_true")
+    ap.add_argument("--annulla", action="store_true")
+    ap.add_argument("--conferma", action="store_true")
+    ap.add_argument("--backup-file", default=None)
+    ap.add_argument("--batch-size", type=int, default=5000)
+    args = ap.parse_args(argv)
+    workdir = Path(args.workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    dsn = args.dsn or _dsn_ats()
+    if args.esporta_accettati:
+        esporta_accettati(workdir)
+    if args.applica:
+        applica(workdir, dsn, conferma=args.conferma,
+                backup_file=args.backup_file, batch_size=args.batch_size)
+    if args.annulla:
+        annulla(workdir, dsn, conferma=args.conferma, backup_file=args.backup_file)
+    if args.esporta_accettati or args.applica or args.annulla:
+        return 0
+    tutte = not (args.staging or args.match or args.report)
+    if args.staging or tutte:
+        staging(workdir, dsn, refresh=args.refresh_snapshot,
+                candidati=Path(args.candidati) if args.candidati else None)
+    if args.match or tutte:
+        match(workdir)
+    if args.report or tutte:
+        report(workdir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
