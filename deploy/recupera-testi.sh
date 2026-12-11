@@ -11,4 +11,4 @@ export ATS_DATABASE_URL="postgresql://nivult:${POSTGRES_PASSWORD}@127.0.0.1:5432
 export MIN_GB_LIBERI="${MIN_GB_LIBERI:-2.5}"
 cd "$BASE"
 choom -n 500 -p $$ >/dev/null 2>&1 || true
-exec nice -n 10 "$PY" /opt/nivult/recupera_smartrecruiters.py --continuo --par "${PAR_TESTI:-20}"
+exec nice -n 10 "$PY" "$BASE/scripts/recupera_smartrecruiters.py" --continuo --par "${PAR_TESTI:-20}"
