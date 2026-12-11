@@ -18,7 +18,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from nivult.ats import gleif_merge, pdl_merge
+from nivult.ats import aziende_pdl, gleif_merge, pdl_merge
 from nivult.domain_guard import inspect_domain
 
 
@@ -161,12 +161,23 @@ def test_guardia_paese_non_coincide(con_banco):
     assert _esiti(con)["g-us"] == ("scartato", "paese_non_coincide")
     con.close()
 
-    # Golden senza paese: ammesso (decisione documentata: niente disaccordo
-    # dimostrabile; la chiave resta il dominio), marcato in evidence.
+    # Golden senza paese (decisione Giuseppe 11/12): ammesso quando dominio
+    # E nome coincidono (la guardia 4 e' passata), marcato
+    # 'senza_paese_dominio_nome': resta accettato, il motivo e' un
+    # contrassegno da campionare a parte, non uno scarto
     con = con_banco(
         [_golden("g-nopaese", "acme.com", trade="Acme", paese=None)],
         [_pdl("acme.com", "Acme", paese="IT")])
-    assert _esiti(con)["g-nopaese"] == ("accettato", None)
+    assert _esiti(con)["g-nopaese"] == ("accettato", "senza_paese_dominio_nome")
+    con.close()
+
+    # senza paese MA dominio che non parla col nome: la guardia 4 scarta
+    # come per tutti gli altri — la marca non salva nessuno
+    con = con_banco(
+        [_golden("g-nopaese2", "mheducation.com", trade="McGraw Hill",
+                 paese=None)],
+        [_pdl("mheducation.com", "Connect", paese="US")])
+    assert _esiti(con)["g-nopaese2"] == ("scartato", "dominio_non_corrobora")
     con.close()
 
 
@@ -238,13 +249,17 @@ def test_gleif_parita_funzioni_condivise():
 
 
 def test_denylist_pdl_estende_qualita():
-    # bank.in e hourly.io sono candidati PDL; il resto della lista arriva da
-    # qualita_golden.DENYLIST_PIATTAFORME (stessa base del 09/12)
+    # bank.in e fin.in sono suffissi pubblici RBI assenti dallo snapshot PSL
+    # della libreria; da togliere dopo l'aggiornamento controllato della PSL.
+    # Il resto della lista arriva da qualita_golden.DENYLIST_PIATTAFORME
+    # (stessa base del 09/12)
     assert "bank.in" in pdl_merge.DENYLIST_PIATTAFORME_PDL
+    assert "fin.in" in pdl_merge.DENYLIST_PIATTAFORME_PDL
     assert "hourly.io" in pdl_merge.DENYLIST_PIATTAFORME_PDL
     assert "join.com" in pdl_merge.DENYLIST_PIATTAFORME_PDL
     assert pdl_merge.dominio_piattaforma("bank.in") is True
     assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
+    assert pdl_merge.dominio_piattaforma("x.fin.in") is True
     assert pdl_merge.dominio_piattaforma("acme.com") is False
 
 
@@ -258,9 +273,30 @@ def test_psl_bank_in_riconosciuto():
 
 def test_psl_bank_in_stato_attuale_documentato():
     # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
-    # oggi hdfc.bank.in collassa su bank.in, suffisso condiviso -> denylist
+    # oggi hdfc.bank.in collassa su bank.in, suffisso condiviso -> denylist.
+    # Idem x.fin.in -> fin.in (suffissi pubblici RBI non ancora nella PSL
+    # bundled di tldextract): intercettato dalla denylist come bank.in
     assert inspect_domain("hdfc.bank.in").domain == "bank.in"
     assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
+    assert inspect_domain("x.fin.in").domain == "fin.in"
+    assert pdl_merge.dominio_piattaforma("x.fin.in") is True
+
+
+def test_campione_gruppo_senza_paese(con_banco, tmp_path):
+    # il campione ha un gruppo a parte (default 20) per i match accettati
+    # marcati senza_paese_dominio_nome: Golden senza paese il cui dominio e
+    # nome coincidono
+    golden = [_golden(f"g-{i}", f"acme{i}.com", trade=f"Acme {i}", paese=None)
+              for i in range(25)]
+    pdl = [_pdl(f"acme{i}.com", f"Acme {i}", paese="IT") for i in range(25)]
+    con = con_banco(golden, pdl)
+    pdl_merge.esegui_match(con)
+    con.close()
+    risultato = pdl_merge.report(tmp_path)
+    assert risultato["copertura"]["match"] == 25
+    assert risultato["copertura"]["senza_paese"] == 25
+    strati = [c["strato"] for c in risultato["campione"]]
+    assert strati.count("D-senza_paese") == 20
 
 
 def test_end_to_end_dry_run(con_banco, tmp_path):
@@ -289,3 +325,7 @@ def test_end_to_end_dry_run(con_banco, tmp_path):
     riga = json.loads((tmp_path / pdl_merge.EXPORT_NOME).read_text().strip())
     assert riga["golden_id"] == "g-acme"
     assert riga["provenienza"]["fonte"] == pdl_merge.FONTE
+    # versione del dataset (file, byte, data di download) nella provenienza
+    assert riga["provenienza"]["dataset"] == aziende_pdl.DATASET
+    assert (tmp_path / "report-pdl.json").is_file()
+    assert json.loads((tmp_path / "report-pdl.json").read_text())["dataset"] == aziende_pdl.DATASET
