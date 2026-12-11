@@ -198,3 +198,65 @@ def test_parita_script_diagnosi_campione(tmp_path, capsys):
     assert parita.main([str(a), str(b), "--campione", "5"]) == 1
     out = capsys.readouterr().out
     assert "riga 1" in out and "byte" in out
+
+
+def _scrivi_righe_dict(percorso, righe):
+    import json as _json
+
+    with gzip.open(percorso, "wt", encoding="utf-8") as f:
+        for riga in righe:
+            f.write(_json.dumps(riga) + "\n")
+
+
+def test_per_id_identici(tmp_path):
+    righe = [{"id": str(i), "title": f"t{i}", "updated_at": "2026-12-11"} for i in range(50)]
+    a = tmp_path / "a.jsonl.gz"
+    b = tmp_path / "b.jsonl.gz"
+    _scrivi_righe_dict(str(a), righe)
+    _scrivi_righe_dict(str(b), righe)
+    assert parita.main([str(a), str(b), "--per-id", "--campione", "0"]) == 0
+
+
+def test_per_id_solo_volatili(tmp_path, capsys):
+    base = [
+        {
+            "id": str(i),
+            "title": f"t{i}",
+            "updated_at": "2026-12-11T10:00",
+            "last_seen": "2026-12-11",
+            "applicants_count": 3,
+        }
+        for i in range(50)
+    ]
+    mutate = [
+        dict(r, updated_at="2026-12-11T16:00", applicants_count=4) if r["id"] == "7" else r
+        for r in base
+    ]
+    a = tmp_path / "a.jsonl.gz"
+    b = tmp_path / "b.jsonl.gz"
+    _scrivi_righe_dict(str(a), base)
+    _scrivi_righe_dict(str(b), mutate)
+    assert parita.main([str(a), str(b), "--per-id", "--campione", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "SOLO nei campi volatili" in out
+
+
+def test_per_id_diff_non_volatile(tmp_path, capsys):
+    base = [{"id": str(i), "title": f"t{i}"} for i in range(10)]
+    mutate = [dict(r, title="ALTRO") if r["id"] == "3" else r for r in base]
+    a = tmp_path / "a.jsonl.gz"
+    b = tmp_path / "b.jsonl.gz"
+    _scrivi_righe_dict(str(a), base)
+    _scrivi_righe_dict(str(b), mutate)
+    assert parita.main([str(a), str(b), "--per-id", "--campione", "0"]) == 1
+    out = capsys.readouterr().out
+    assert "NON VOLATILI" in out and "title" in out
+
+
+def test_per_id_insieme_diverso(tmp_path):
+    base = [{"id": str(i)} for i in range(10)]
+    a = tmp_path / "a.jsonl.gz"
+    b = tmp_path / "b.jsonl.gz"
+    _scrivi_righe_dict(str(a), base)
+    _scrivi_righe_dict(str(b), base[:-1])
+    assert parita.main([str(a), str(b), "--per-id", "--campione", "0"]) == 2
