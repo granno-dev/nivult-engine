@@ -12,10 +12,13 @@ legale, entita' non ordinarie, dominio non corrobora) con i 7 casi
 sbagliati del campione55, 7 positivi e gli esempi dello STOP QC 11/12."""
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import json
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import duckdb
@@ -747,6 +750,12 @@ def prova_guardia_dominio() -> None:
         ("T4", "connect", "mheducation.com"), ("T4", "connect", "connect.com"),
         ("T4", "sirio", "caso.example"), ("T4", "aac", "aac-usa.com"),
         ("T4", "delta", None),
+        ("T4", "hdfc bank", "bank.in"), ("T4", "hdfc bank", "hdfc.bank.in"),
+        ("T2", "mechanics bank", "mechanicsbank.com"),
+        ("T4", "first american bank", "firstambank.com"),
+        ("T4", "first bank trust", "bankeasy.com"),
+        ("T2", "seokratie", "seokratie.de"),
+        ("T2", "abercrombie fitch", "abercrombie.com"),
     ]
 
     def _piano_griglia(con_guardia):
@@ -758,6 +767,14 @@ def prova_guardia_dominio() -> None:
             esiti = {}
             for tier, nome, dominio in griglia:
                 m = match_nome(tier=tier, nome=nome)
+                if nome == "seokratie":
+                    m["evidence"].update(match_su="other",
+                                         tipo_altro_nome="PREVIOUS_LEGAL_NAME")
+                    m["gleif"]["legal_name"] = "Dziki Investment GmbH"
+                if nome == "abercrombie fitch":
+                    m["evidence"].update(match_su="other",
+                                         tipo_altro_nome="PREVIOUS_LEGAL_NAME")
+                    m["gleif"]["legal_name"] = "ABERCROMBIE & FITCH MANAGEMENT CO."
                 if dominio is None:
                     s = stato_senza_dominio()
                 else:
@@ -774,10 +791,167 @@ def prova_guardia_dominio() -> None:
           <= {k for k, v in senza_guardia.items() if v == "applica"})
 
 
+def prova_stretta_generici_ed_ex_nome() -> None:
+    """Seconda stretta QC 11/12/2026: token generici non corroborano (a) e
+    match su ex ragione sociale PREVIOUS_LEGAL_NAME (b). Solo restrittiva."""
+    print("== seconda stretta: token generici ed ex ragione sociale ==")
+    gm = gleif_merge
+
+    def match_nome(*, tier="T2", nome, legale, dominio_paese="US",
+                   match_su=None, tipo_altro=None):
+        m = _match_caso(tier=tier, paese_legale=dominio_paese)
+        m["evidence"]["nome"] = nome
+        m["gleif"]["legal_name"] = legale
+        if match_su:
+            m["evidence"]["match_su"] = match_su
+        if tipo_altro:
+            m["evidence"]["tipo_altro_nome"] = tipo_altro
+        return m
+
+    # (a) token generici: bank.in non corrobora HDFC BANK; mechanicsbank si'
+    p = gm.piano_match(
+        match_nome(tier="T4", nome="hdfc bank", legale="HDFC BANK LIMITED"),
+        _stato_caso(paese="US", dominio="bank.in"))
+    check("generici: bank.in <- HDFC BANK LIMITED (T4) escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    p = gm.piano_match(
+        match_nome(tier="T2", nome="hdfc bank", legale="HDFC BANK LIMITED"),
+        _stato_caso(paese="US", dominio="bank.in"))
+    check("generici: bank.in <- HDFC BANK (T2 multi-token) resta applica",
+          p["esito"] == "applica")
+    p = gm.piano_match(
+        match_nome(tier="T4", nome="hdfc bank", legale="HDFC BANK LIMITED"),
+        _stato_caso(paese="US", dominio="hdfc.bank.in"))
+    check("generici: hdfc.bank.in <- HDFC BANK LIMITED (T4) escluso (SLD bank condivisa)",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    p = gm.piano_match(
+        match_nome(tier="T4", nome="mechanics bank", legale="Mechanics Bank"),
+        _stato_caso(paese="US", dominio="mechanicsbank.com"))
+    check("generici: mechanicsbank.com <- Mechanics Bank passa (token mechanics)",
+          p["esito"] == "applica")
+    # firstambank.com: «first», «american», «bank» sono tutti generici; la
+    # SLD «firstambank» non e' contenuta in «firstamericanbank» e non inizia
+    # con l'acronimo «fab» -> l'esito prodotto dalla regola e' ESCLUSO.
+    p = gm.piano_match(
+        match_nome(tier="T4", nome="first american bank", legale="First American Bank"),
+        _stato_caso(paese="US", dominio="firstambank.com"))
+    check("generici: firstambank.com <- First American Bank escluso (esito regola)",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    p = gm.piano_match(
+        match_nome(tier="T4", nome="first bank trust", legale="FIRST BANK & TRUST"),
+        _stato_caso(paese="US", dominio="bankeasy.com"))
+    check("generici: bankeasy.com <- FIRST BANK & TRUST escluso (sacrificio accettato)",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    check("generici: token distintivo e SLD >= 5 non generica",
+          gm.dominio_corrobora_nome("acme", ["acme", "software"]) is True
+          and gm.dominio_corrobora_nome("acmesoftware", ["software"]) is False
+          and gm.dominio_corrobora_nome("myacme", ["acme", "software"]) is True
+          and gm.dominio_corrobora_nome("software", ["acme", "software"]) is False)
+
+    # (b) match su ex ragione sociale (PREVIOUS_LEGAL_NAME): il dominio deve
+    # corroborare il nome legale ATTUALE (T2 e T4)
+    esclusi_ex = [
+        ("Seokratie", "seokratie", "seokratie.de", "Dziki Investment GmbH", "T2"),
+        ("Seokratie", "seokratie", "seokratie.de", "Dziki Investment GmbH", "T4"),
+        ("Harklinikken", "h rklinikken", "harklinikken.com", "MH-Investment 1 ApS", "T4"),
+        ("Boardtalk", "boardtalk", "boardtalk.se", "AB SoLiamo", "T2"),
+        ("Prepaypower", "prepaypower", "prepaypower.ie", "Yuno LIMITED", "T2"),
+        ("Eurail", "eurail b v", "eurail.com", "Interrail B.V.", "T2"),
+        ("Tbibank", "tbi bank", "tbibank.bg", "ТИ БИ АЙ Банк", "T2"),
+        ("T2 multi-token ex nome", "seokratie holdings", "seokratie.de",
+         "Dziki Investment GmbH", "T2"),
+    ]
+    for label, nome, dominio, legale, tier in esclusi_ex:
+        p = gm.piano_match(
+            match_nome(tier=tier, nome=nome, legale=legale,
+                       match_su="other", tipo_altro="PREVIOUS_LEGAL_NAME"),
+            _stato_caso(paese="US", dominio=dominio))
+        check(f"ex nome: {label} ({tier}, {dominio} -> {legale}) escluso",
+              p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_EX_NOME_NON_CORROBORA)
+
+    salvi_ex = [
+        ("Abercrombie & Fitch", "abercrombie fitch", "abercrombie.com",
+         "ABERCROMBIE & FITCH MANAGEMENT CO.", "T4"),
+        ("GE Healthcare", "ge healthcare", "gehealthcare.com",
+         "GE HEALTHCARE TECHNOLOGIES INC.", "T4"),
+        ("Väsbyhem", "v sbyhem", "vasbyhem.se", "Aktiebolaget Väsbyhem", "T2"),
+    ]
+    for label, nome, dominio, legale, tier in salvi_ex:
+        p = gm.piano_match(
+            match_nome(tier=tier, nome=nome, legale=legale,
+                       match_su="other", tipo_altro="PREVIOUS_LEGAL_NAME"),
+            _stato_caso(paese="US", dominio=dominio))
+        check(f"ex nome: {label} ({tier}, {dominio}) resta applica",
+              p["esito"] == "applica")
+
+    # un nome d'uso (TRADING_OR_OPERATING_NAME) o un match sul legale attuale
+    # non sono ex ragioni sociali: non scatta ex_nome_non_corrobora
+    p = gm.piano_match(
+        match_nome(tier="T2", nome="nome storico", legale="Dziki Investment GmbH",
+                   match_su="other", tipo_altro="TRADING_OR_OPERATING_NAME"),
+        _stato_caso(paese="US", dominio="dziki.pl"))
+    check("ex nome: TRADING_OR_OPERATING_NAME non attiva la guardia 4b",
+          p["esito"] == "applica")
+    p = gm.piano_match(
+        match_nome(tier="T2", nome="acme", legale="Acme GmbH",
+                   match_su="legal", tipo_altro="PREVIOUS_LEGAL_NAME"),
+        _stato_caso(paese="US", dominio="acme.de"))
+    check("ex nome: match_su=legal non attiva la guardia 4b",
+          p["esito"] == "applica")
+
+    # arricchimento da zip GLEIF in streaming: legal vs previous vs trading
+    # (precedenza al nome d'uso) e LEI fuori export ignorati
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        header = ["lei", "Entity.LegalName",
+                  "Entity.OtherEntityNames.OtherEntityName.1",
+                  "Entity.OtherEntityNames.OtherEntityName.1.type",
+                  "Entity.OtherEntityNames.OtherEntityName.2",
+                  "Entity.OtherEntityNames.OtherEntityName.2.type"]
+        dati = [
+            ["LEI-1", "Dziki Investment GmbH", "Seokratie GmbH", "PREVIOUS_LEGAL_NAME", "", ""],
+            ["LEI-2", "SoLiamo AB", "Boardtalk AB", "PREVIOUS_LEGAL_NAME",
+             "Boardtalk AB", "TRADING_OR_OPERATING_NAME"],
+            ["LEI-3", "Acme GmbH", "Acme AG", "PREVIOUS_LEGAL_NAME", "", ""],
+            ["LEI-FUORI", "Altro SpA", "Seokratie", "PREVIOUS_LEGAL_NAME", "", ""],
+        ]
+        with zipfile.ZipFile(workdir / gm.ZIP_GLEIF_NOME, "w") as zf:
+            buf = io.StringIO()
+            w = csv.writer(buf, lineterminator="\n")
+            w.writerow(header)
+            w.writerows(dati)
+            zf.writestr("gleif.csv", buf.getvalue())
+        righe = [
+            {"lei": "LEI-1", "tier": "T2",
+             "evidence": {"nome": "seokratie"},
+             "gleif": {"legal_name": "Dziki Investment GmbH"}},
+            {"lei": "LEI-2", "tier": "T2",
+             "evidence": {"nome": "boardtalk"},
+             "gleif": {"legal_name": "SoLiamo AB"}},
+            {"lei": "LEI-3", "tier": "T2",
+             "evidence": {"nome": "acme"},
+             "gleif": {"legal_name": "Acme GmbH"}},
+            {"lei": "LEI-1", "tier": "T1", "evidence": {}, "gleif": {}},
+        ]
+        gm._arricchisci_match_su(workdir, righe)
+        check("zip streaming: Seokratie e' other/PREVIOUS_LEGAL_NAME",
+              righe[0]["evidence"].get("match_su") == "other"
+              and righe[0]["evidence"].get("tipo_altro_nome") == "PREVIOUS_LEGAL_NAME")
+        check("zip streaming: precedenza TRADING su PREVIOUS a parita' di norm",
+              righe[1]["evidence"].get("match_su") == "other"
+              and righe[1]["evidence"].get("tipo_altro_nome") == "TRADING_OR_OPERATING_NAME")
+        check("zip streaming: stesso nome normalizzato del legale -> match_su=legal",
+              righe[2]["evidence"].get("match_su") == "legal"
+              and "tipo_altro_nome" not in righe[2]["evidence"])
+        check("zip streaming: T1 senza nome non toccato",
+              righe[3]["evidence"] == {})
+
+
 def main() -> int:
     prova_guardie()
     prova_guardie_qualita()
     prova_guardia_dominio()
+    prova_stretta_generici_ed_ex_nome()
     print("== normalizzazione ==")
     check("norm riusa _norm dei registri", gleif_bulk.norm_nome is _norm)
     check("S.r.l. punteggiata tolta",
