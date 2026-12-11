@@ -194,11 +194,19 @@ def _ultimo_file(cartella: str, prefisso: str) -> str | None:
     return max(candidati) if candidati else None
 
 
-def _apri(nome: str, fast: bool = False):
+def _apri(nome: str, fast: bool = False, pigz: bool | None = None):
     os.makedirs(CARTELLA, exist_ok=True)
     oggi = f"{RUN_DATE}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
     if fast:
+        return percorso, PigzWriter(percorso + ".tmp")
+    if pigz is None:
+        pigz = os.environ.get("NIVULT_EXPORT_PIGZ") == "1"
+    if pigz:
+        # pigz -1: i byte compressi differiscono da gzip ma il contenuto
+        # decompresso e' identico (stesso formato deflate-gzip, diverso
+        # impacchettamento). Il banco scripts/verifica_parita_export.py
+        # dimostra la parita sul decompresso prima di attivare in catena.
         return percorso, PigzWriter(percorso + ".tmp")
     return percorso, gzip.open(
         percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
@@ -268,6 +276,52 @@ def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
         if len(righe) < limite or massimo is not None:
             break
         dopo = righe[-1][indice_id]
+
+
+def _blocchi_keyset_prefetch(connect, select: str, where: str, params=(), *,
+                             chiave: str, indice_id: int = 0,
+                             dimensione: int = 2000):
+    """Come _blocchi_keyset, ma il blocco k+1 viene recuperato su una
+    connessione dedicata in un thread mentre il chiamante elabora il blocco
+    k. Stessa query, stesso ordine (ORDER BY chiave), stesse righe: il file
+    prodotto e' identico byte per byte. Unica differenza di semantica: il
+    blocco k+1 viene letto qualche secondo prima, quindi puo' vedere commit
+    concorrenti un filo piu' freschi — l'export gira gia' in autocommit a
+    blocchi indipendenti, il vincolo tecnico resta quello (tech-sync escluso
+    dalla catena). NIVULT_EXPORT_PREFETCH=1 per attivarlo, default spento.
+    `connect` deve aprire una NUOVA connessione autocommit (psycopg non e'
+    thread-safe: la connessione vive solo nel thread del prefetch)."""
+    from concurrent.futures import ThreadPoolExecutor
+    cella = {}
+
+    def fetch(dopo):
+        if "conn" not in cella:
+            cella["conn"] = connect()
+        conn = cella["conn"]
+        seguito = f" AND {chiave} > %s" if dopo is not None else ""
+        valori = (*params, *((dopo,) if dopo is not None else ()), dimensione)
+        with conn.cursor() as cur:
+            cur.execute(f"{select} {where}{seguito} ORDER BY {chiave} LIMIT %s",
+                        valori)
+            return cur.fetchall()
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="export-prefetch")
+    try:
+        pendente = pool.submit(fetch, None)
+        while True:
+            righe = pendente.result()
+            if not righe:
+                break
+            yield righe
+            if len(righe) < dimensione:
+                # ultimo blocco: come il seriale, non si interroga oltre
+                break
+            pendente = pool.submit(fetch, righe[-1][indice_id])
+    finally:
+        pool.shutdown(wait=True)
+        conn = cella.get("conn")
+        if conn is not None:
+            conn.close()
 
 
 def _benchmark(conn) -> dict:
@@ -406,7 +460,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
                 f"sul volume e ~9 GB di file su root). Liberare spazio e "
                 f"rilanciare: l'export NON parte a meta'.")
-    percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""), fast=fast)
+    percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""),
+                        fast=fast, pigz=False if campione else None)
     n = 0
     # i contatori della vetrina si accumulano nel passaggio che c'e' gia':
     # paesi e piattaforme come insiemi, le nuove dal first_seen di riga
@@ -513,9 +568,19 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                     scrivi(riga, serialized=b"", indicizza=False)
             blocchi = []
         else:
-            blocchi = _blocchi_keyset(
-                conn, select_attive, "WHERE " + where + filtri_campione, params,
-                chiave="j.id", massimo=campione * 4 if campione else None)
+            dove = "WHERE " + where + filtri_campione
+            # NIVULT_EXPORT_PREFETCH=1: recupera il blocco successivo in un
+            # thread mentre si elabora quello corrente (stesso SQL, stesso
+            # ordine: byte identici). Default spento = comportamento di oggi.
+            if campione is None and selection_ids is None and \
+                    os.environ.get("NIVULT_EXPORT_PREFETCH") == "1":
+                blocchi = _blocchi_keyset_prefetch(
+                    lambda: psycopg.connect(dsn, autocommit=True),
+                    select_attive, dove, params, chiave="j.id")
+            else:
+                blocchi = _blocchi_keyset(
+                    conn, select_attive, dove, params,
+                    chiave="j.id", massimo=campione * 4 if campione else None)
         for blocco in blocchi:
             for r in blocco:
                 riga = _riga_attiva(
