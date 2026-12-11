@@ -8,9 +8,11 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -164,7 +166,7 @@ def prova_no_notify() -> None:
           contextlib.redirect_stdout(io.StringIO()),
           contextlib.redirect_stderr(io.StringIO())):
         esito = canarino.main(["--no-notify"])
-    check("--no-notify esegue tutti i controlli", controlli.call_count == 15)
+    check("--no-notify esegue tutti i controlli", controlli.call_count == 16)
     check("--no-notify sano restituisce zero", esito == 0 and invio.call_count == 0)
 
 
@@ -514,6 +516,116 @@ def prova_backup_26h() -> None:
             check("backup-state mancante: allarme", len(canarino.ALLARMI) == 1)
 
 
+def prova_riavvio() -> None:
+    adesso = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+    with tempfile.TemporaryDirectory() as tmp:
+        flag = Path(tmp) / "reboot-required"
+        pkgs = Path(tmp) / "reboot-required.pkgs"
+        with mock.patch.object(canarino, "REBOOT_REQUIRED", flag):
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_riavvio(adesso)
+            check("nessun riavvio in attesa: silenzio",
+                  not canarino.ALLARMI and not canarino.NOTE)
+
+            flag.write_text("*** System restart required ***\n")
+            os.utime(flag, (adesso.timestamp() - 3600, adesso.timestamp() - 3600))
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_riavvio(adesso)
+            check("riavvio in attesa da 1h: nota, nessun allarme",
+                  not canarino.ALLARMI and any("da 1h" in n for n in canarino.NOTE))
+
+            os.utime(flag, (adesso.timestamp() - 25 * 3600, adesso.timestamp() - 25 * 3600))
+            pkgs.write_text("linux-image-6.8.0-156-generic\nlibc6\n\n")
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_riavvio(adesso)
+            check("riavvio in attesa da 25h: allarme con elenco pacchetti",
+                  len(canarino.ALLARMI) == 1 and "da 25h" in canarino.ALLARMI[0]
+                  and "linux-image-6.8.0-156-generic, libc6" in canarino.ALLARMI[0])
+
+            pkgs.unlink()
+            canarino.ALLARMI.clear()
+            canarino.NOTE.clear()
+            canarino.check_riavvio(adesso)
+            check("riavvio in attesa senza .pkgs: allarme comunque",
+                  len(canarino.ALLARMI) == 1 and "non leggibile" in canarino.ALLARMI[0])
+
+            pkgs.write_text("".join(f"pkg-{i}\n" for i in range(18)))
+            canarino.ALLARMI.clear()
+            canarino.check_riavvio(adesso)
+            check("riavvio in attesa con molti pacchetti: elenco limitato",
+                  len(canarino.ALLARMI) == 1 and "(+3 altri)" in canarino.ALLARMI[0])
+
+
+def prova_backup_interrotto() -> None:
+    """11/12/2026: TERM/INT o uscita anomala devono lasciare failed, non l'ok vecchio."""
+    script = (ROOT / "deploy" / "backup-primario.sh").read_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        (base / "backups").mkdir()
+        (base / "bin").mkdir()
+        (base / "backup.env").write_text(
+            "BACKUP_REMOTE_HOST=box.test\nBACKUP_REMOTE_USER=utente\n")
+        (base / "backup-recipient.pem").write_text("certificato finto\n")
+        stato = base / "backup-state"
+        stato.write_text("ok\t2026-12-10T04:52:24+00:00\t80 byte\t1 s\tsha256 vecchio\n")
+
+        stubs = {
+            "flock": "#!/usr/bin/env bash\nexit 0\n",
+            "docker": ('#!/usr/bin/env bash\nif [[ "$*" == *psql* ]]; then\n'
+                       '  echo 34359738368\n  exit 0\nfi\nsleep 60\n'),
+            "ssh": ('#!/usr/bin/env bash\necho "Filesystem 1B-blocks Used Available Mounted"\n'
+                    'echo "box 999999999999 0 999999999999 /home"\n'),
+            "openssl": ('#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do\n'
+                        '  case "$1" in -keyout|-out) touch "$2"; shift 2;; *) shift;; esac\n'
+                        'done\n'),
+            "rclone": ('#!/usr/bin/env bash\ncase "$1" in\n'
+                       '  copyto|deletefile) exit 0;;\n  rcat) sleep 60;;\nesac\n'),
+        }
+        for nome, corpo in stubs.items():
+            p = base / "bin" / nome
+            p.write_text(corpo)
+            p.chmod(0o755)
+
+        locale = base / "backup-primario.sh"
+        locale.write_text(script.replace("BASE=/opt/nivult", f'BASE="{base}"')
+                          .replace("/var/run/nivult-backup-primario.lock",
+                                   f"{base}/backup.lock"))
+        env = dict(os.environ, PATH=f"{base / 'bin'}{os.pathsep}{os.environ['PATH']}")
+
+        proc = subprocess.Popen(["bash", str(locale)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, start_new_session=True)
+        time.sleep(0.8)
+        os.killpg(proc.pid, signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+        righe = stato.read_text().strip().split("\t")
+        check("backup ucciso da SIGTERM scrive failed interrotto (TERM)",
+              proc.returncode != 0 and righe[0] == "failed" and "interrotto (TERM)" in righe[2])
+        check("backup interrotto non lascia file .tmp di stato",
+              not list(base.glob("backup-state.tmp.*")) and "interrotto (TERM)" in out)
+
+        stato.write_text("ok\t2026-12-10T04:52:24+00:00\t80 byte\t1 s\tsha256 vecchio\n")
+        (base / "bin" / "chmod").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (base / "bin" / "chmod").chmod(0o755)
+        anomalo = subprocess.run(["bash", str(locale)], check=False, env=env,
+                                 capture_output=True, text=True, timeout=10)
+        righe = stato.read_text().strip().split("\t")
+        check("backup con uscita anomala (set -e) scrive failed interrotto",
+              anomalo.returncode != 0 and righe[0] == "failed"
+              and "uscita anomala" in righe[2])
+        (base / "bin" / "chmod").unlink()
+
+        stato.write_text("ok\t2026-12-10T04:52:24+00:00\t80 byte\t1 s\tsha256 vecchio\n")
+        (base / "bin" / "flock").write_text("#!/usr/bin/env bash\nexit 1\n")
+        occupato = subprocess.run(["bash", str(locale)], check=False, env=env,
+                                  capture_output=True, text=True, timeout=10)
+        check("backup saltato per lock occupato non tocca backup-state",
+              occupato.returncode == 0 and stato.read_text().startswith("ok\t2026-12-10"))
+
+
 def prova_n5() -> None:
     adesso = datetime(2026, 12, 10, 8, 35, tzinfo=UTC)
     with tempfile.TemporaryDirectory() as tmp:
@@ -677,6 +789,8 @@ def main() -> int:
     prova_scrittore()
     prova_replica()
     prova_backup_26h()
+    prova_riavvio()
+    prova_backup_interrotto()
     prova_n5()
     prova_digest_override()
     prova_digest_nessun_falso_dovuto()

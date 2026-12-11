@@ -16,6 +16,7 @@ canarino muto):
   - digest consegnati/falliti su entrambi i DB
   - ruoli Postgres applicativi con rolcanlogin = true
   - backup di stanotte completato (ok non piu' vecchio di 26 ore)
+  - riavvio in attesa (/var/run/reboot-required) da oltre 24 ore
   - replica streaming verso il N5 attesa ma assente (arma: NIVULT_REPLICA_ATTESA=1)
   - archiviazione verso l'N5 ferma da oltre 36 ore
   - pre-scorer, retrieval E5 v3 e scrittore sull'N5: salute e inferenza sintetica
@@ -50,9 +51,11 @@ PRESCORE_V3_URL = "http://100.119.200.7:8095"
 LOG_FILES = ("/var/log/nivult-digests.log", "/var/log/mavult-digests.log",
              "/var/log/nivult-nightly.log")
 STATO_BACKUP = Path("/opt/nivult/backup-state")
+REBOOT_REQUIRED = Path("/var/run/reboot-required")
 SEGNALAZIONE_REPLICA = Path("/opt/nivult/canarino-replica-segnalata")
 LOG_ARCHIVIO_N5 = Path("/var/log/nivult-archivio.log")
 ORE_MAX_BACKUP = 26
+ORE_MAX_RIAVVIO = 24
 ORE_MAX_N5 = 36
 LIMITE_TELEGRAM = 4096
 RUOLI_CON_LOGIN = ("nivult_app", "nivult_migrator", "nivult_api_lettura",
@@ -288,6 +291,35 @@ def check_backup() -> None:
     if parti[0].strip() != "ok" or not quando or \
             quando < datetime.now(UTC) - timedelta(hours=ORE_MAX_BACKUP):
         allarme(f"backup non fresco o fallito ({parti})")
+
+
+def check_riavvio(adesso: datetime | None = None) -> None:
+    """11/12/2026: unattended-upgrades non riavvia piu' da solo alle 04:00
+    (ha troncato il backup delle 03:17). Un riavvio rimandato va pero'
+    segnalato se resta in attesa da oltre 24 ore."""
+    adesso = adesso or datetime.now(UTC)
+    if not REBOOT_REQUIRED.exists():
+        return
+    try:
+        quando = datetime.fromtimestamp(REBOOT_REQUIRED.stat().st_mtime, UTC)
+    except OSError:
+        return
+    ore = (adesso - quando).total_seconds() / 3600
+    if ore <= ORE_MAX_RIAVVIO:
+        nota(f"riavvio in attesa da {int(ore)}h (<={ORE_MAX_RIAVVIO}h)")
+        return
+    pkgs = REBOOT_REQUIRED.with_name(REBOOT_REQUIRED.name + ".pkgs")
+    try:
+        pacchetti = [r.strip() for r in pkgs.read_text().splitlines() if r.strip()]
+    except OSError:
+        pacchetti = []
+    if pacchetti:
+        elenco = ", ".join(pacchetti[:15])
+        if len(pacchetti) > 15:
+            elenco += f" (+{len(pacchetti) - 15} altri)"
+    else:
+        elenco = "elenco pacchetti non leggibile"
+    allarme(f"riavvio in attesa da {int(ore)}h: {elenco}")
 
 
 def check_replica(env_niv: dict, adesso: datetime | None = None) -> None:
@@ -569,8 +601,8 @@ def componi_messaggio(allarmi: list[str], note: list[str], lunedi: bool) -> str:
         note_finali = note
     else:
         testa = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, ruoli, backup, replica, N5, "
-                 "pre-scorer, risorse, technographics.\n\n")
+                 "API, B2B, campioni, servizi, digest, ruoli, backup, riavvio, "
+                 "replica, N5, pre-scorer, risorse, technographics.\n\n")
         voci = [f"• {_esc(n)}" for n in note]
         note_finali = []
     testo = testa
@@ -631,6 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     prova("digest", lambda: check_digest(env_niv, env_mav))
     prova("ruoli", lambda: check_ruoli(env_niv))
     prova("backup", check_backup)
+    prova("riavvio", check_riavvio)
     prova("replica", lambda: check_replica(env_niv))
     prova("archiviazione N5", check_n5)
     prova("pre-scorer", lambda: check_prescore(env_mav))

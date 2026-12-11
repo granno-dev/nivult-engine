@@ -7,7 +7,7 @@ Configurazione del server, versionata. Nessun segreto qui dentro.
 | `backup.sh` | `/opt/nivult/backup.sh` (0700) | cron 03:00 |
 | certificato pubblico | `/opt/nivult/backup-recipient.pem` (0644) | **non versionato**: `.gitignore` blocca ogni `*.pem`, e la regola resta assoluta per non lasciare varchi |
 | `backup.env.example` | `/opt/nivult/backup.env` (0600) | credenziali Storage Box, **mai** nel repo |
-| `52nivult-security` | `/etc/apt/apt.conf.d/` | solo canale security, riavvio 04:00 |
+| `52nivult-security` | `/etc/apt/apt.conf.d/` | solo canale security, niente riavvio automatico (riavvio manuale coordinato) |
 | `cron.sh` | resta in `deploy/` | installa TUTTI i lavori periodici, senza cancellare gli altri |
 
 ## I lavori periodici si installano con `cron.sh`, mai a mano
@@ -21,7 +21,7 @@ sudo deploy/cron.sh --check  # verifica e basta, esce 1 se manca qualcosa
 |---|---|---|
 | 01:00 | ingestione (`nightly.sh`) | prima dei digest: il primo giro del mattino deve trovare le offerte della notte |
 | 02:30 | ATS/Wikidata (`ats-nightly.sh`) | dopo l'ingestione, prima del backup |
-| 03:00 | backup (`backup.sh`) | a valle di tutto, e prima del riavvio automatico delle 04:00 |
+| 03:17 | backup (`backup-primario.sh`) | a valle della manutenzione; nessun riavvio automatico lo interrompe piu' |
 | ogni ora al :10 | digest (`digests.sh`) | l'orario di invio e' quello dell'utente, nel suo fuso: un giro al giorno consegnerebbe in ritardo |
 | 05:50 | pagine SEO (`nivult.ats.pagine_seo`) | dopo l'ATS delle 02:30: rigenera `vetrina/ats/`, `vetrina/job-board/`, `vetrina/solutions/`, le sitemap e l'indice; date dinamiche solo per ATS, date editoriali per gli altri contenuti; log in `/var/log/nivult-pagine-seo.log` |
 

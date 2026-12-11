@@ -200,8 +200,9 @@ python scripts/ponte_ats.py --giorni 60  # allarga la finestra
 In cron **ogni 30 minuti** (`deploy/cron.sh`), con `flock`: da quando la
 raccolta è continua il ponte non aspetta più la notte, e un'offerta
 trovata alle 10:00 può finire nel digest delle 11:10. Nacque a 05:00 —
-dopo l'ATS delle 02:30 e dopo il riavvio delle 04:00 che troncherebbe un
-travaso a metà — e quel giro resta compreso nei mezz'ora.
+dopo l'ATS delle 02:30 e dopo il riavvio delle 04:00 (allora automatico,
+disattivato l'11/12/2026) che troncherebbe un travaso a metà — e quel giro
+resta compreso nei mezz'ora.
 
 ### Gli adapter dell'ATS si rompono in silenzio — e l'officina li ripara
 
@@ -1827,6 +1828,15 @@ Se la copia off-site non è configurata o fallisce, lo script **esce in errore**
 solo sul disco del database non è un backup, è una copia, e un off-site che
 smette in silenzio è il modo classico di scoprirlo troppo tardi.
 
+**Interruzioni (11/12/2026):** lo script ha un `trap` su `TERM`, `INT` e
+`EXIT` anomalo (es. `set -e`/`pipefail`): scrive subito
+`failed <ts> interrotto (…)` in `backup-state` (in modo atomico via file
+temporaneo) prima di cancellare i `.part` remoti. Prima il riavvio
+automatico delle 04:00 aveva ucciso `pg_basebackup` lasciando in
+`backup-state` l'`ok` della notte precedente: canarino e sentinella non
+chiamavano finché lo stato non invecchiava. I `.part` sullo Storage Box
+vengono comunque sovrascritti al rilancio (`rclone copyto` / `rclone rcat`).
+
 Ripristino:
 
 ```bash
@@ -1891,10 +1901,14 @@ serve `ssh -L 15432:127.0.0.1:5432 root@<host>`.
 
 Aggiornamenti automatici **solo dal canale security** (`52nivult-security`, con
 `#clear` sulla lista ereditata: in apt.conf le liste si concatenano invece di
-sostituirsi, quindi senza `#clear` l'archivio completo resta dentro). Riavvio
-automatico alle 04:00, dopo la finestra di backup delle 03:00 — un riavvio a
-metà dump lascerebbe un backup troncato, mentre a valle non perde lavoro perché
-il runner di migrazioni e i job a lotti sono riprendibili.
+sostituirsi, quindi senza `#clear` l'archivio completo resta dentro).
+**Niente riavvio automatico** (`Unattended-Upgrade::Automatic-Reboot "false"`
+dall'11/12/2026): il riavvio delle 04:00 — pensato «dopo» il backup — cadeva
+invece a metà del base backup delle 03:17 (~95 minuti) e lo troncava. Gli
+aggiornamenti di sicurezza si installano comunque; il riavvio si fa a mano in
+una finestra coordinata (dopo export e `aggiorna`), e il canarino allarma se
+`/var/run/reboot-required` resta presente da più di 24 ore (con l'elenco di
+`/var/run/reboot-required.pkgs`).
 
 Postgres ascolta solo su `127.0.0.1`. Dall'esterno si passa da un tunnel SSH.
 

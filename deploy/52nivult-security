@@ -1,4 +1,4 @@
-// Nivult — solo aggiornamenti di sicurezza, riavvio alle 04:00.
+// Nivult — solo aggiornamenti di sicurezza; riavvio manuale coordinato.
 // Questo file viene letto dopo 50unattended-upgrades e ne sovrascrive i valori.
 
 #clear Unattended-Upgrade::Allowed-Origins;
@@ -12,13 +12,14 @@ Unattended-Upgrade::Allowed-Origins {
 	"${distro_id}ESM:${distro_codename}-infra-security";
 };
 
-// Riavvio automatico quando un aggiornamento lo richiede, alle 04:00.
-// Dopo la finestra di backup delle 03:00: un riavvio a metà dump lascerebbe
-// un backup troncato. Il runner di migrazioni e i job a lotti sono
-// riprendibili, quindi un riavvio in quella finestra non perde lavoro.
-Unattended-Upgrade::Automatic-Reboot "true";
-Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+// 11/12/2026: niente riavvio automatico alle 04:00. Il backup delle 03:17
+// dura ~95 minuti, quindi le 04:00 cadono a metà: quel giorno il riavvio
+// del kernel ha troncato pg_basebackup («COPY stream ended… Terminated»).
+// Gli aggiornamenti di sicurezza continuano a installarsi; quando serve
+// riavviare lo decide Giuseppe in una finestra coordinata, e il canarino
+// segnala /var/run/reboot-required se resta in attesa da oltre 24 ore.
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
 
 // Le vecchie dipendenze inutilizzate vanno rimosse: su 75 GB non è il disco
 // il problema, sono i pacchetti non aggiornati che restano installati.

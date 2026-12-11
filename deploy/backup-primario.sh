@@ -25,12 +25,24 @@ KEY="$OUT.key.enc"
 TMP=$(mktemp -d "$BASE/backups/.base-backup-$STAMP.XXXXXX")
 PART=""
 KEY_PART=""
+ESITO_SCRITTO=0
 
 log() { echo "$(date -Is) $*"; }
+scrivi_stato() {
+  local esito="$1" dettaglio="$2"
+  printf '%s\t%s\t%s\n' "$esito" "$(date -Is)" "$dettaglio" > "$STATE.tmp.$$"
+  mv -f "$STATE.tmp.$$" "$STATE"
+  ESITO_SCRITTO=1
+}
 die() {
   log "ERRORE: $*"
-  printf 'failed\t%s\t%s\n' "$(date -Is)" "$*" > "$STATE"
+  scrivi_stato failed "$*"
   exit 1
+}
+on_signal() {
+  local sig="$1"
+  trap - TERM INT
+  die "interrotto ($sig)"
 }
 
 exec 9>/var/run/nivult-backup-primario.lock
@@ -59,7 +71,17 @@ REMOTE="nivult:$BACKUP_REMOTE_PATH"
 SSH_OPTS=(-n -p "$BACKUP_REMOTE_PORT" -i "$BACKUP_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes)
 SB="$BACKUP_REMOTE_USER@$BACKUP_REMOTE_HOST"
 
+# 11/12/2026: il riavvio automatico delle 04:00 ha ucciso il backup lasciando
+# in backup-state l'ok della notte prima (fallimento silenzioso). Ora ogni
+# TERM/INT o uscita anomala (set -e, pipefail) scrive failed prima di pulire.
 cleanup() {
+  local rc=$?
+  trap - EXIT TERM INT
+  if [ "$rc" -ne 0 ] && [ "$ESITO_SCRITTO" -eq 0 ]; then
+    log "ERRORE: interrotto (uscita anomala, codice $rc)"
+    scrivi_stato failed "interrotto (uscita anomala, codice $rc)"
+  fi
+  rm -f "$STATE.tmp.$$"
   for file in verify-key.pem password restore-password; do
     if [ -f "$TMP/$file" ]; then
       shred -u "$TMP/$file" 2>/dev/null || rm -f "$TMP/$file"
@@ -74,6 +96,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'on_signal TERM' TERM
+trap 'on_signal INT' INT
 
 WAL_KEEP=$(docker exec "$CONTAINER" psql -U "$DB_SUPERUSER" -d nivult_ats -tAc \
   "SELECT pg_size_bytes(setting || 'MB') FROM pg_settings WHERE name='wal_keep_size'") \
@@ -150,5 +174,5 @@ for ((i=RETENTION; i<${#FILES[@]}; i++)); do
 done
 
 DURATION=$(($(date +%s) - START))
-printf 'ok\t%s\t%s byte\t%s s\tsha256 %s\n' "$(date -Is)" "$SIZE" "$DURATION" "$LOCAL_HASH" > "$STATE"
+scrivi_stato ok "$SIZE byte	$DURATION s	sha256 $LOCAL_HASH"
 log "backup completato e verificato: $SIZE byte in ${DURATION}s"
