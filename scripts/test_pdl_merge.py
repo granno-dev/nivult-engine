@@ -1,0 +1,291 @@
+"""Banco PDL merge (12/12/2026): match per dominio + 5 guardie GLEIF ereditate
++ guardia specifica domini condivisi/piattaforma.
+
+Senza DB e senza rete. Un test per guardia: ogni test costruisce un
+candidato che la guardia DEVE respingere col motivo atteso — se la guardia
+venisse rimossa dal percorso PDL il candidato risulterebbe 'accettato' e il
+test cadrebbe. Piu': parità sulle funzioni condivise con GLEIF, ordine delle
+guardie, conflitto N:1 sul dominio, e il test PSL su hdfc.bank.in (xfail
+finche' la PSL bundled di tldextract non riconosce .bank.in).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import socket
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from nivult.ats import gleif_merge, pdl_merge
+from nivult.domain_guard import inspect_domain
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("accesso di rete nei test offline")
+
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+
+
+GOLDEN_COLS = (
+    "golden_id", "canonical_key", "entity_kind", "trade_name", "legal_name",
+    "primary_domain", "hq_country", "hq_region", "hq_city", "lei",
+    "registry_country", "registry_id", "founded_date", "industry",
+    "size_range", "linkedin_url",
+)
+PDL_COLS = (
+    "dominio", "pdl_id", "nome", "fondata", "fascia", "localita", "regione",
+    "paese", "paese_nome", "settore", "linkedin_url", "fonte", "aggiornato",
+)
+
+
+def _scrivi_csv(percorso: Path, colonne: tuple[str, ...], righe: list[tuple]) -> None:
+    with percorso.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(colonne)
+        w.writerows(righe)
+
+
+def _golden(gid: str, dominio: str, trade: str | None = None,
+            paese: str | None = "IT", reg: tuple[str | None, str | None] = (None, None),
+            kind: str = "company") -> tuple:
+    rc, ri = reg
+    return (gid, f"domain:{dominio}", kind, trade, trade, dominio, paese,
+            None, None, None, rc, ri, None, None, None, None)
+
+
+def _pdl(dominio: str, nome: str, paese: str | None = "IT") -> tuple:
+    return (dominio, f"pdl-{dominio}", nome, None, None, None, None,
+            paese, None, None, None, pdl_merge.FONTE, "2026-12-11T00:00:00+00:00")
+
+
+@pytest.fixture
+def con_banco(tmp_path):
+    """DuckDB con le tabelle dello staging caricate da fixture sintetiche."""
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+
+    def prepara(golden: list[tuple], pdl: list[tuple],
+                membri: list[tuple] | None = None) -> duckdb.DuckDBPyConnection:
+        _scrivi_csv(snap / "golden.csv", GOLDEN_COLS, golden)
+        _scrivi_csv(snap / "aziende_pdl.csv", PDL_COLS, pdl)
+        _scrivi_csv(snap / "domini_membri.csv", ("golden_id", "dominio"),
+                    membri or [])
+        con = pdl_merge._apri_duckdb(tmp_path)
+        con.execute(f"CREATE OR REPLACE TABLE golden_snapshot AS "
+                    f"SELECT * FROM read_csv('{snap / 'golden.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE aziende_pdl AS "
+                    f"SELECT * FROM read_csv('{snap / 'aziende_pdl.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE domini_membri AS "
+                    f"SELECT * FROM read_csv('{snap / 'domini_membri.csv'}', header=true, all_varchar=true)")
+        return con
+
+    return prepara
+
+
+def _esiti(con: duckdb.DuckDBPyConnection) -> dict[str, tuple[str, str | None]]:
+    pdl_merge.esegui_match(con)
+    return {gid: (stato, motivo) for gid, stato, motivo in con.execute(
+        "SELECT golden_id, status, motivo FROM pdl_match_candidates").fetchall()}
+
+
+def test_match_base_accettato(con_banco):
+    con = con_banco(
+        [_golden("g-acme", "acme.com", trade="Acme Srl")],
+        [_pdl("acme.com", "Acme")])
+    assert _esiti(con)["g-acme"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_dominio_condiviso_piattaforma(con_banco):
+    # hourly.io: denylist qualita (piattaforma Hourly, 6 tenant)
+    con = con_banco(
+        [_golden("g-hourly", "hourly.io", trade="Hourly Inc", paese="US")],
+        [_pdl("hourly.io", "Hourly", paese="US")])
+    assert _esiti(con)["g-hourly"] == ("scartato", "dominio_condiviso")
+    con.close()
+
+    con = con_banco(
+        [_golden("g-hdfc", "bank.in", trade="HDFC Bank", paese="IN")],
+        [_pdl("bank.in", "HDFC Bank", paese="IN")])
+    assert _esiti(con)["g-hdfc"] == ("scartato", "dominio_condiviso")
+    con.close()
+
+
+def test_guardia_dominio_respinto_da_domain_guard(con_banco):
+    # hosted ATS: domain_guard respinge myworkdayjobs.com come dominio aziendale
+    con = con_banco(
+        [_golden("g-wdj", "myworkdayjobs.com", trade="Acme", paese="US")],
+        [_pdl("myworkdayjobs.com", "Acme", paese="US")])
+    assert _esiti(con)["g-wdj"] == ("scartato", "dominio_condiviso")
+    con.close()
+
+
+def test_conflitto_n1_dominio_su_piu_golden(con_banco):
+    con = con_banco(
+        [_golden("g1", "shared.com", trade="Shared One"),
+         _golden("g2", "shared.com", trade="Shared Two")],
+        [_pdl("shared.com", "Shared")])
+    esiti = _esiti(con)
+    assert esiti["g1"] == ("conflitto_n1", "dominio_su_piu_golden")
+    assert esiti["g2"] == ("conflitto_n1", "dominio_su_piu_golden")
+    con.close()
+
+
+def test_guardia_golden_gia_registrato(con_banco):
+    # identificato di registro + nome PDL diverso: il dominio da solo non basta
+    con = con_banco(
+        [_golden("g-reg", "alpha.com", trade="Beta Srl", reg=("IT", "123456"))],
+        [_pdl("alpha.com", "Gamma Spa")])
+    assert _esiti(con)["g-reg"] == ("scartato", "golden_gia_registrato")
+    con.close()
+
+    # ...ma se il nome PDL combacia (e il dominio lo corrobora), il match
+    # e' confermato
+    con = con_banco(
+        [_golden("g-reg2", "beta.com", trade="Beta Srl", reg=("IT", "123456"))],
+        [_pdl("beta.com", "Beta")])
+    assert _esiti(con)["g-reg2"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_paese_non_coincide(con_banco):
+    con = con_banco(
+        [_golden("g-us", "acme.com", trade="Acme Inc", paese="US")],
+        [_pdl("acme.com", "Acme", paese="IT")])
+    assert _esiti(con)["g-us"] == ("scartato", "paese_non_coincide")
+    con.close()
+
+    # Golden senza paese: ammesso (decisione documentata: niente disaccordo
+    # dimostrabile; la chiave resta il dominio), marcato in evidence.
+    con = con_banco(
+        [_golden("g-nopaese", "acme.com", trade="Acme", paese=None)],
+        [_pdl("acme.com", "Acme", paese="IT")])
+    assert _esiti(con)["g-nopaese"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_entita_non_ordinaria(con_banco):
+    con = con_banco(
+        [_golden("g-gov", "xyz.gov", trade="Xyz", paese="US")],
+        [_pdl("xyz.gov", "Xyz", paese="US")])
+    assert _esiti(con)["g-gov"] == ("scartato", "entita_non_ordinaria")
+    con.close()
+
+    # anche via dominio membro del Golden, non solo primary_domain
+    con = con_banco(
+        [_golden("g-mem", "clean.com", trade="Clean", paese="US")],
+        [_pdl("clean.com", "Clean", paese="US")],
+        membri=[("g-mem", "abc.gov")])
+    assert _esiti(con)["g-mem"] == ("scartato", "entita_non_ordinaria")
+    con.close()
+
+
+def test_guardia_dominio_non_corrobora(con_banco):
+    # il caso QC di gleif: «Connect» su mheducation.com non e' corroborato
+    con = con_banco(
+        [_golden("g-conn", "mheducation.com", trade="McGraw Hill", paese="US")],
+        [_pdl("mheducation.com", "Connect", paese="US")])
+    assert _esiti(con)["g-conn"] == ("scartato", "dominio_non_corrobora")
+    con.close()
+
+
+def test_guardia_nome_attuale_non_corrobora(con_banco):
+    # societa' rinominata: il dominio corrobora il vecchio nome PDL, ma il
+    # Golden oggi si chiama diversamente -> il nome PDL non e' conferma
+    con = con_banco(
+        [_golden("g-rin", "alpha.com", trade="Gamma Systems", paese="US")],
+        [_pdl("alpha.com", "Alpha Industries", paese="US")])
+    assert _esiti(con)["g-rin"] == ("scartato", "nome_attuale_non_corrobora")
+    con.close()
+
+
+def test_ordine_guardie_primo_scatto(con_banco):
+    # viola paese E nome attuale: vince la prima nella catena (paese)
+    con = con_banco(
+        [_golden("g-ord", "alpha.com", trade="Gamma Systems", paese="US")],
+        [_pdl("alpha.com", "Alpha Industries", paese="IT")])
+    assert _esiti(con)["g-ord"] == ("scartato", "paese_non_coincide")
+    con.close()
+
+
+def test_token_generici_non_corroborano():
+    # «bank» e' in TOKEN_GENERICI_NOME: «HDFC BANK» su SLD «banca» non basta
+    assert pdl_merge.dominio_corrobora_nome_pdl("banca.example.com", "HDFC Bank") is False
+    # parità GLEIF: le soglie sono quelle di gleif_merge.dominio_corrobora_nome
+    assert gleif_merge.dominio_corrobora_nome(
+        "acme", ["acme", "software"]) is True
+    assert pdl_merge.dominio_corrobora_nome_pdl("acme.com", "Acme Software") is True
+    assert pdl_merge.dominio_corrobora_nome_pdl("myacme.com", "Acme Software") is True
+    assert pdl_merge.dominio_corrobora_nome_pdl("software.com", "Acme Software") is False
+
+
+def test_gleif_parita_funzioni_condivise():
+    # le guardie PDL usano le funzioni GLEIF, non copie: superficie d'import
+    # invariata (gleif_merge non e' stato toccato dal ramo PDL)
+    assert pdl_merge.gleif_merge is gleif_merge
+    assert hasattr(gleif_merge, "guardie_qualita_nome")
+    assert hasattr(gleif_merge, "dominio_corrobora_nome")
+    assert hasattr(gleif_merge, "tokens_nome_agganciato")
+    assert hasattr(gleif_merge, "etichetta_sld_dominio")
+    assert "bank" in gleif_merge.TOKEN_GENERICI_NOME
+    assert gleif_merge.MOTIVO_DOMINIO_NON_CORROBORA == "dominio_non_corrobora"
+
+
+def test_denylist_pdl_estende_qualita():
+    # bank.in e hourly.io sono candidati PDL; il resto della lista arriva da
+    # qualita_golden.DENYLIST_PIATTAFORME (stessa base del 09/12)
+    assert "bank.in" in pdl_merge.DENYLIST_PIATTAFORME_PDL
+    assert "hourly.io" in pdl_merge.DENYLIST_PIATTAFORME_PDL
+    assert "join.com" in pdl_merge.DENYLIST_PIATTAFORME_PDL
+    assert pdl_merge.dominio_piattaforma("bank.in") is True
+    assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
+    assert pdl_merge.dominio_piattaforma("acme.com") is False
+
+
+@pytest.mark.xfail(
+    reason="PSL bundled tldextract 5.3.0 senza .bank.in: riconosciuto 'bank.in'"
+           " invece di 'hdfc.bank.in' — si sblocca aggiornando la PSL",
+    strict=True)
+def test_psl_bank_in_riconosciuto():
+    assert inspect_domain("hdfc.bank.in").domain == "hdfc.bank.in"
+
+
+def test_psl_bank_in_stato_attuale_documentato():
+    # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
+    # oggi hdfc.bank.in collassa su bank.in, suffisso condiviso -> denylist
+    assert inspect_domain("hdfc.bank.in").domain == "bank.in"
+    assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
+
+
+def test_end_to_end_dry_run(con_banco, tmp_path):
+    # fixture -> match -> report -> esporta -> applica dry-run: nessun DB,
+    # unici file scritti nel workdir (come la prova a secco di domani)
+    con = con_banco(
+        [_golden("g-acme", "acme.com", trade="Acme Srl"),
+         _golden("g-conn", "mheducation.com", trade="McGraw Hill", paese="US"),
+         _golden("g-us", "beta.com", trade="Beta Inc", paese="US")],
+        [_pdl("acme.com", "Acme"),
+         _pdl("beta.com", "Beta", paese="IT"),
+         _pdl("mheducation.com", "Connect", paese="US")])
+    pdl_merge.esegui_match(con)
+    con.close()
+    risultato = pdl_merge.report(tmp_path)
+    assert (tmp_path / "report-pdl.md").is_file()
+    assert (tmp_path / "report-pdl.json").is_file()
+    assert risultato["copertura"]["match"] == 1  # solo g-acme
+    assert any(c["strato"].startswith("C-escluso") for c in risultato["campione"])
+    meta = pdl_merge.esporta_accettati(tmp_path)
+    assert meta["righe"] == 1
+    dry = pdl_merge.applica(tmp_path, "postgresql://127.0.0.1:1/inesistente")
+    assert dry["conferma"] is False and dry["da_scrivere"] == {"candidati": 1}
+    assert dry["scritti"] is None
+    assert (tmp_path / "applica-pdl-dryrun.json").is_file()
+    riga = json.loads((tmp_path / pdl_merge.EXPORT_NOME).read_text().strip())
+    assert riga["golden_id"] == "g-acme"
+    assert riga["provenienza"]["fonte"] == pdl_merge.FONTE

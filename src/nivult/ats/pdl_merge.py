@@ -1,0 +1,801 @@
+"""Merge PDL -> Golden Record: staging, match per dominio, guardie, merge.
+
+Sprint 2 blocco PDL (12/12/2026), sul modello di gleif_bulk/gleif_merge con
+la stessa disciplina: DRY-RUN di default, scrittura solo con --conferma +
+--backup-file, rollback chirurgico con --annulla. ZERO scrittura su Postgres
+senza --conferma (connessione aperta read-only) e zero scrittura sulle
+tabelle del build in ogni caso.
+
+Fonte: tabella `aziende_pdl` (People Data Labs, Free Company Dataset,
+CC BY 4.0 — attribuzione nella colonna fonte), popolata da
+`nivult.ats.aziende_pdl --aggancia`: il sottoinsieme del dump gratuito di
+~22 milioni di aziende i cui domini normalizzati (eTLD+1, come
+`nivult.domain_guard`) agganciano i domini che seguiamo. Il match e' SOLO
+per dominio registrabile: il nome PDL e' conferma, mai chiave.
+
+Fasi (default: staging -> match -> report):
+
+    python -m nivult.ats.pdl_merge --workdir /mnt/HC_Volume_106941692/pdl-staging --staging
+    python -m nivult.ats.pdl_merge --match
+    python -m nivult.ats.pdl_merge --report
+    python -m nivult.ats.pdl_merge --esporta-accettati
+    python -m nivult.ats.pdl_merge --applica                 # DRY-RUN
+    python -m nivult.ats.pdl_merge --applica --conferma --backup-file <path>
+    python -m nivult.ats.pdl_merge --annulla                 # DRY-RUN
+
+La scrittura di --applica va nella tabella di staging pdl_match_candidates
+(migrazione 0134, INERTE: il build notturno non la legge): rende i candidati
+decidibili in SQL dopo la revisione del campione. Le guardie ereditate da
+GLEIF (`nivult.ats.gleif_merge`, validate 8-11/12/2026) e quella specifica
+per una fonte a dominio:
+
+0. dominio_condiviso: dominio della denylist piattaforme (base:
+   qualita_golden.DENYLIST_PIATTAFORME + bank.in/hourly.io) o respinto da
+   domain_guard, oppure usato come primary_domain da piu' Golden company
+   (conflitto N:1 -> status conflitto_n1, mai accettato);
+1. golden_gia_registrato: Golden gia' con numero di registro (qualsiasi
+   fonte) -> il nome PDL deve combaciare con un nome attuale del Golden,
+   altrimenti salta (l'anagrafica di registro vince sul dominio sporco);
+2. paese_non_coincide: hq_country del Golden e paese PDL entrambi noti e
+   diversi -> salta (niente match cross-country; il dominio non sposta la
+   sede). Golden senza paese: ammesso, marcato in evidence;
+3. entita_non_ordinaria: Golden (o un suo dominio membro) su dominio
+   governativo/istituzionale (.gov, .gov.uk, .ca.gov, .gouv.fr, .edu);
+4. dominio_non_corrobora: la SLD del dominio deve «parlare» col nome PDL
+   (stessa funzione GLEIF: token >= 4 non generico, SLD contenuta nel
+   nome compattato >= 5, acronimo >= 3; TOKEN_GENERICI_NOME non valgono);
+5. nome_attuale_non_corrobora: societa' rinominate — se il Golden ha nomi
+   attuali (trade/legal), il nome PDL deve combaciarne uno (norm,
+   contenimento o token distintivo condiviso): un nome PDL che e' solo
+   l'ex ragione sociale non basta, anche se il dominio lo corrobora.
+
+Le guardie sono eseguite DENTRO DuckDB come UDF sulle funzioni Python
+condivise con GLEIF: un'unica fonte di verita', testabile senza DB. La
+prima guardia che scatta decide il motivo (come in gleif_merge).
+
+Lettura a flusso: snapshot Golden + aziende_pdl in UNICA transazione
+read-only verso Postgres (COPY, come gleif_bulk.estrai_snapshot), tutto il
+matching in DuckDB, niente dataset intero in RAM.
+
+Nota di perimetro (da confermare col capocantiere): i claim pdl dal flusso
+esistente (aziende_pdl -> company_outcore) entrano gia' nel build non
+filtrati dalle guardie: questo modulo e' il quality gate che quantifica il
+bene (copertura) e il male (match respinti) PRIMA di qualsiasi decisione
+sulla sorgente. Nessuna modifica al build.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import os
+import resource
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psycopg
+
+from nivult.ats import gleif_bulk, gleif_merge, qualita_golden
+from nivult.ats.gleif_bulk import norm_nome_gleif
+from nivult.domain_guard import inspect_domain, normalize_company_domain
+
+log = logging.getLogger("nivult.ats.pdl_merge")
+
+WORKDIR_DEFAULT = "/mnt/HC_Volume_106941692/pdl-staging"
+EXPORT_NOME = "export-accettati-pdl.jsonl"
+REPORT_NOME = "report-pdl"
+FONTE = "People Data Labs, Free Company Dataset, CC BY 4.0"
+MERGE_MARKER = "pdl:merge"
+
+# Denylist piattaforme: la base CERTA del blocco qualita' (09/12/2026) piu'
+# i candidati specifici della fonte a dominio. hourly.io c'e' gia' (6 tenant,
+# 3.250 offerte); bank.in e' il suffisso condiviso delle banche indiane che
+# la PSL bundled di tldextract 5.3.0 non riconosce ancora come pubblico:
+# inspect_domain('hdfc.bank.in') restituisce 'bank.in', fondendo ogni banca
+# indiana in un unico dominio condiviso.
+DENYLIST_EXTRA_PDL = {
+    "bank.in": "suffisso condiviso banche indiane (PSL non aggiornata)",
+    "hourly.io": "piattaforma Hourly (gia' in denylist qualita)",
+}
+DENYLIST_PIATTAFORME_PDL: dict[str, str] = {
+    **qualita_golden.DENYLIST_PIATTAFORME, **DENYLIST_EXTRA_PDL}
+
+MOTIVO_DOMINIO_CONDIVISO = "dominio_condiviso"
+MOTIVO_PAESE_NON_COINCIDE = "paese_non_coincide"
+MOTIVO_NOME_ATTUALE_NON_CORROBORA = "nome_attuale_non_corrobora"
+
+# ── guardie (funzioni pure: le stesse che DuckDB registra come UDF) ──
+
+def dominio_piattaforma(dominio: Any) -> bool:
+    """Dominio condiviso/piattaforma: denylist PDL (sul dominio grezzo o
+    normalizzato eTLD+1) o respinto da domain_guard (hosted ATS, job board,
+    freemail, suffisso privato sconosciuto, ...)."""
+    if not dominio:
+        return False
+    d = str(dominio).strip().casefold()
+    if d in DENYLIST_PIATTAFORME_PDL:
+        return True
+    if normalize_company_domain(dominio) in DENYLIST_PIATTAFORME_PDL:
+        return True
+    return inspect_domain(dominio).reject is not None
+
+
+def nomi_combaciano(nome_pdl: Any, *nomi_golden: Any) -> bool:
+    """Il nome PDL combacia con un nome attuale del Golden: norm uguali,
+    contenimento, o un token distintivo (>= 4, non generico) condiviso."""
+    a = norm_nome_gleif(str(nome_pdl or ""))
+    if not a:
+        return False
+    ta = [t for t in a.split() if t not in gleif_merge.STOPWORDS_NOME]
+    for nome in nomi_golden:
+        b = norm_nome_gleif(str(nome or ""))
+        if not b:
+            continue
+        if a == b or a in b or b in a:
+            return True
+        tb = {t for t in b.split() if t not in gleif_merge.STOPWORDS_NOME}
+        if any(len(t) >= 4 and t not in gleif_merge.TOKEN_GENERICI_NOME
+               and t in tb for t in ta):
+            return True
+    return False
+
+
+def golden_gia_registrato(registry_country: Any, registry_id: Any,
+                          nome_pdl: Any, trade_name: Any, legal_name: Any,
+                          ) -> bool:
+    """Guardia 1: il Golden ha gia' un numero di registro (qualsiasi fonte)
+    -> il dominio da solo non basta, deve combaciare anche il nome."""
+    if not (registry_country and str(registry_country).strip()
+            and registry_id and str(registry_id).strip()):
+        return False
+    return not nomi_combaciano(nome_pdl, trade_name, legal_name)
+
+
+def dominio_corrobora_nome_pdl(dominio: Any, nome_pdl: Any) -> bool:
+    """Guardia 4: la SLD del dominio «parla» col nome PDL (stessa funzione
+    e soglie GLEIF; token generici non valgono come prova)."""
+    tokens = gleif_merge.tokens_nome_agganciato(
+        norm_nome_gleif(str(nome_pdl or "")))
+    sld = gleif_merge.etichetta_sld_dominio(dominio)
+    return bool(sld) and gleif_merge.dominio_corrobora_nome(sld, tokens)
+
+
+def nome_monoparola(nome: Any) -> bool:
+    """Il nome normalizzato si riduce a un token solo (misura di rischio)."""
+    norm = norm_nome_gleif(str(nome or ""))
+    return bool(norm) and " " not in norm
+
+
+def _nome_combacia_3(nome_pdl: Any, trade_name: Any, legal_name: Any) -> bool:
+    return nomi_combaciano(nome_pdl, trade_name, legal_name)
+
+
+def cctld_paese(cc: Any) -> str | None:
+    """ccTLD -> ISO2 minuscolo (uk -> gb), NULL se non e' un ccTLD a 2
+    caratteri: usato nel campione per il rischio ccTLD != paese PDL."""
+    cc = str(cc or "").strip().casefold()
+    if len(cc) != 2:
+        return None
+    return "gb" if cc == "uk" else cc
+
+
+# ── snapshot: UNICA transazione read-only verso Postgres ─────────────
+_COPY_PDL_GOLDEN = """
+COPY (
+  SELECT golden_id::text, canonical_key, entity_kind, trade_name, legal_name,
+         primary_domain, hq_country, hq_region, hq_city, lei,
+         registry_country, registry_id, founded_date::text,
+         industry, size_range, linkedin_url
+    FROM companies_golden
+   WHERE status = 'active' AND merged_into IS NULL
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+_COPY_PDL_DOMINI_MEMBRI = """
+COPY (
+  SELECT m.golden_id::text, a.site_domain AS dominio
+    FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
+   WHERE m.link_status = 'active' AND a.site_domain IS NOT NULL
+     AND btrim(a.site_domain) <> ''
+  UNION
+  SELECT m.golden_id::text, a.logo_domain
+    FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
+   WHERE m.link_status = 'active' AND a.logo_domain IS NOT NULL
+     AND btrim(a.logo_domain) <> ''
+  UNION
+  SELECT m.golden_id::text, d.domain
+    FROM company_entity_members m JOIN company_domains d ON d.id = m.domain_id
+   WHERE m.link_status = 'active' AND d.domain IS NOT NULL
+     AND btrim(d.domain) <> ''
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+_COPY_PDL_AZIENDE = """
+COPY (
+  SELECT dominio, pdl_id, nome, fondata, fascia, localita, regione, paese,
+         paese_nome, settore, linkedin_url, fonte, aggiornato::text
+    FROM aziende_pdl
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+
+def estrai_snapshot(workdir: Path, dsn: str) -> dict:
+    """Golden + domini membri + aziende_pdl in UNA transazione read-only:
+    nessun lock resta aperto, nessuna scrittura possibile."""
+    out = workdir / "snapshot"
+    out.mkdir(parents=True, exist_ok=True)
+    conteggi = {}
+    opzioni = "-c default_transaction_read_only=on -c statement_timeout=30000"
+    with psycopg.connect(dsn, autocommit=False, options=opzioni) as con:
+        with con.cursor() as cur:
+            for nome, sql in (("golden", _COPY_PDL_GOLDEN),
+                              ("domini_membri", _COPY_PDL_DOMINI_MEMBRI),
+                              ("aziende_pdl", _COPY_PDL_AZIENDE)):
+                percorso = out / f"{nome}.csv"
+                with cur.copy(sql) as copia, open(percorso, "wb") as f:
+                    f.writelines(copia)
+                with open(percorso, "rb") as f:
+                    conteggi[nome] = max(sum(1 for _ in f) - 1, 0)
+        con.rollback()  # era tutto SELECT: si chiude senza scrivere nulla
+    log.info("snapshot pdl: %s", conteggi)
+    return conteggi
+
+
+def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
+    (workdir / "duckdb-tmp").mkdir(parents=True, exist_ok=True)
+    config = {**gleif_bulk.DUCKDB_CONFIG,
+              "temp_directory": str(workdir / "duckdb-tmp")}
+    con = duckdb.connect(str(workdir / "pdl.duckdb"), config=config)
+    udf = (
+        ("nivult_company_domain", normalize_company_domain, [str], str),
+        ("nivult_pdl_piattaforma", dominio_piattaforma, [str], bool),
+        ("nivult_pdl_gia_registrato", golden_gia_registrato, [str] * 5, bool),
+        ("nivult_pdl_ente_pubblico", gleif_merge._dominio_ente_pubblico, [str], bool),
+        ("nivult_pdl_corrobora", dominio_corrobora_nome_pdl, [str] * 2, bool),
+        ("nivult_pdl_nome_combacia", _nome_combacia_3, [str] * 3, bool),
+        ("nivult_pdl_monoparola", nome_monoparola, [str], bool),
+        ("nivult_pdl_cctld_paese", cctld_paese, [str], str),
+    )
+    for nome, funzione, params, ritorno in udf:
+        con.create_function(nome, funzione, parameters=params,
+                            return_type=ritorno, null_handling="SPECIAL")
+    return con
+
+
+def staging(workdir: Path, dsn: str, refresh: bool = False) -> dict:
+    inizio = time.perf_counter()
+    snap = workdir / "snapshot"
+    if refresh or not (snap / "golden.csv").exists():
+        conteggi = estrai_snapshot(workdir, dsn)
+    else:
+        log.info("staging: snapshot gia' presente, riuso i CSV")
+        conteggi = {}
+    con = _apri_duckdb(workdir)
+    try:
+        s = workdir / "snapshot"
+        con.execute(f"CREATE OR REPLACE TABLE golden_snapshot AS "
+                    f"SELECT * FROM read_csv('{s / 'golden.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE aziende_pdl AS "
+                    f"SELECT * FROM read_csv('{s / 'aziende_pdl.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE domini_membri AS "
+                    f"SELECT * FROM read_csv('{s / 'domini_membri.csv'}', header=true, all_varchar=true)")
+        conteggi_db = {
+            t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+            for t in ("golden_snapshot", "aziende_pdl", "domini_membri")}
+    finally:
+        con.close()
+    stats = {"snapshot": conteggi, "duckdb": conteggi_db,
+             "secondi": round(time.perf_counter() - inizio, 1)}
+    log.info("staging pdl: %s", stats)
+    return stats
+
+
+# ── match (SQL puro, guardie come UDF; una sola passata, niente drift
+# fra scarti e accettati: status e motivo nascono dallo stesso CASE) ──
+_SQL_MATCH_PDL = [
+    # uso del dominio fra TUTTI i golden company: un dominio su piu' golden
+    # e' conflitto anche quando il match PDL tocca un golden solo. I domini
+    # che domain_guard non normalizza rientrano grezzi: non possono fare
+    # match, ma restano visibili fra gli scarti (denylist/guardie).
+    """CREATE OR REPLACE TEMP TABLE _dg AS
+       SELECT coalesce(nivult_company_domain(primary_domain),
+                       lower(trim(primary_domain))) AS dom_norm,
+              count(*) AS n_golden
+         FROM golden_snapshot
+        WHERE entity_kind = 'company'
+          AND primary_domain IS NOT NULL AND primary_domain <> ''
+        GROUP BY 1""",
+    """CREATE OR REPLACE TEMP TABLE _base AS
+       SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
+              g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
+              g.registry_country, g.registry_id, g.founded_date,
+              g.industry, g.size_range, g.linkedin_url,
+              p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
+              p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
+              p.fonte AS pdl_fonte,
+              coalesce(nivult_company_domain(g.primary_domain),
+                       lower(trim(g.primary_domain))) AS dom_norm,
+              d.n_golden AS n_golden_dominio
+         FROM golden_snapshot g
+         JOIN aziende_pdl p
+           ON nivult_company_domain(p.dominio) = nivult_company_domain(g.primary_domain)
+           OR (nivult_company_domain(p.dominio) IS NULL
+               AND nivult_company_domain(g.primary_domain) IS NULL
+               AND lower(trim(p.dominio)) = lower(trim(g.primary_domain)))
+         JOIN _dg d ON d.dom_norm = coalesce(nivult_company_domain(g.primary_domain),
+                                             lower(trim(g.primary_domain)))
+        WHERE g.entity_kind = 'company'
+          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
+    """CREATE OR REPLACE TABLE pdl_match_candidates AS
+       SELECT golden_id, canonical_key, trade_name, legal_name, primary_domain,
+              hq_country, hq_city, hq_region, registry_country, registry_id,
+              founded_date, industry, size_range, linkedin_url,
+              dominio, pdl_id, nome, fondata, fascia, localita, regione, paese,
+              settore, pdl_linkedin_url, pdl_fonte, dom_norm, n_golden_dominio,
+              CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
+                   WHEN motivo IS NOT NULL THEN 'scartato'
+                   ELSE 'accettato' END AS status,
+              CASE WHEN n_golden_dominio > 1 THEN 'dominio_su_piu_golden'
+                   ELSE motivo END AS motivo,
+              CASE WHEN n_golden_dominio > 1 OR motivo IS NOT NULL THEN 0.0
+                   ELSE 1.0 END AS confidence,
+              json_object(
+                  'nome_pdl', nome, 'paese_pdl', paese, 'paese_golden', hq_country,
+                  'paese_mancante_golden', hq_country IS NULL,
+                  'n_golden_dominio', n_golden_dominio,
+                  'motivo', CASE WHEN n_golden_dominio > 1
+                                 THEN 'dominio_su_piu_golden' ELSE motivo END,
+                  'dominio', dominio, 'pdl_id', pdl_id, 'fonte', pdl_fonte,
+                  'guardie', json_object(
+                      'piattaforma', nivult_pdl_piattaforma(dom_norm),
+                      'gia_registrato', nivult_pdl_gia_registrato(
+                          registry_country, registry_id, nome, trade_name, legal_name),
+                      'ente_pubblico', nivult_pdl_ente_pubblico(dom_norm),
+                      'dominio_corrobora', nivult_pdl_corrobora(dom_norm, nome),
+                      'nome_combacia', nivult_pdl_nome_combacia(
+                          nome, trade_name, legal_name))) AS evidence
+         FROM (
+           SELECT b.*,
+                  CASE
+                    WHEN nivult_pdl_piattaforma(dom_norm) THEN 'dominio_condiviso'
+                    WHEN nivult_pdl_gia_registrato(registry_country, registry_id,
+                                                   nome, trade_name, legal_name)
+                         THEN 'golden_gia_registrato'
+                    WHEN hq_country IS NOT NULL AND paese IS NOT NULL
+                         AND upper(trim(hq_country)) <> upper(trim(paese))
+                         THEN 'paese_non_coincide'
+                    WHEN nivult_pdl_ente_pubblico(dom_norm)
+                      OR EXISTS (SELECT 1 FROM domini_membri dm
+                                  WHERE dm.golden_id = b.golden_id
+                                    AND nivult_pdl_ente_pubblico(dm.dominio))
+                         THEN 'entita_non_ordinaria'
+                    WHEN NOT nivult_pdl_corrobora(dom_norm, nome)
+                         THEN 'dominio_non_corrobora'
+                    WHEN (trade_name IS NOT NULL OR legal_name IS NOT NULL)
+                         AND NOT nivult_pdl_nome_combacia(nome, trade_name, legal_name)
+                         THEN 'nome_attuale_non_corrobora'
+                  END AS motivo
+             FROM _base b
+         ) scarti""",
+]
+
+
+def esegui_match(con: duckdb.DuckDBPyConnection) -> dict:
+    for sql in _SQL_MATCH_PDL:
+        con.execute(sql)
+    righe = con.execute(
+        "SELECT status, coalesce(motivo, '-'), count(*) FROM pdl_match_candidates "
+        "GROUP BY 1, 2 ORDER BY 1, 2").fetchall()
+    return {f"{s}/{m}": n for s, m, n in righe}
+
+
+def match(workdir: Path) -> dict:
+    inizio = time.perf_counter()
+    con = _apri_duckdb(workdir)
+    try:
+        conteggi = esegui_match(con)
+    finally:
+        con.close()
+    log.info("match pdl: %s (%ss)", conteggi,
+             round(time.perf_counter() - inizio, 1))
+    return conteggi
+
+
+# ── report ───────────────────────────────────────────────────────────
+_TLD_GENERICI = frozenset({
+    "com", "org", "net", "io", "co", "ai", "app", "inc", "dev", "xyz", "biz",
+    "info", "jobs", "careers",
+})
+
+
+def report(workdir: Path) -> dict:
+    inizio = time.perf_counter()
+    con = _apri_duckdb(workdir)
+    try:
+        base = {
+            "golden_attivi": con.execute(
+                "SELECT count(*) FROM golden_snapshot").fetchone()[0],
+            "golden_company": con.execute(
+                "SELECT count(*) FROM golden_snapshot WHERE entity_kind = 'company'"
+            ).fetchone()[0],
+            "aziende_pdl_righe": con.execute(
+                "SELECT count(*) FROM aziende_pdl").fetchone()[0],
+            "golden_con_dominio_pdl": con.execute(
+                "SELECT count(DISTINCT golden_id) FROM pdl_match_candidates"
+            ).fetchone()[0],
+        }
+        per_status = {f"{s}/{m}": n for s, m, n in con.execute(
+            "SELECT status, coalesce(motivo, '-'), count(*) FROM pdl_match_candidates "
+            "GROUP BY 1, 2 ORDER BY 1, 2").fetchall()}
+        cop = con.execute("""
+            SELECT count(*),
+              count(*) FILTER (fascia IS NOT NULL AND (size_range IS NULL OR trim(size_range) = '')),
+              count(*) FILTER (fondata IS NOT NULL AND founded_date IS NULL),
+              count(*) FILTER (fondata IS NOT NULL AND founded_date IS NOT NULL
+                               AND try_cast(split_part(founded_date, '-', 1) AS INTEGER) <> try_cast(fondata AS INTEGER)),
+              count(*) FILTER (settore IS NOT NULL AND (industry IS NULL OR trim(industry) = '')),
+              count(*) FILTER (pdl_linkedin_url IS NOT NULL AND (linkedin_url IS NULL OR trim(linkedin_url) = '')),
+              count(*) FILTER (paese IS NOT NULL AND hq_country IS NULL),
+              count(*) FILTER (localita IS NOT NULL AND (hq_city IS NULL OR trim(hq_city) = '')),
+              count(*) FILTER (paese IS NOT NULL AND hq_country IS NOT NULL
+                               AND upper(trim(hq_country)) <> upper(trim(paese)))
+            FROM pdl_match_candidates WHERE status = 'accettato'""").fetchone()
+        copertura = dict(zip(
+            ("match", "size_range", "fondata", "disaccordo_fondata", "industry",
+             "linkedin_url", "hq_country", "hq_city", "disaccordo_paese"),
+            cop, strict=True))
+        campione = _campione(con)
+    finally:
+        con.close()
+    risultato = {
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+        "fonte": FONTE,
+        "base": base,
+        "match": per_status,
+        "copertura": copertura,
+        "campione": campione,
+        "risorse": {"secondi": round(time.perf_counter() - inizio, 1),
+                    "max_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024},
+    }
+    _scrivi_report(workdir, risultato)
+    return risultato
+
+
+def _tld_sql() -> str:
+    return "(" + ", ".join(f"'{t}'" for t in sorted(_TLD_GENERICI)) + ")"
+
+
+def _campione(con: duckdb.DuckDBPyConnection, n_casuali: int = 30,
+              n_rischiosi: int = 20, n_esclusi: int = 5) -> list[dict]:
+    """30 accettati casuali (md5 deterministico) + i piu' rischiosi (senza
+    paese Golden, nome monoparola, ccTLD dominio != paese PDL) + esclusi
+    per ogni motivo. I giudizi si aggiungono a mano in revisione."""
+    righe: list[dict] = []
+
+    def aggiungi(rows: list, strato: str) -> None:
+        for r in rows:
+            (gid, dominio, pdl_id, nome, fondata, fascia, paese_pdl, settore,
+             trade, legal, gdom, paese_g, citta_g, stato, motivo) = r
+            righe.append({
+                "golden_id": gid, "dominio": dominio, "pdl_id": pdl_id,
+                "nome_pdl": nome, "fondata": fondata, "fascia": fascia,
+                "paese_pdl": paese_pdl, "settore": settore,
+                "trade_name": trade, "legal_name": legal,
+                "golden_dominio": gdom, "paese_golden": paese_g,
+                "citta_golden": citta_g,
+                "status": stato, "motivo": motivo, "strato": strato,
+                "giudizio": None,
+            })
+
+    colonne = """golden_id, dominio, pdl_id, nome, fondata, fascia, paese, settore,
+                 trade_name, legal_name, primary_domain, hq_country, hq_city, status, motivo"""
+    aggiungi(con.execute(f"""
+        SELECT {colonne} FROM pdl_match_candidates
+         WHERE status = 'accettato'
+         ORDER BY md5(golden_id || dominio) LIMIT {n_casuali}""").fetchall(), "A-casuale")
+    aggiungi(con.execute(f"""
+        SELECT {colonne} FROM pdl_match_candidates
+         WHERE status = 'accettato'
+           AND (hq_country IS NULL
+                OR nivult_pdl_monoparola(nome)
+                OR (length(nivult_pdl_cctld_paese(regexp_extract(dominio, '([a-z]+)$', 1))) = 2
+                    AND lower(regexp_extract(dominio, '([a-z]+)$', 1)) NOT IN {_tld_sql()}
+                    AND paese IS NOT NULL
+                    AND upper(nivult_pdl_cctld_paese(regexp_extract(dominio, '([a-z]+)$', 1)))
+                        <> upper(paese)))
+         ORDER BY md5(golden_id || dominio || 'rischio') LIMIT {n_rischiosi}""").fetchall(), "B-rischioso")
+    for (motivo,) in con.execute(
+            "SELECT DISTINCT motivo FROM pdl_match_candidates "
+            "WHERE status = 'scartato' AND motivo IS NOT NULL ORDER BY 1").fetchall():
+        aggiungi(con.execute(f"""
+            SELECT {colonne} FROM pdl_match_candidates
+             WHERE status = 'scartato' AND motivo = ?
+             ORDER BY md5(golden_id || dominio || 'escluso') LIMIT {n_esclusi}""",
+            (motivo,)).fetchall(), f"C-escluso:{motivo}")
+    return righe
+
+
+def _scrivi_report(workdir: Path, r: dict) -> None:
+    (workdir / f"{REPORT_NOME}.json").write_text(
+        json.dumps(r, indent=1, ensure_ascii=False, default=str))
+    base, match, cop = r["base"], r["match"], r["copertura"]
+    righe_match = "\n".join(f"| {k} | {v} |" for k, v in sorted(match.items()))
+    campione_md = "\n".join(
+        "| {strato} | {dominio} | {nome_pdl} | {trade_name} / {legal_name} | "
+        "{paese_pdl} / {paese_golden} | {fascia} | {fondata} |".format(**{
+            k: (str(v)[:60] if v is not None else "")
+            for k, v in x.items() if k in {
+                "strato", "dominio", "nome_pdl", "trade_name", "legal_name",
+                "paese_pdl", "paese_golden", "fascia", "fondata"}})
+        for x in r["campione"])
+    md = f"""# Report PDL — match per dominio sui Golden (dry-run)
+
+Generato: {r['generato_at']} — fonte: {r['fonte']}
+
+## 1. Base
+- Golden attivi: **{base['golden_attivi']}** (company: **{base['golden_company']}**)
+- Righe `aziende_pdl` (dump PDL agganciato ai domini seguiti): **{base['aziende_pdl_righe']}**
+- Golden con match candidato per dominio: **{base['golden_con_dominio_pdl']}**
+
+## 2. Match per status/motivo
+| status/motivo | n |
+|---|---|
+{righe_match}
+
+## 3. Copertura sugli accettati
+| voce | n |
+|---|---|
+| match accettati | {cop['match']} |
+| size_range oggi NULL (PDL la riempirebbe) | {cop['size_range']} |
+| founded_date oggi NULL (PDL la riempirebbe) | {cop['fondata']} |
+| disaccordo fondata (anno Golden != PDL) | {cop['disaccordo_fondata']} |
+| industry oggi NULL (PDL la riempirebbe) | {cop['industry']} |
+| linkedin_url oggi NULL (PDL la riempirebbe) | {cop['linkedin_url']} |
+| hq_country oggi NULL (PDL la riempirebbe) | {cop['hq_country']} |
+| hq_city oggi NULL (PDL la riempirebbe) | {cop['hq_city']} |
+| disaccordo paese Golden!=PDL fra accettati | {cop['disaccordo_paese']} |
+
+## 4. Risorse
+```json
+{json.dumps(r['risorse'], indent=1)}
+```
+
+## 5. Campione di {len(r['campione'])} righe (selezione deterministica, giudizio in revisione)
+| strato | dominio | nome PDL | Golden trade/legal | paese PDL/Golden | fascia | fondata |
+|---|---|---|---|---|---|---|
+{campione_md}
+"""
+    (workdir / f"{REPORT_NOME}.md").write_text(md)
+
+
+# ── esporta accettati ────────────────────────────────────────────────
+def esporta_accettati(workdir: Path) -> dict:
+    con = _apri_duckdb(workdir)
+    percorso = workdir / EXPORT_NOME
+    provenienza = {"fonte": FONTE,
+                   "esportato_at": dt.datetime.now(dt.UTC).isoformat()}
+    viste: set[tuple[str, str]] = set()
+    n = 0
+    try:
+        cur = con.execute("""
+            SELECT golden_id, dominio, pdl_id, nome, fondata, fascia, localita,
+                   regione, paese, settore, pdl_linkedin_url, pdl_fonte, evidence,
+                   trade_name, legal_name, primary_domain, hq_country, founded_date
+              FROM pdl_match_candidates
+             WHERE status = 'accettato'
+             ORDER BY golden_id, dominio""")
+        with percorso.open("w", encoding="utf-8") as f:
+            while True:
+                lotti = cur.fetchmany(5000)
+                if not lotti:
+                    break
+                for r in lotti:
+                    (golden_id, dominio, pdl_id, nome, fondata, fascia, localita,
+                     regione, paese, settore, pdl_linkedin_url, _pdl_fonte, evidence,
+                     trade_name, legal_name, primary_domain, hq_country,
+                     founded_date) = r
+                    chiave = (golden_id, dominio)
+                    if chiave in viste:
+                        raise RuntimeError(f"export non 1:1: coppia duplicata {chiave}")
+                    viste.add(chiave)
+                    f.write(json.dumps({
+                        "golden_id": golden_id, "dominio": dominio, "pdl_id": pdl_id,
+                        "pdl": {"nome": nome, "fondata": fondata, "fascia": fascia,
+                                "localita": localita, "regione": regione, "paese": paese,
+                                "settore": settore, "linkedin_url": pdl_linkedin_url},
+                        "golden": {"trade_name": trade_name, "legal_name": legal_name,
+                                   "primary_domain": primary_domain,
+                                   "hq_country": hq_country,
+                                   "founded_date": founded_date},
+                        "evidence": json.loads(evidence) if evidence else {},
+                        "provenienza": provenienza,
+                    }, ensure_ascii=False) + "\n")
+                    n += 1
+    finally:
+        con.close()
+    meta = {"righe": n, "file": EXPORT_NOME, "provenienza": provenienza}
+    (workdir / "export-accettati-pdl.meta.json").write_text(
+        json.dumps(meta, indent=1, ensure_ascii=False))
+    log.info("export accettati pdl: %s righe", n)
+    return meta
+
+
+# ── merge: applica / annulla (DRY-RUN di default) ────────────────────
+_SQL_TABELLA_MERGE = """
+SELECT count(*) FROM information_schema.tables
+ WHERE table_schema = 'public' AND table_name = 'pdl_match_candidates'
+"""
+
+
+def _verifica_schema_merge(cur) -> None:
+    cur.execute(_SQL_TABELLA_MERGE)
+    if cur.fetchone()[0] != 1:
+        raise SystemExit(
+            "manca la tabella pdl_match_candidates: applicare prima la "
+            "migrazione 0134 (`python -m nivult.migrate up --scope ats`)")
+
+
+_SQL_INSERT_CANDIDATO = """
+INSERT INTO pdl_match_candidates (golden_id, dominio, pdl_id, nome, status,
+    motivo, confidence, evidence, fonte, merge)
+VALUES (%(golden_id)s, %(dominio)s, %(pdl_id)s, %(nome)s, %(status)s,
+    %(motivo)s, %(confidence)s, %(evidence)s::jsonb, %(fonte)s, %(merge)s)
+ON CONFLICT (golden_id, dominio) DO NOTHING
+"""
+
+
+def _itera_export(percorso: Path):
+    with percorso.open(encoding="utf-8") as f:
+        for riga in f:
+            if riga.strip():
+                yield json.loads(riga)
+
+
+def applica(workdir: Path, dsn: str, *, conferma: bool = False,
+            backup_file: str | None = None, export_path: Path | None = None,
+            batch_size: int = 5000) -> dict:
+    """DRY-RUN di default: conta cosa scriverebbe e basta. Con --conferma
+    (dopo verifica_backup + migrazione 0134) scrive i candidati accettati
+    in pdl_match_candidates in UNICA transazione, a blocchi per non tenere
+    l'intero export in RAM."""
+    if conferma:
+        gleif_merge.verifica_backup(backup_file)
+    percorso = export_path or workdir / EXPORT_NOME
+    if not percorso.is_file():
+        raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
+    opzioni = None if conferma else "-c default_transaction_read_only=on"
+    da_scrivere: dict | None = None
+    scritti: dict | None = None
+    if not conferma:
+        # dry-run: conteggio dell'export, nessuna connessione al DB
+        da_scrivere = {"candidati": sum(1 for _ in _itera_export(percorso))}
+    else:
+        with psycopg.connect(dsn, autocommit=True, options=opzioni) as con, \
+                con.cursor() as cur:
+            _verifica_schema_merge(cur)
+            scritti = {"candidati": 0}
+            with con.transaction():
+                lotti: list[dict] = []
+                for m in _itera_export(percorso):
+                    lotti.append({
+                        "golden_id": uuid.UUID(m["golden_id"]),
+                        "dominio": m["dominio"], "pdl_id": m.get("pdl_id"),
+                        "nome": (m.get("pdl") or {}).get("nome"),
+                        "status": "accettato", "motivo": None,
+                        "confidence": 1.0,
+                        "evidence": json.dumps(m.get("evidence") or {},
+                                               ensure_ascii=False),
+                        "fonte": FONTE, "merge": MERGE_MARKER,
+                    })
+                    if len(lotti) >= batch_size:
+                        cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
+                        scritti["candidati"] += len(lotti)
+                        lotti = []
+                if lotti:
+                    cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
+                    scritti["candidati"] += len(lotti)
+    report = {
+        "conferma": conferma, "backup_file": backup_file if conferma else None,
+        "export": str(percorso),
+        "da_scrivere": da_scrivere, "scritti": scritti,
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+    }
+    nome = "applica-pdl-report.json" if conferma else "applica-pdl-dryrun.json"
+    (workdir / nome).write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    log.info("applica pdl (conferma=%s): %s", conferma,
+             scritti if conferma else da_scrivere)
+    return report
+
+
+_SQL_ANNULLA_PDL = "DELETE FROM pdl_match_candidates WHERE merge = %s"
+
+
+def _conteggi_annulla(cur) -> dict:
+    cur.execute("SELECT count(*) FROM pdl_match_candidates WHERE merge = %s",
+                (MERGE_MARKER,))
+    return {"candidati": cur.fetchone()[0]}
+
+
+def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
+            backup_file: str | None = None) -> dict:
+    """Rollback chirurgico: DELETE dei candidati scritti dal merge
+    (marcatore merge='pdl:merge'). DRY-RUN di default; con --conferma
+    scrive dopo verifica_backup e verifica che l'impronta torni a zero."""
+    if conferma:
+        gleif_merge.verifica_backup(backup_file)
+    opzioni = None if conferma else "-c default_transaction_read_only=on"
+    with psycopg.connect(dsn, autocommit=True, options=opzioni) as con, \
+            con.cursor() as cur:
+        prima = _conteggi_annulla(cur)
+        eseguito = None
+        dopo = None
+        if conferma:
+            _verifica_schema_merge(cur)
+            with con.transaction():
+                eseguito = {"candidati": cur.execute(
+                    _SQL_ANNULLA_PDL, (MERGE_MARKER,)).rowcount}
+            dopo = _conteggi_annulla(cur)
+            if any(dopo.values()):
+                raise RuntimeError(
+                    f"annulla non pulito, impronte residue: {dopo} — STOP")
+    report = {
+        "conferma": conferma, "backup_file": backup_file if conferma else None,
+        "impronte_prima": prima, "eseguito": eseguito, "impronte_dopo": dopo,
+        "generato_at": dt.datetime.now(dt.UTC).isoformat(),
+    }
+    nome = "annulla-pdl-report.json" if conferma else "annulla-pdl-dryrun.json"
+    (workdir / nome).write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    log.info("annulla pdl (conferma=%s): prima=%s eseguito=%s",
+             conferma, prima, eseguito)
+    return report
+
+
+def _dsn_ats() -> str:
+    return gleif_bulk._dsn_ats()
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    ap = argparse.ArgumentParser(prog="pdl_merge", description=__doc__.splitlines()[0])
+    ap.add_argument("--workdir", default=os.environ.get("PDL_WORKDIR", WORKDIR_DEFAULT))
+    ap.add_argument("--staging", action="store_true")
+    ap.add_argument("--match", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--refresh-snapshot", action="store_true")
+    ap.add_argument("--dsn", default=None)
+    ap.add_argument("--esporta-accettati", action="store_true")
+    ap.add_argument("--applica", action="store_true")
+    ap.add_argument("--annulla", action="store_true")
+    ap.add_argument("--conferma", action="store_true")
+    ap.add_argument("--backup-file", default=None)
+    ap.add_argument("--batch-size", type=int, default=5000)
+    args = ap.parse_args(argv)
+    workdir = Path(args.workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    dsn = args.dsn or _dsn_ats()
+    if args.esporta_accettati:
+        esporta_accettati(workdir)
+    if args.applica:
+        applica(workdir, dsn, conferma=args.conferma,
+                backup_file=args.backup_file, batch_size=args.batch_size)
+    if args.annulla:
+        annulla(workdir, dsn, conferma=args.conferma, backup_file=args.backup_file)
+    if args.esporta_accettati or args.applica or args.annulla:
+        return 0
+    tutte = not (args.staging or args.match or args.report)
+    if args.staging or tutte:
+        staging(workdir, dsn, refresh=args.refresh_snapshot)
+    if args.match or tutte:
+        match(workdir)
+    if args.report or tutte:
+        report(workdir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
