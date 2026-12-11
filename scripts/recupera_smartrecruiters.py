@@ -47,18 +47,26 @@ SEZIONI = ("companyDescription", "jobDescription", "qualifications", "additional
 # discendente: nessun OFFSET, nessun sort dell'arretrato intero.
 # Il predicato deve combaciare ALLA LETTERA (testualmente, a parita' di
 # normalizzazione) col WHERE dell'indice parziale
-# migrations/0129_ats_sr_da_leggere_idx.sql: se anche solo l'ordine dei
+# migrations/0132_ats_sr_corte_idx.sql: se anche solo l'ordine dei
 # termini divergesse la query implicherebbe comunque l'indice, ma il banco
 # tiene i due testi agganciati cosi' una riscrittura della SELECT che
 # allontani il planner dal nuovo indice si vede subito.
-PREDICATO_INDICE = ("expired_at IS NULL AND platform_id = 'smartrecruiters' "
-                    "AND NOT (raw ? 'dettaglio_letto')")
+# Semantica del predicato completo, cosi' nessuna riga resta intrappolata
+# nell'indice:
+# - offerta letta il cui testo resta < SOGLIA_TESTO_CORTO: esce dal set
+#   perche' il demone le imposta raw.dettaglio_letto (niente rilettura
+#   infinita delle offerte vuote);
+# - offerta il cui testo viene riempito da altri (arricchisci, N5): esce da
+#   sola appena length(raw->>'description') supera la soglia.
+SOGLIA_TESTO_CORTO = 300
 
-SQL = """
+PREDICATO_INDICE = ("expired_at IS NULL AND platform_id = 'smartrecruiters' "
+                    "AND NOT (raw ? 'dettaglio_letto') "
+                    f"AND length(coalesce(raw->>'description','')) < {SOGLIA_TESTO_CORTO}")
+
+SQL = f"""
 SELECT id, url, slug, created_at FROM ats_jobs
- WHERE expired_at IS NULL AND platform_id = 'smartrecruiters'
-   AND NOT (raw ? 'dettaglio_letto')
-   AND length(coalesce(raw->>'description','')) < 300
+ WHERE {PREDICATO_INDICE}
    AND (%s::timestamptz IS NULL OR (created_at, id) < (%s::timestamptz, %s::uuid))
  ORDER BY created_at DESC, id DESC
  LIMIT %s

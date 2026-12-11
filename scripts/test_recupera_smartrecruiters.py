@@ -5,7 +5,7 @@ modalita' `--prova` (nessuna scrittura). La regressione del 10/12/2026 era
 la SELECT a LIMIT con riscansione di tutto l'arretrato: il banco aggancia il
 testo della query (clausola keyset + ORDER BY) cosi' il ritorno al vecchio
 piano si vede subito. Il predicato della query deve combaciare testualmente
-(col normale) col predicato dell'indice parziale 0129: se il planner non
+(col normale) col predicato dell'indice parziale 0132: se il planner non
 puo' piu' usare l'indice la lettura rallenta di nuovo. Infine: un
 QueryCanceled (statement_timeout) non deve uccidere il demone.
 """
@@ -76,14 +76,24 @@ def test_select_e_keyset():
 
 def test_predicato_query_uguale_a_indice():
     # la query deve implicare ALLA LETTERA il predicato dell'indice parziale
-    # (migrations/0129): testo normalizzato identico, cosi' una riscrittura
+    # (migrations/0132): testo normalizzato identico, cosi' una riscrittura
     # della SELECT che allontani il planner dall'indice si vede subito
     assert _norm(rs.PREDICATO_INDICE) in _norm(rs.SQL)
     migrazione = (Path(__file__).resolve().parents[1] / "migrations"
-                  / "0129_ats_sr_da_leggere_idx.sql").read_text()
-    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_sr_da_leggere_idx" \
+                  / "0132_ats_sr_corte_idx.sql").read_text()
+    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS ats_jobs_sr_corte_idx" \
         in migrazione
     assert _norm(rs.PREDICATO_INDICE) in _norm(migrazione)
+    # la soglia e' una sola costante condivisa fra query e commento migrazione
+    assert f"< {rs.SOGLIA_TESTO_CORTO}" in rs.SQL
+    assert f"< {rs.SOGLIA_TESTO_CORTO}" in migrazione
+
+
+def test_indice_0129_rimosso_dalla_0133():
+    migrazione = (Path(__file__).resolve().parents[1] / "migrations"
+                  / "0133_drop_ats_jobs_sr_da_leggere_idx.sql").read_text()
+    assert "DROP INDEX CONCURRENTLY IF EXISTS public.ats_jobs_sr_da_leggere_idx" \
+        in migrazione
 
 
 def test_params_keyset_prima_passata_e_successive():
