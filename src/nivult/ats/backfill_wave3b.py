@@ -193,7 +193,7 @@ def _golden(matcher: TechMatcher, nuovo_slug: str, match_count: int):
 
 
 def _pulizia_gin(conn) -> None:
-    for name in ("ats_jobs_search_covering_idx", "ats_jobs_search_us_v3_idx"):
+    for name in ("ats_jobs_search_covering_idx",):
         row = conn.execute(
             "SELECT reloptions FROM pg_class WHERE relname=%s", (name,)).fetchone()
         if row is None:
