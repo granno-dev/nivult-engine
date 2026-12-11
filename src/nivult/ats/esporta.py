@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
+from nivult.ats.aziende_pdl import DATASET as PDL_DATASET
 from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
 from nivult.ats.export_quality import (
@@ -74,6 +75,54 @@ CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
 RUN_ID = uuid.uuid4().hex[:12]
 RUN_DATE = dt.date.today().isoformat()
+
+# Attribuzioni delle fonti aperte di terzi, a livello di manifest (non di
+# riga): la licenza CC BY 4.0 di PDL richiede nome della fonte, link,
+# link alla licenza, indicazione delle modifiche e disclaimer di assenza di
+# garanzie; Wikidata e GLEIF sono CC0 (pubblico dominio, nessun obbligo:
+# voci informative). UNA sola costante: esporta.py la scrive nel manifest
+# degli export, api_clienti la espone nell'endpoint /v1/coverage — niente
+# copie testuali. La chiave `_key` e' interna: non entra nel JSON.
+ATTRIBUZIONI_TERZE_PARTI: tuple[dict, ...] = (
+    {"_key": "pdl",
+     "source": "People Data Labs — Free Company Dataset",
+     "url": "https://www.peopledatalabs.com/free-company-dataset",
+     "license": "CC BY 4.0",
+     "license_url": "https://creativecommons.org/licenses/by/4.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied",
+     "dataset": PDL_DATASET},
+    {"_key": "wikidata",
+     "source": "Wikidata",
+     "url": "https://www.wikidata.org/",
+     "license": "CC0 1.0",
+     "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied"},
+    {"_key": "gleif",
+     "source": "GLEIF — Global Legal Entity Identifier Foundation (LEI data)",
+     "url": "https://www.gleif.org/",
+     "license": "CC0 1.0",
+     "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied"},
+)
+
+
+def _provenienze_terze_parti(*fonti) -> set[str]:
+    """Le fonti di terzi presenti nelle etichette di provenienza di una riga
+    (i campi *_source dell'export: 'pdl (free dataset)', 'wikidata', fonte
+    registro 'gleif', ...). Sottoinsieme di {'pdl', 'wikidata', 'gleif'}."""
+    testo = " ".join(str(f).casefold() for f in fonti if f)
+    return {k for k in ("pdl", "wikidata", "gleif") if k in testo}
+
+
+def attribuzioni_visibili(provenienze: set[str]) -> list[dict]:
+    """Le voci di ATTRIBUZIONI_TERZE_PARTI per le fonti presenti nell'export:
+    la voce PDL entra nel manifest SOLO se l'export contiene campi di
+    provenienza PDL (come `size_range_source: 'pdl (free dataset)'`)."""
+    return [{k: v for k, v in voce.items() if not k.startswith("_")}
+            for voce in ATTRIBUZIONI_TERZE_PARTI if voce["_key"] in provenienze]
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
 
@@ -567,6 +616,7 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     archivio = carica_indice(indice_path)
     n = 0
     copertura: dict[str, int] = {}
+    provenienze_tp: set[str] = set()
     join_campione = ""
     parametri = ()
     if campione:
@@ -630,6 +680,9 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
             dip_da = next((fonte for fonte, numero in (("wikidata", e_wd), ("sito", e_site),
                           ("registro", e_reg), ("dichiarato", e_self))
                           if numero and int(numero) == dip_best), None)
+        # le fonti di terzi che questa riga dichiara nei suoi *_source:
+        # la voce PDL entra nel manifest solo se c'e' davvero (CC BY 4.0)
+        provenienze_tp |= _provenienze_terze_parti(size_da, r[12], r[47], dip_da)
         hq = ({"country": hq_paese, "state": hq_stato, "city": hq_citta,
                "street": hq_via, "zipcode": hq_cap, "full_address": hq_indirizzo,
                "latitude": hq_lat, "longitude": hq_lon, "source": hq_da}
@@ -687,6 +740,9 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
                                         for k, v in copertura.items()}
+    # le attribuzioni delle fonti aperte di terzi presenti nell'export
+    # (voce PDL solo se l'export dichiara davvero campi di provenienza PDL)
+    manifest["third_party_attributions"] = attribuzioni_visibili(provenienze_tp)
     with open(nome_manifest + ".tmp", "w") as mf:
         json.dump(manifest, mf, indent=1, default=str)
     os.replace(nome_manifest + ".tmp", nome_manifest)

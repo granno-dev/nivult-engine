@@ -43,6 +43,16 @@ GREZZO = os.path.join(LAGO, "pdl", "free_company_dataset.json.gz")
 PARQUET = os.path.join(LAGO, "pdl", "aziende.parquet")
 FONTE = "People Data Labs, Free Company Dataset, CC BY 4.0"
 
+# Versione del dataset grezzo in uso (dump sull'N5): NON era registrata da
+# nessuna parte (11/12/2026): da aggiornare a ogni re-download. Il build la
+# propaga in staging/report di pdl_merge e nel manifest degli export
+# (chiave `dataset` dentro la voce PDL di third_party_attributions).
+DATASET = {
+    "file": "free_company_dataset.json.gz",
+    "size_bytes": 2_646_672_434,
+    "downloaded_at": "2026-09-13",
+}
+
 
 def _duck(memoria: str = "6GB", thread: int = 4):
     import duckdb
@@ -138,7 +148,7 @@ def stato(dsn: str) -> None:
     with psycopg.connect(dsn) as c:
         for r in c.execute("SELECT paese, count(*), count(settore), count(fondata) FROM aziende_pdl "
                            "GROUP BY 1 ORDER BY 2 DESC LIMIT 15"):
-            print(f"  {str(r[0]):4} {r[1]:7} settore={r[2]:7} fondata={r[3]:7}")
+            print(f"  {r[0]!s:4} {r[1]:7} settore={r[2]:7} fondata={r[3]:7}")
         print("  totale:", c.execute("SELECT count(*) FROM aziende_pdl").fetchone()[0])
 
 

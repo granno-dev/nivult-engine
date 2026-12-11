@@ -802,6 +802,11 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 "invarianti": json.dumps(invarianti, sort_keys=True),
                 "generato_at": dt.datetime.now(dt.UTC)
                                .isoformat(timespec="seconds"),
+                # le attribuzioni delle fonti di terzi dichiarate nel manifest
+                # dell'export (campo nuovo: si aggiunge, mai si rinominano o
+                # tolgono chiavi): le espone /v1/coverage senza leggere JSON
+                "third_party_attributions": json.dumps(
+                    manifest.get("third_party_attributions") or [], sort_keys=True),
             }
             con.executemany("INSERT INTO meta VALUES (?, ?)",
                             [(k, str(v)) for k, v in meta.items()])

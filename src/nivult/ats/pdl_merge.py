@@ -38,7 +38,11 @@ per una fonte a dominio:
    altrimenti salta (l'anagrafica di registro vince sul dominio sporco);
 2. paese_non_coincide: hq_country del Golden e paese PDL entrambi noti e
    diversi -> salta (niente match cross-country; il dominio non sposta la
-   sede). Golden senza paese: ammesso, marcato in evidence;
+   sede). Golden senza paese (decisione Giuseppe 11/12): ammesso QUANDO
+   DOMINIO E NOME COINCIDONO — cioe' quando passa la guardia 4 con le
+   regole esistenti — e marcato 'senza_paese_dominio_nome': resta
+   'accettato' con confidence 1.0, il motivo e' un contrassegno da
+   campionare a parte, non uno scarto;
 3. entita_non_ordinaria: Golden (o un suo dominio membro) su dominio
    governativo/istituzionale (.gov, .gov.uk, .ca.gov, .gouv.fr, .edu);
 4. dominio_non_corrobora: la SLD del dominio deve «parlare» col nome PDL
@@ -79,7 +83,7 @@ from typing import Any
 import duckdb
 import psycopg
 
-from nivult.ats import gleif_bulk, gleif_merge, qualita_golden
+from nivult.ats import aziende_pdl, gleif_bulk, gleif_merge, qualita_golden
 from nivult.ats.gleif_bulk import norm_nome_gleif
 from nivult.domain_guard import inspect_domain, normalize_company_domain
 
@@ -93,12 +97,14 @@ MERGE_MARKER = "pdl:merge"
 
 # Denylist piattaforme: la base CERTA del blocco qualita' (09/12/2026) piu'
 # i candidati specifici della fonte a dominio. hourly.io c'e' gia' (6 tenant,
-# 3.250 offerte); bank.in e' il suffisso condiviso delle banche indiane che
-# la PSL bundled di tldextract 5.3.0 non riconosce ancora come pubblico:
+# 3.250 offerte); bank.in e fin.in sono suffissi pubblici RBI (Reserve Bank
+# of India) assenti dallo snapshot PSL della libreria; da togliere dopo
+# l'aggiornamento controllato della PSL:
 # inspect_domain('hdfc.bank.in') restituisce 'bank.in', fondendo ogni banca
-# indiana in un unico dominio condiviso.
+# indiana in un unico dominio condiviso (idem x.fin.in -> fin.in).
 DENYLIST_EXTRA_PDL = {
     "bank.in": "suffisso condiviso banche indiane (PSL non aggiornata)",
+    "fin.in": "suffisso condiviso finanziarie indiane (PSL non aggiornata)",
     "hourly.io": "piattaforma Hourly (gia' in denylist qualita)",
 }
 DENYLIST_PIATTAFORME_PDL: dict[str, str] = {
@@ -107,6 +113,9 @@ DENYLIST_PIATTAFORME_PDL: dict[str, str] = {
 MOTIVO_DOMINIO_CONDIVISO = "dominio_condiviso"
 MOTIVO_PAESE_NON_COINCIDE = "paese_non_coincide"
 MOTIVO_NOME_ATTUALE_NON_CORROBORA = "nome_attuale_non_corrobora"
+# Contrassegno (non scarto) dei match accettati il cui Golden non ha paese:
+# ammessi perche' dominio e nome coincidono (guardia 4 superata).
+MOTIVO_SENZA_PAESE = "senza_paese_dominio_nome"
 
 # ── guardie (funzioni pure: le stesse che DuckDB registra come UDF) ──
 
@@ -337,18 +346,21 @@ _SQL_MATCH_PDL = [
               dominio, pdl_id, nome, fondata, fascia, localita, regione, paese,
               settore, pdl_linkedin_url, pdl_fonte, dom_norm, n_golden_dominio,
               CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
-                   WHEN motivo IS NOT NULL THEN 'scartato'
+                   WHEN motivo_scarto IS NOT NULL THEN 'scartato'
                    ELSE 'accettato' END AS status,
               CASE WHEN n_golden_dominio > 1 THEN 'dominio_su_piu_golden'
-                   ELSE motivo END AS motivo,
-              CASE WHEN n_golden_dominio > 1 OR motivo IS NOT NULL THEN 0.0
+                   ELSE coalesce(motivo_scarto, marca_senza_paese) END AS motivo,
+              CASE WHEN n_golden_dominio > 1 OR motivo_scarto IS NOT NULL THEN 0.0
                    ELSE 1.0 END AS confidence,
               json_object(
                   'nome_pdl', nome, 'paese_pdl', paese, 'paese_golden', hq_country,
                   'paese_mancante_golden', hq_country IS NULL,
                   'n_golden_dominio', n_golden_dominio,
                   'motivo', CASE WHEN n_golden_dominio > 1
-                                 THEN 'dominio_su_piu_golden' ELSE motivo END,
+                                 THEN 'dominio_su_piu_golden'
+                                 ELSE coalesce(motivo_scarto, marca_senza_paese) END,
+                  'senza_paese_dominio_nome',
+                  marca_senza_paese IS NOT NULL AND motivo_scarto IS NULL,
                   'dominio', dominio, 'pdl_id', pdl_id, 'fonte', pdl_fonte,
                   'guardie', json_object(
                       'piattaforma', nivult_pdl_piattaforma(dom_norm),
@@ -378,7 +390,12 @@ _SQL_MATCH_PDL = [
                     WHEN (trade_name IS NOT NULL OR legal_name IS NOT NULL)
                          AND NOT nivult_pdl_nome_combacia(nome, trade_name, legal_name)
                          THEN 'nome_attuale_non_corrobora'
-                  END AS motivo
+                  END AS motivo_scarto,
+                  -- Golden senza paese: contrassegno sull'accettato, NON uno
+                  -- scarto (ci arrivano solo i match che hanno gia' passato
+                  -- tutte le guardie, dominio-nome compreso).
+                  CASE WHEN hq_country IS NULL OR trim(hq_country) = ''
+                       THEN 'senza_paese_dominio_nome' END AS marca_senza_paese
              FROM _base b
          ) scarti""",
 ]
@@ -442,11 +459,13 @@ def report(workdir: Path) -> dict:
               count(*) FILTER (paese IS NOT NULL AND hq_country IS NULL),
               count(*) FILTER (localita IS NOT NULL AND (hq_city IS NULL OR trim(hq_city) = '')),
               count(*) FILTER (paese IS NOT NULL AND hq_country IS NOT NULL
-                               AND upper(trim(hq_country)) <> upper(trim(paese)))
+                               AND upper(trim(hq_country)) <> upper(trim(paese))),
+              count(*) FILTER (motivo = 'senza_paese_dominio_nome')
             FROM pdl_match_candidates WHERE status = 'accettato'""").fetchone()
         copertura = dict(zip(
             ("match", "size_range", "fondata", "disaccordo_fondata", "industry",
-             "linkedin_url", "hq_country", "hq_city", "disaccordo_paese"),
+             "linkedin_url", "hq_country", "hq_city", "disaccordo_paese",
+             "senza_paese"),
             cop, strict=True))
         campione = _campione(con)
     finally:
@@ -454,6 +473,7 @@ def report(workdir: Path) -> dict:
     risultato = {
         "generato_at": dt.datetime.now(dt.UTC).isoformat(),
         "fonte": FONTE,
+        "dataset": aziende_pdl.DATASET,
         "base": base,
         "match": per_status,
         "copertura": copertura,
@@ -470,10 +490,13 @@ def _tld_sql() -> str:
 
 
 def _campione(con: duckdb.DuckDBPyConnection, n_casuali: int = 30,
-              n_rischiosi: int = 20, n_esclusi: int = 5) -> list[dict]:
+              n_rischiosi: int = 20, n_senza_paese: int = 20,
+              n_esclusi: int = 5) -> list[dict]:
     """30 accettati casuali (md5 deterministico) + i piu' rischiosi (senza
-    paese Golden, nome monoparola, ccTLD dominio != paese PDL) + esclusi
-    per ogni motivo. I giudizi si aggiungono a mano in revisione."""
+    paese Golden, nome monoparola, ccTLD dominio != paese PDL) + 20 del
+    gruppo a parte 'senza_paese_dominio_nome' (accettati con Golden senza
+    paese: dominio e nome coincidono, revisione dedicata) + esclusi per ogni
+    motivo. I giudizi si aggiungono a mano in revisione."""
     righe: list[dict] = []
 
     def aggiungi(rows: list, strato: str) -> None:
@@ -508,6 +531,11 @@ def _campione(con: duckdb.DuckDBPyConnection, n_casuali: int = 30,
                     AND upper(nivult_pdl_cctld_paese(regexp_extract(dominio, '([a-z]+)$', 1)))
                         <> upper(paese)))
          ORDER BY md5(golden_id || dominio || 'rischio') LIMIT {n_rischiosi}""").fetchall(), "B-rischioso")
+    aggiungi(con.execute(f"""
+        SELECT {colonne} FROM pdl_match_candidates
+         WHERE status = 'accettato' AND motivo = 'senza_paese_dominio_nome'
+         ORDER BY md5(golden_id || dominio || 'senzapaese') LIMIT {n_senza_paese}""").fetchall(),
+        "D-senza_paese")
     for (motivo,) in con.execute(
             "SELECT DISTINCT motivo FROM pdl_match_candidates "
             "WHERE status = 'scartato' AND motivo IS NOT NULL ORDER BY 1").fetchall():
@@ -558,6 +586,7 @@ Generato: {r['generato_at']} — fonte: {r['fonte']}
 | hq_country oggi NULL (PDL la riempirebbe) | {cop['hq_country']} |
 | hq_city oggi NULL (PDL la riempirebbe) | {cop['hq_city']} |
 | disaccordo paese Golden!=PDL fra accettati | {cop['disaccordo_paese']} |
+| accettati con marca `senza_paese_dominio_nome` (Golden senza paese, dominio+nome ok) | {cop['senza_paese']} |
 
 ## 4. Risorse
 ```json
@@ -577,6 +606,7 @@ def esporta_accettati(workdir: Path) -> dict:
     con = _apri_duckdb(workdir)
     percorso = workdir / EXPORT_NOME
     provenienza = {"fonte": FONTE,
+                   "dataset": aziende_pdl.DATASET,
                    "esportato_at": dt.datetime.now(dt.UTC).isoformat()}
     viste: set[tuple[str, str]] = set()
     n = 0
