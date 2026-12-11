@@ -7,8 +7,9 @@ dei soli accettati (T3 mai esportato, T4 con n_lei>=5 escluso), rifiuto
 senza backup, piano di applicazione puro (guardie canonical/LEI/conflitti,
 fill-only di sede/fondazione con disaccordo in evidenza, regione mai
 scritta, idempotenza al secondo giro), rollback chirurgico (--annulla) e
-le tre guardie di qualita' QC 10/12/2026 (registry-id, sede legale,
-entita' non ordinarie) con i 7 casi sbagliati del campione55 e 7 positivi."""
+le quattro guardie di qualita' QC (10-11/12/2026: registry-id, sede
+legale, entita' non ordinarie, dominio non corrobora) con i 7 casi
+sbagliati del campione55, 7 positivi e gli esempi dello STOP QC 11/12."""
 from __future__ import annotations
 
 import datetime as dt
@@ -363,8 +364,10 @@ def prova_merge(con) -> None:
     check("T4 con n_lei>=5: salta anche se tutto il resto e' pulito",
           gleif_merge.piano_match(m, _stato_base())["motivo"] == "t4_n_lei_alto")
     m["evidence"]["n_lei"] = 4
+    s_innova = _stato_base()
+    s_innova["primary_domain"] = "innova.example"
     check("T4 con n_lei<5: passa",
-          gleif_merge.piano_match(m, _stato_base())["esito"] == "applica")
+          gleif_merge.piano_match(m, s_innova)["esito"] == "applica")
 
     print("== idempotenza della scheda (decisione 1) ==")
     s = _stato_base()
@@ -545,7 +548,9 @@ def _match_caso(*, tier="T2", categoria="GENERAL", paese_legale, paese_hq=None):
     return m
 
 
-def _stato_caso(*, paese="GB", reg=None, dominio="caso.example", tenants=None):
+def _stato_caso(*, paese="GB", reg=None, dominio="acme.example", tenants=None):
+    # dominio di default che corrobora il nome della fixture («acme»): le
+    # guardie 1-3 si testano da sole, la 4 non deve interferire
     s = _stato_base()
     s["hq_country"] = paese
     s["canonical_key"] = "domain:caso.example"
@@ -661,9 +666,118 @@ def prova_guardie_qualita() -> None:
           gm.piano_match(m, s)["motivo"] == gm.MOTIVO_ENTITA_NON_ORDINARIA)
 
 
+def prova_guardia_dominio() -> None:
+    """Guardia 4 «dominio non corrobora» (STOP QC 11/12/2026: «Connect»
+    mheducation.com -> Connect Holding LLC). Sempre sui T4, sui T2 a un
+    solo token; la SLD deve contenere un token >= 4 del nome agganciato,
+    esserne contenuta nel nome compattato, o iniziarne l'acronimo (>= 3).
+    Solo restrittiva: senza di essa l'insieme applica non si riduce."""
+    print("== guardia 4: dominio non corrobora (QC 11/12/2026) ==")
+    gm = gleif_merge
+
+    def match_nome(*, tier="T2", nome, paese_legale="US"):
+        m = _match_caso(tier=tier, paese_legale=paese_legale)
+        m["evidence"]["nome"] = nome
+        return m
+
+    # esempi attesi dal capocantiere: tutti passano
+    passano = [
+        ("ticket.se", "ticket privatresor", "T2"),      # SLD contiene «ticket»
+        ("sglcarbon.com", "sgl carbon", "T4"),          # SLD contiene «carbon»
+        ("nexus-ag.de", "nexus", "T2"),                 # trattino: nexusag ⊇ nexus
+        ("wsschaefer.com", "schaefer", "T2"),           # SLD contiene «schaefer»
+        ("fricke.de", "fricke", "T2"),                  # holding gia' tolto da _norm
+        ("attainoutcomes.com", "attain", "T2"),         # other: Attain
+        ("codev.com", "codev", "T2"),                   # other: CoDev
+        ("aac-usa.com", "advanced automation corporation", "T4"),  # acronimo aac
+        ("usfoods.com", "us foods", "T2"),              # SLD contiene «foods»
+    ]
+    for dominio, nome, tier in passano:
+        p = gm.piano_match(match_nome(tier=tier, nome=nome),
+                           _stato_caso(paese="US", dominio=dominio))
+        check(f"guardia dominio: {dominio} <- {nome} ({tier}) resta applica",
+              p["esito"] == "applica" and p.get("via") == "tenant")
+
+    # il difetto del QC: nome generico monoparola, dominio che non c'entra
+    p = gm.piano_match(match_nome(tier="T4", nome="connect"),
+                       _stato_caso(paese="US", dominio="mheducation.com"))
+    check("guardia dominio: mheducation.com <- connect (T4) escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    p = gm.piano_match(match_nome(nome="connect"),
+                       _stato_caso(paese="US", dominio="mheducation.com"))
+    check("guardia dominio: mheducation.com <- connect (T2 1 token) escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    # T2 a piu' token: la guardia non si applica, anche col dominio strano
+    p = gm.piano_match(match_nome(nome="connect learning"),
+                       _stato_caso(paese="US", dominio="mheducation.com"))
+    check("guardia dominio: T2 multi-token non toccato",
+          p["esito"] == "applica")
+    # stopword: «the connect» e' un token solo dopo aver tolto «the»
+    p = gm.piano_match(match_nome(nome="the connect"),
+                       _stato_caso(paese="US", dominio="caso.example"))
+    check("guardia dominio: stopword tolte (the connect = 1 token) escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    # Golden senza dominio: escluso quando la guardia si applica
+    def stato_senza_dominio():
+        s = _stato_caso(paese="US", dominio=None)
+        s["primary_domain"] = None
+        s["tenants"] = []
+        return s
+
+    p = gm.piano_match(match_nome(tier="T4", nome="connect"),
+                       stato_senza_dominio())
+    check("guardia dominio: T4 senza dominio del Golden escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    p = gm.piano_match(match_nome(nome="nexus"), stato_senza_dominio())
+    check("guardia dominio: T2 1 token senza dominio escluso",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_DOMINIO_NON_CORROBORA)
+    # T1: mai toccato dalla guardia (canale registry-id)
+    p = gm.piano_match(match_nome(tier="T1", nome="connect"),
+                       _stato_caso(paese="US", dominio="mheducation.com"))
+    check("guardia dominio: T1 mai toccato",
+          p["esito"] == "applica")
+
+    # monotonia (solo restrittiva): togliendo la guardia 4 ogni applica
+    # nuovo resta applica vecchio — su una griglia tier x nome x dominio
+    griglia = [
+        ("T1", "connect", "mheducation.com"), ("T1", "sirio", "caso.example"),
+        ("T2", "connect", "mheducation.com"), ("T2", "connect", "connect.com"),
+        ("T2", "sirio", "caso.example"), ("T2", "nexus", "nexus-ag.de"),
+        ("T2", "the hulk", "hulk.example"), ("T2", "us foods", "usfoods.com"),
+        ("T4", "connect", "mheducation.com"), ("T4", "connect", "connect.com"),
+        ("T4", "sirio", "caso.example"), ("T4", "aac", "aac-usa.com"),
+        ("T4", "delta", None),
+    ]
+
+    def _piano_griglia(con_guardia):
+        originale = gm.guardie_qualita_nome
+        if not con_guardia:
+            gm.guardie_qualita_nome = (
+                lambda m, s: originale(m, s, guardia_dominio=False))
+        try:
+            esiti = {}
+            for tier, nome, dominio in griglia:
+                m = match_nome(tier=tier, nome=nome)
+                if dominio is None:
+                    s = stato_senza_dominio()
+                else:
+                    s = _stato_caso(paese="US", dominio=dominio)
+                esiti[(tier, nome, dominio)] = gm.piano_match(m, s)["esito"]
+            return esiti
+        finally:
+            gm.guardie_qualita_nome = originale
+
+    con_guardia = _piano_griglia(True)
+    senza_guardia = _piano_griglia(False)
+    check("monotonia guardia dominio: applica nuovo ⊆ applica vecchio",
+          {k for k, v in con_guardia.items() if v == "applica"}
+          <= {k for k, v in senza_guardia.items() if v == "applica"})
+
+
 def main() -> int:
     prova_guardie()
     prova_guardie_qualita()
+    prova_guardia_dominio()
     print("== normalizzazione ==")
     check("norm riusa _norm dei registri", gleif_bulk.norm_nome is _norm)
     check("S.r.l. punteggiata tolta",
