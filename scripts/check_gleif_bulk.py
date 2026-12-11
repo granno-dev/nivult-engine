@@ -6,9 +6,12 @@ vincolo 1:1, conflitti N:1 e invarianti globali. Poi gleif_merge: export
 dei soli accettati (T3 mai esportato, T4 con n_lei>=5 escluso), rifiuto
 senza backup, piano di applicazione puro (guardie canonical/LEI/conflitti,
 fill-only di sede/fondazione con disaccordo in evidenza, regione mai
-scritta, idempotenza al secondo giro) e rollback chirurgico (--annulla)."""
+scritta, idempotenza al secondo giro), rollback chirurgico (--annulla) e
+le tre guardie di qualita' QC 10/12/2026 (registry-id, sede legale,
+entita' non ordinarie) con i 7 casi sbagliati del campione55 e 7 positivi."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sys
 import tempfile
@@ -175,8 +178,8 @@ def _fixture(con: duckdb.DuckDBPyConnection) -> None:
          for g in GOLDEN])
 
 
-def _match_finto(lei="LEI-X"):
-    return {"golden_id": "g1", "lei": lei, "tier": "T2", "confidence": 0.95,
+def _match_finto(lei="LEI-X", tier="T2"):
+    return {"golden_id": "g1", "lei": lei, "tier": tier, "confidence": 0.95,
             "evidence": {"nome": "acme"},
             "gleif": {"legal_name": "Acme Ltd", "elf_code": "D1", "entity_category": "GENERAL",
                       "entity_status": "ACTIVE", "registration_status": "ISSUED",
@@ -188,13 +191,26 @@ def _match_finto(lei="LEI-X"):
 
 
 def _stato_base():
+    # hq_country GB: le guardie di qualita' (sede legale) richiedono che il
+    # paese del Golden coincida col paese legale GLEIF della fixture (GB);
+    # i test sul fill-only con Golden vuoto usano _stato_vuoto() + tier T1
     return {"golden_lei": None, "canonical_key": "domain:acme.example",
-            "founded_date": None, "hq_country": None, "hq_city": None,
+            "founded_date": None, "hq_country": "GB", "hq_city": None,
+            "registry_country": None, "registry_id": None,
+            "primary_domain": "acme.example",
             "tenants": [{"id": "t1", "lei": None, "site_domain": "acme.example",
                          "logo_domain": None}],
             "domini_membri": [], "domini_conflitto": set(),
             "altri_golden_con_lei": set(), "lei_in_bilanci": False,
             "schede_esistenti": set(), "elf_nome": "Limited"}
+
+
+def _stato_vuoto():
+    # Golden senza paese/citta'/fondazione: con tier T1 le guardie di
+    # qualita' non si applicano e il fill-only resta osservabile
+    s = _stato_base()
+    s["hq_country"] = None
+    return s
 
 
 def prova_merge(con) -> None:
@@ -268,6 +284,7 @@ def prova_merge(con) -> None:
     check("piano base: applica via tenant", p["esito"] == "applica" and p["via"] == "tenant")
     check("piano base: set lei + scheda",
           p["set_lei"] == ("ats", "t1") and p["scheda"]["registro_id"] == "LEI-X")
+    p = gleif_merge.piano_match(_match_finto(tier="T1"), _stato_vuoto())
     check("scheda: Golden NULL -> sede HQ e founded riempiti, website mai",
           p["scheda"]["city"] == "London" and p["scheda"]["country"] == "GB"
           and p["scheda"]["founded"] == "2010-05-01"
@@ -277,6 +294,7 @@ def prova_merge(con) -> None:
           and p["campi"]["founded_date"] == "riempito"
           and p["scheda"]["evidence"]["merge"] == "gleif:bulk"
           and "gleif_disaccordi" not in p["scheda"]["evidence"])
+    p = gleif_merge.piano_match(_match_finto(), _stato_base())
     check("scheda: anagrafica di registro sempre da GLEIF (decisione 3)",
           p["scheda"]["legal_name"] == "Acme Ltd"
           and p["scheda"]["legal_form_code"] == "D1"
@@ -298,7 +316,9 @@ def prova_merge(con) -> None:
           p["scheda"]["country"] == "GB" and p["campi"]["hq_country"] == "confermato")
     s = _stato_base()
     s["hq_country"] = "KY"
-    p = gleif_merge.piano_match(_match_finto(), s)
+    # cross-country sede operativa vs legale: il fill-only e' osservabile
+    # solo via T1 — un T2 con questa forma oggi cade per la guardia QC 2
+    p = gleif_merge.piano_match(_match_finto(tier="T1"), s)
     check("paese diverso (sede operativa GB vs legale KY): omesso + disaccordo",
           p["scheda"]["country"] is None
           and p["campi"]["hq_country"] == "omesso_disaccordo"
@@ -331,7 +351,7 @@ def prova_merge(con) -> None:
     s = _stato_base()
     s["hq_country"] = "KY"
     s["hq_city"] = "Manchester"
-    p = gleif_merge.piano_match(_match_finto(), s)
+    p = gleif_merge.piano_match(_match_finto(tier="T1"), s)
     check("paese+citta' omessi: anche via/CAP omessi, tutto in evidenza",
           p["scheda"]["street"] is None and p["scheda"]["postal_code"] is None
           and set(p["scheda"]["evidence"]["gleif_disaccordi"]) == {"hq_country", "hq_city"})
@@ -482,7 +502,11 @@ def prova_guardie() -> None:
             check("guardia --applica: report mancante rifiutato", False)
         except SystemExit:
             check("guardia --applica: report mancante rifiutato", True)
-        report = {"generato_at": "2026-12-09T00:00:00+00:00", "disegno": "nuovo",
+        # generato_at relativo a ORA: la guardia dell'eta' (24h) si applica
+        # al report buono; quello "vecchio" sotto resta fuori eta' comunque
+        report = {"generato_at": (dt.datetime.now(dt.UTC)
+                                  - dt.timedelta(hours=1)).isoformat(),
+                  "disegno": "nuovo",
                   "completo": True, "invarianti_zero": True,
                   "export_sha256": gleif_merge._sha256_file(export)}
         for label, modifica in (
@@ -511,8 +535,135 @@ def prova_guardie() -> None:
                   "prova-risoluzione" in str(exc))
 
 
+def _match_caso(*, tier="T2", categoria="GENERAL", paese_legale, paese_hq=None):
+    """Un match tipo riga del campione55: stessa forma di _match_finto con
+    paese legale/HQ e categoria GLEIF del caso in esame."""
+    m = _match_finto(tier=tier)
+    m["gleif"]["entity_category"] = categoria
+    m["gleif"]["legal"]["country"] = paese_legale
+    m["gleif"]["hq"]["country"] = paese_legale if paese_hq is None else paese_hq
+    return m
+
+
+def _stato_caso(*, paese="GB", reg=None, dominio="caso.example", tenants=None):
+    s = _stato_base()
+    s["hq_country"] = paese
+    s["canonical_key"] = "domain:caso.example"
+    if reg:
+        s["registry_country"], s["registry_id"] = reg
+    if tenants is not None:
+        s["tenants"] = tenants
+    elif dominio is not None:
+        s["primary_domain"] = dominio
+        s["tenants"] = [{"id": "t1", "lei": None, "site_domain": dominio,
+                         "logo_domain": None}]
+    return s
+
+
+def prova_guardie_qualita() -> None:
+    """Le tre guardie QC (STOP 10/12/2026): i 7 match chiaramente sbagliati
+    del campione55 cadono per la guardia giusta, 7 dei 47 giusti passano."""
+    print("== guardie di qualita' QC 10/12/2026 ==")
+    gm = gleif_merge
+    # i 7 match SBAGLIATI del campione55 (verdetti-campione55.md): ognuno
+    # deve essere scartato dalla guardia prevista
+    casi = [
+        ("Air Products: controllata PL, HQ globale US, golden US (T4)",
+         _match_caso(tier="T4", paese_legale="PL", paese_hq="US"),
+         _stato_caso(paese="US"), gm.MOTIVO_SEDE_LEGALE),
+        ("Browns: golden gia' registrato GB:LP005426, capogruppo KY (T2)",
+         _match_caso(paese_legale="KY", paese_hq="GB"),
+         _stato_caso(reg=("GB", "LP005426")), gm.MOTIVO_GOLDIA_REGISTRATO),
+        ("AVEVA: golden gia' registrato GB:05249855, 'group' omonimo (T2)",
+         _match_caso(paese_legale="GB"),
+         _stato_caso(reg=("GB", "05249855")), gm.MOTIVO_GOLDIA_REGISTRATO),
+        ("Sanbruno: ca.gov sporco su ente statale (T2)",
+         _match_caso(paese_legale="US", categoria="RESIDENT_GOVERNMENT_ENTITY"),
+         _stato_caso(paese="US", dominio="ca.gov"), gm.MOTIVO_ENTITA_NON_ORDINARIA),
+        ("Petroineos: golden gia' registrato GB:05310655, Jersey (T2)",
+         _match_caso(paese_legale="JE"),
+         _stato_caso(reg=("GB", "05310655")), gm.MOTIVO_GOLDIA_REGISTRATO),
+        ("LayerZero: golden gia' registrato CA:13558479, BVI (T2)",
+         _match_caso(paese_legale="VG"),
+         _stato_caso(reg=("CA", "13558479")), gm.MOTIVO_GOLDIA_REGISTRATO),
+        ("Zimmer PT: sede legale BE su golden US/Warsaw (T2)",
+         _match_caso(paese_legale="BE", paese_hq="US"),
+         _stato_caso(paese="US"), gm.MOTIVO_SEDE_LEGALE),
+    ]
+    for label, m, s, atteso in casi:
+        p = gm.piano_match(m, s)
+        check(f"guardia negativa: {label}",
+              p["esito"] == "salta" and p["motivo"] == atteso)
+
+    # positivi: 7 dei 47 GIUSTI del campione55 devono continuare a passare
+    positivi = [
+        ("random40_01 Maximind (T2 US/US)",
+         _match_caso(paese_legale="US"), _stato_caso(paese="US")),
+        ("random40_05 netzsch (T2 DE/DE)",
+         _match_caso(paese_legale="DE"), _stato_caso(paese="DE")),
+        ("random40_23 Keyrus (T2 FR/FR)",
+         _match_caso(paese_legale="FR"), _stato_caso(paese="FR")),
+        ("random40_02 urbanchain (T1 su registro GB)",
+         _match_caso(tier="T1", paese_legale="GB"),
+         _stato_caso(paese="GB", reg=("GB", "10771684"))),
+        ("random40_09 Paddle (T1 su registro GB)",
+         _match_caso(tier="T1", paese_legale="GB"),
+         _stato_caso(paese="GB", reg=("GB", "05734810"))),
+        ("borderline_05 1PACT (T1 su registro FR)",
+         _match_caso(tier="T1", paese_legale="FR"),
+         _stato_caso(paese="FR", reg=("FR", "817786395"))),
+        ("random40_38 growmodo (T2 DE/DE)",
+         _match_caso(paese_legale="DE"), _stato_caso(paese="DE")),
+    ]
+    for label, m, s in positivi:
+        p = gm.piano_match(m, s)
+        check(f"guardia positiva: {label} resta applica",
+              p["esito"] == "applica" and p.get("via") == "tenant")
+
+    # T1 passa anche senza registry: il match di registro resta l'unico
+    # canale sempre ammesso (giurisdizione verificata dal matcher T1)
+    p = gm.piano_match(_match_caso(tier="T1", paese_legale="GB"),
+                       _stato_caso(paese="GB"))
+    check("guardia: T1 senza registry sul golden resta applica",
+          p["esito"] == "applica")
+    # Golden senza paese: nessun match per nome (nemmeno same-country)
+    p = gm.piano_match(_match_caso(paese_legale="US"),
+                       _stato_caso(paese=None))
+    check("guardia: golden senza paese -> nessun match per nome",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_SEDE_LEGALE)
+    # entita' GLEIF senza paese legale: non verificabile, scartata
+    p = gm.piano_match(_match_caso(paese_legale=None), _stato_caso(paese="US"))
+    check("guardia: entita' GLEIF senza paese legale -> scartata",
+          p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_SEDE_LEGALE)
+    # paesi normalizzati (case/spazi) coincidono
+    p = gm.piano_match(_match_caso(paese_legale="us"), _stato_caso(paese=" US "))
+    check("guardia: paesi normalizzati coincidono",
+          p["esito"] == "applica")
+    # altre categorie non ordinarie e domini istituzionali
+    for cat in ("BRANCH", "FUND", "SOLE_PROPRIETOR", "INTERNATIONAL_ORGANIZATION"):
+        p = gm.piano_match(_match_caso(paese_legale="GB", categoria=cat),
+                           _stato_caso(paese="GB"))
+        check(f"guardia: categoria {cat} esclusa dal match per nome",
+              p["esito"] == "salta" and p["motivo"] == gm.MOTIVO_ENTITA_NON_ORDINARIA)
+    m = _match_caso(paese_legale="US")
+    s = _stato_caso(paese="US",
+                    tenants=[{"id": "t1", "lei": None, "site_domain": None,
+                              "logo_domain": "uni.example.edu"}])
+    check("guardia: logo_domain .edu -> entita' non ordinaria",
+          gm.piano_match(m, s)["motivo"] == gm.MOTIVO_ENTITA_NON_ORDINARIA)
+    m = _match_caso(paese_legale="GB")
+    s = _stato_caso(paese="GB", dominio="dwp.gov.uk")
+    check("guardia: dominio gov.uk -> entita' non ordinaria",
+          gm.piano_match(m, s)["motivo"] == gm.MOTIVO_ENTITA_NON_ORDINARIA)
+    m = _match_caso(paese_legale="FR")
+    s = _stato_caso(paese="FR", dominio="impots.gouv.fr")
+    check("guardia: dominio .gouv.fr -> entita' non ordinaria",
+          gm.piano_match(m, s)["motivo"] == gm.MOTIVO_ENTITA_NON_ORDINARIA)
+
+
 def main() -> int:
     prova_guardie()
+    prova_guardie_qualita()
     print("== normalizzazione ==")
     check("norm riusa _norm dei registri", gleif_bulk.norm_nome is _norm)
     check("S.r.l. punteggiata tolta",
