@@ -450,6 +450,39 @@ def test_forme_compatte_sono_quelle_pdl():
         "Pure Storage", "Other Co", None, False, "unrelated.example.com") is False
 
 
+def test_survivorship_hq_country_ha_wikidata():
+    # Parte 4 (13/12/2026): wikidata (P17) entra in SURVIVORSHIP per
+    # hq_country — prima era assente => priorita' 0, mai vincente (prova a
+    # secco 12/12). Posizione: dopo gleif/registry (sede legale
+    # autoritativa), prima di pdl/site/ats — priorita' 980, la stessa
+    # fascia di founded_date (wikidata dopo i registri li' pure)
+    from nivult.ats import company_claims
+    ordine = company_claims.SURVIVORSHIP["hq_country"]
+    assert ordine.index("wikidata") == 2
+    assert ordine.index("gleif") < ordine.index("wikidata") < ordine.index("pdl")
+    assert company_claims.priority_for("hq_country", "gleif") == 1000
+    assert company_claims.priority_for("hq_country", "wikidata") == 980
+    assert company_claims.priority_for("hq_country", "pdl") == 970
+
+
+def test_provenienza_wikidata_valore_e_fonte_stesso_passo():
+    # la provenienza «atomica» e' quella dello shadow export (decisione 4
+    # PDL, merge 14a4b53): RIUSATA, non duplicata. La fonte wikidata non si
+    # etichetta mai come pdl e viceversa; valore+fonte escono insieme da
+    # campo_golden_con_fonte. Il merge Wikidata esce gia' con provenienza
+    # per riga (FONTE accanto ai valori nell'export JSONL)
+    from nivult.ats import shadow_export
+    assert shadow_export.fonte_label("wikidata") == "wikidata"
+    assert shadow_export.fonte_label("pdl") == "pdl (free dataset)"
+    golden = {"trade_name": "Acme"}
+    lineage = {"trade_name": {"source": "wikidata"}}
+    assert shadow_export.campo_golden_con_fonte(
+        golden, lineage, "trade_name") == ("Acme", "wikidata")
+    # senza lineage la fonte e' NULL, non inventata
+    assert shadow_export.campo_golden_con_fonte(
+        golden, {}, "trade_name") == ("Acme", None)
+
+
 def test_ordine_guardie_primo_scatto(con_banco):
     # viola paese E nome attuale: vince la prima nella catena (paese)
     con = con_banco(

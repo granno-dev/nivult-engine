@@ -30,7 +30,16 @@ SURVIVORSHIP: dict[str, tuple[str, ...]] = {
     "primary_domain": ("ats", "site", "gleif", "registry", "wikidata", "pdl"),
     "trade_name": ("ats", "site", "pdl", "wikidata", "registry"),
     "legal_name": ("gleif", "registry", "esef", "wikidata", "pdl", "ats"),
-    "hq_country": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
+    # hq_country (13/12/2026): entra `wikidata` (P17 del item, ISO via P297)
+    # dopo gleif/registry — le fonti di registro restano autoritative per la
+    # sede legale — e prima di pdl/site/ats/jobs: priorita' 980, la stessa
+    # fascia di founded_date, dove wikidata sta pure dopo le fonti di
+    # registro. Prima il campo era SENZA wikidata: priorità 0, mai vincente
+    # (prova a secco 12/12: 6 casi su 902 con hq_country vuoto che P17
+    # riempirebbe). Coerente con l'export: la scheda (aziende_dettagli) non
+    # usa wikidata per hq, quindi il grafo puo' vincere SOLO dove la scheda
+    # non ha scritto nulla — mai una sovrascrittura di export.
+    "hq_country": ("gleif", "registry", "wikidata", "pdl", "site", "ats", "jobs"),
     "hq_region": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
     "hq_city": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
     "industry": ("registry", "wikidata", "site", "pdl", "jobs"),
