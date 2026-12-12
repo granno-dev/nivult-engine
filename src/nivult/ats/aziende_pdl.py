@@ -102,6 +102,35 @@ def _iso2() -> dict[str, str]:
     return m
 
 
+def sql_scegli_righe(relazione: str) -> str:
+    """La deduplica per dominio: quale riga PDL vince fra i doppioni
+    (filiali, www/bare, schede parziali). Fix 13/12/2026 (decisione 1,
+    caso landor.com): la fascia si ordina per VALORE NUMERICO — col vecchio
+    `fascia DESC` lessicografico '51-200' batteva '501-1000' e '1-10'
+    batteva '10001+' — e uno stub SENZA paese non batte mai una scheda con
+    paese, qualsiasi sia la pienezza: e' lo stub PDL (paese/citta' NULL)
+    che aveva soppiantato schede complete. Riga unica per dominio, scelta
+    deterministica (id come spareggio)."""
+    return f"""
+        WITH p AS (
+          SELECT *, (fondata IS NOT NULL)::INT + (settore IS NOT NULL)::INT
+                    + (localita IS NOT NULL)::INT + (paese_nome IS NOT NULL)::INT AS pieni,
+                 try_cast(regexp_replace(fascia, '[^0-9].*$', '') AS INTEGER) AS fascia_num
+            FROM {relazione}
+        )
+        SELECT dominio, id, nome, fondata, fascia, localita, regione, paese_nome,
+               settore, linkedin_url
+          FROM (SELECT *, row_number() OVER (
+                  PARTITION BY dominio
+                  ORDER BY (paese_nome IS NOT NULL)::INT DESC,
+                           pieni DESC,
+                           fascia_num DESC NULLS LAST,
+                           id) AS rn
+                  FROM p)
+        WHERE rn = 1
+    """
+
+
 def aggancia(dsn: str, memoria: str = "6GB", thread: int = 4) -> dict:
     t0 = time.time()
     con = _duck(memoria, thread)
@@ -113,18 +142,9 @@ def aggancia(dsn: str, memoria: str = "6GB", thread: int = 4) -> dict:
     nostri = {d for d in map(normalize_company_domain, nostri) if d}
     con.execute("CREATE TABLE nostri (dominio VARCHAR)")
     con.executemany("INSERT INTO nostri VALUES (?)", [(d,) for d in nostri])
-    # un dominio PDL puo' comparire piu' volte (filiali, doppioni): si tiene la
-    # riga piu' completa (piu' campi valorizzati), poi la piu' grande
-    righe = con.execute(f"""
-        WITH p AS (
-          SELECT a.*, (fondata IS NOT NULL)::INT + (settore IS NOT NULL)::INT + (localita IS NOT NULL)::INT
-                      + (paese_nome IS NOT NULL)::INT AS pieni
-          FROM '{PARQUET}' a JOIN nostri n USING (dominio)
-        )
-        SELECT dominio, id, nome, fondata, fascia, localita, regione, paese_nome, settore, linkedin_url
-        FROM (SELECT *, row_number() OVER (PARTITION BY dominio ORDER BY pieni DESC, fascia DESC) AS rn FROM p)
-        WHERE rn = 1
-    """).fetchall()
+    righe = con.execute(
+        sql_scegli_righe("'{PARQUET}' a JOIN nostri n USING (dominio)")
+    ).fetchall()
     iso = _iso2()
     with psycopg.connect(dsn) as c, c.cursor() as cur:
         # si svuota e si riscrive per intero: idempotente, e il Parquet e' la verita'
