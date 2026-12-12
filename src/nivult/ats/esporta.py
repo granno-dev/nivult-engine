@@ -60,7 +60,12 @@ from nivult.ats.normalizzazione import (
     titolo_pubblico,
 )
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
-from nivult.ats.shadow_export import build_shadow_projection
+from nivult.ats.shadow_export import (
+    build_shadow_projection,
+)
+from nivult.ats.shadow_export import (
+    provenienze_terze_parti as _provenienze_terze_parti,
+)
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL, classifica
 from nivult.ats.tech_projection import (
     carica_proiezione_sicura,
@@ -109,12 +114,20 @@ ATTRIBUZIONI_TERZE_PARTI: tuple[dict, ...] = (
 )
 
 
-def _provenienze_terze_parti(*fonti) -> set[str]:
-    """Le fonti di terzi presenti nelle etichette di provenienza di una riga
-    (i campi *_source dell'export: 'pdl (free dataset)', 'wikidata', fonte
-    registro 'gleif', ...). Sottoinsieme di {'pdl', 'wikidata', 'gleif'}."""
-    testo = " ".join(str(f).casefold() for f in fonti if f)
-    return {k for k in ("pdl", "wikidata", "gleif") if k in testo}
+def _chiavi_da_attribuzioni(voci) -> set[str]:
+    """Le chiavi interne {'pdl','wikidata','gleif'} da una lista di voci
+    gia' visibili di third_party_attributions (match sul nome della fonte)."""
+    per_fonte = {voce["source"]: voce["_key"] for voce in ATTRIBUZIONI_TERZE_PARTI}
+    return {per_fonte[v["source"]] for v in (voci or []) if v.get("source") in per_fonte}
+
+
+def _provenienze_manifest(manifest: dict, provenienze_extra) -> None:
+    """Ricalcola third_party_attributions unendo le provenienze gia'
+    presenti (percorso legacy) con quelle delle righe shadow: la voce PDL
+    entra SOLO se un'etichetta di qualche riga dichiara davvero 'pdl'."""
+    chiavi = _chiavi_da_attribuzioni(manifest.get("third_party_attributions"))
+    manifest["third_party_attributions"] = attribuzioni_visibili(
+        chiavi | set(provenienze_extra or set()))
 
 
 def attribuzioni_visibili(provenienze: set[str]) -> list[dict]:
@@ -751,15 +764,15 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     return n
 
 
-def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict]:
+def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict, set]:
     suffisso = "-campione" if campione else ""
     legacy_path = _ultimo_file(CARTELLA, "aziende-segnali" + suffisso)
     if not legacy_path:
-        return {}, {}, {}
+        return {}, {}, {}, set()
     with psycopg.connect(dsn, autocommit=True) as conn:
         projection = build_shadow_projection(conn, legacy_path)
     if projection is None:
-        return {}, {}, {}
+        return {}, {}, {}, set()
     names = {}
     for key, prefix in (("golden_companies", "aziende-golden"),
                         ("aliases", "aziende-aliases")):
@@ -769,7 +782,8 @@ def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, 
         count = len(projection["golden" if key == "golden_companies" else "aliases"])
         _chiudi(percorso, output, count)
         names[key] = os.path.basename(percorso)
-    return names, projection["summary"], projection["coverage_shadow"]
+    return (names, projection["summary"], projection["coverage_shadow"],
+            projection.get("provenienze_tp") or set())
 
 
 def companies_only(dsn: str, rebaseline_coverage=(),
@@ -803,13 +817,14 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             scrivi_indice(index_path, indice)
             del indice
         n_aziende = aziende(dsn, indice_path=index_path)
-        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn)
+        extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn)
         extra_files["job_index"] = index_path
         with open(os.path.join(staging, "manifest-ultimo.json")) as source:
             manifest = json.load(source)
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
+            _provenienze_manifest(manifest, provenienze_shadow)
         companies_path = _ultimo_file(staging, "aziende-segnali")
         pubblica_generazione(
             staging, radice, manifest, jobs_name, os.path.basename(companies_path),
@@ -832,7 +847,7 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         CARTELLA = staging
         n_jobs, indice_path = attive(dsn, campione, return_index=True)
         n_aziende = aziende(dsn, campione, indice_path=indice_path)
-        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn, campione)
+        extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn, campione)
         extra_files["job_index"] = os.path.basename(indice_path)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
@@ -840,6 +855,7 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
+            _provenienze_manifest(manifest, provenienze_shadow)
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
         pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),

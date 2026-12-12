@@ -73,7 +73,8 @@ def _projection(legacy_path, holding=False):
               golden_id VARCHAR,status VARCHAR,merged_into VARCHAR,primary_domain VARCHAR,
               trade_name VARCHAR,legal_name VARCHAR,hq_country VARCHAR,industry VARCHAR,
               headcount BIGINT,size_range VARCHAR,founded_date DATE,description VARCHAR,
-              linkedin_url VARCHAR,lei VARCHAR,logo_url VARCHAR,content_hash VARCHAR)
+              linkedin_url VARCHAR,lei VARCHAR,logo_url VARCHAR,content_hash VARCHAR,
+              lineage VARCHAR)
         """)
         legacy = _legacy_rows()
         by_slug = {row["company_slug"]: row for row in legacy}
@@ -82,9 +83,9 @@ def _projection(legacy_path, holding=False):
                 "INSERT INTO ats_companies VALUES (?,?,?,?)",
                 [slug, row["ats"], slug, row["company"]],
             )
-        con.execute("INSERT INTO companies_golden VALUES (?, 'active', NULL, 'acme.com','Acme Golden','Acme Legal','IT','software',4,'1-10',NULL,'Description','https://www.linkedin.com/company/acme','LEI','logo.png','hash')", [GOLDEN])
-        con.execute("INSERT INTO companies_golden VALUES (?, 'merged', ?, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'merged-hash')", [MERGED, GOLDEN])
-        con.execute("INSERT INTO companies_golden VALUES (?, 'quarantined', NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'quarantined-hash')", [QUARANTINED])
+        con.execute("INSERT INTO companies_golden VALUES (?, 'active', NULL, 'acme.com','Acme Golden','Acme Legal','IT','software',4,'1-10',NULL,'Description','https://www.linkedin.com/company/acme','LEI','logo.png','hash',NULL)", [GOLDEN])
+        con.execute("INSERT INTO companies_golden VALUES (?, 'merged', ?, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'merged-hash',NULL)", [MERGED, GOLDEN])
+        con.execute("INSERT INTO companies_golden VALUES (?, 'quarantined', NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'quarantined-hash',NULL)", [QUARANTINED])
         for slug, golden, original, link in (
             ("acme-a", GOLDEN, GOLDEN, "active"),
             ("acme-b", GOLDEN, GOLDEN, "active"),
@@ -105,7 +106,7 @@ def _projection(legacy_path, holding=False):
             con.execute(
                 "INSERT INTO companies_golden VALUES (?, 'active', NULL, 'carlsberggroup.com', "
                 "'Carlsberg Breweries A/S', 'Carlsberg Legal', 'DK', 'beer', 1000, "
-                "'1001-5000', NULL, NULL, NULL, NULL, NULL, 'other-hash')",
+                "'1001-5000', NULL, NULL, NULL, NULL, NULL, 'other-hash', NULL)",
                 [HOLDING_GOLDEN],
             )
             con.execute(
