@@ -59,7 +59,13 @@ def fascia(n: int | None) -> str | None:
     return None
 
 
-def dipendenti(e_reg, e_site, e_self, e_wd, band, categoria=None, pdl_size=None) -> tuple[int | None, str | None, str | None, str | None, str | None]:
+ANNO_LIMITE_WD = 2023  # P585 <= 2023 = piu' vecchio di 3 anni (riferimento
+                       # 2026): il dato P1128 vecchio NON vince su un'altra
+                       # fonte presente (decisione Giuseppe 12/12/2026)
+
+
+def dipendenti(e_reg, e_site, e_self, e_wd, band, categoria=None, pdl_size=None,
+               e_wd_anno=None) -> tuple[int | None, str | None, str | None, str | None, str | None, int | None]:
     """LA regola dei dipendenti, una sola per scheda ed export (21/09/2026).
 
     Il registro conta l'UNITA' LEGALE: SIRENE dava Veolia Environnement SA a
@@ -70,17 +76,50 @@ def dipendenti(e_reg, e_site, e_self, e_wd, band, categoria=None, pdl_size=None)
     «765» per Eurofins). La categoria INSEE, quando c'e', corregge la fascia:
     GE = impresa da 5.000+, ETI = 250-4.999, anche se l'unita' legale e'
     piccola. Restituisce (numero, fonte del numero, portata del numero,
-    fascia, fonte della fascia): il numero resta quello della sua fonte con
-    la sua portata (1.499 = unita' legale), la fascia puo' venire da un'altra
-    (INSEE GE = 5001+). Dal 24/09 la fascia PDL (dichiarata dall'azienda,
-    stessa forma delle fasce LinkedIn) chiude i buchi dopo la fascia di
-    registro: e' l'ultima spiaggia prima del vuoto dichiarato."""
-    best, da, portata = None, None, None
-    for n, fonte, scope in ((e_wd, "wikidata", "group"), (e_site, "sito", "group"),
-                            (e_reg, "registro", "legal_entity"), (e_self, "dichiarato", "self_declared")):
-        if n and int(n) > 0:
-            best, da, portata = int(n), fonte, scope
-            break
+    fascia, fonte della fascia, anno del numero wikidata): il numero resta
+    quello della sua fonte con la sua portata (1.499 = unita' legale), la
+    fascia puo' venire da un'altra (INSEE GE = 5001+). Dal 24/09 la fascia
+    PDL (dichiarata dall'azienda, stessa forma delle fasce LinkedIn) chiude
+    i buchi dopo la fascia di registro: e' l'ultima spiaggia prima del vuoto.
+
+    LIMITE DI ETA' P1128 (decisione Giuseppe 12/12/2026, dopo il campione E
+    della prova a secco: Keolis 65.000 del 2019, LeoVegas 327 del 2016):
+    il dato Wikidata NON vince se ha P585 <= ANNO_LIMITE_WD (piu' vecchio
+    di 3 anni) E c'e' un valore di un'altra fonte — vince l'altra fonte.
+    Se non c'e' altra fonte, il dato vecchio resta ma ESCE SEMPRE col suo
+    anno nel sesto valore. I P1128 SENZA data sono «eta' ignota»: perdono
+    contro qualunque altra fonte presente e restano solo come riempimento
+    (anno = None, non si puo' dimostrare). ATTENZIONE — conseguenza: i
+    valori employees_wd persistiti SENZA anno (colonna ats_companies non
+    c'e') sono tutti «eta' ignota»: finche' l'anno non arriva dal canale
+    Wikidata merge (dipendenti_anno), il wd storicizzato cede il passo a
+    sito/registro/dichiarato anziche' vincere. E' la decisione, non un bug.
+
+    PORTATA gruppo/filiale (proposta NON implementata, 12/12/2026): quando
+    il Golden e' una filiale nazionale (nome tipo «Kodak (Germany)» o LEI
+    di filiale) e l'item agganciato per dominio e' il GRUPPO, il numero di
+    gruppo non andrebbe attribuito alla filiale come se fosse suo: oggi
+    esce con employees_scope='group' ESPLICITO (che e' gia' la verita' del
+    dato); la regola «non agganciare affatto il numero» va valutata sul
+    merge perche' richiede il riconoscimento della filiale dal nome o dal
+    LEI GLEIF (P749 del gruppo), non banale fuori da questo modulo."""
+    best, da, portata, anno = None, None, None, None
+    wd_recente = (e_wd and int(e_wd) > 0
+                  and e_wd_anno is not None and e_wd_anno > ANNO_LIMITE_WD)
+    if wd_recente:
+        best, da, portata, anno = int(e_wd), "wikidata", "group", e_wd_anno
+    else:
+        for n, fonte, scope in ((e_site, "sito", "group"),
+                                (e_reg, "registro", "legal_entity"),
+                                (e_self, "dichiarato", "self_declared")):
+            if n and int(n) > 0:
+                best, da, portata = int(n), fonte, scope
+                break
+        if best is None and e_wd and int(e_wd) > 0:
+            # vecchio (>3 anni) o senza data: nessuna altra fonte, il dato
+            # resta come riempimento MA col suo anno accanto (None = mai
+            # datato): chi lo esporta sa che tipo di numero sta usando
+            best, da, portata, anno = int(e_wd), "wikidata", "group", e_wd_anno
     size, size_da = fascia(best), da
     if not size and band:
         size, size_da = band, "registro (fascia)"
@@ -98,7 +137,7 @@ def dipendenti(e_reg, e_site, e_self, e_wd, band, categoria=None, pdl_size=None)
             size, size_da = "5001-10000", "INSEE catégorie GE (impresa, non unità legale)"
         elif categoria == "ETI" and (best or 0) < 250:
             size, size_da = "1001-5000", "INSEE catégorie ETI (impresa, non unità legale)"
-    return best, da, portata, size, size_da
+    return best, da, portata, size, size_da, anno
 
 
 SQL_TENANT = """
@@ -307,7 +346,12 @@ def applica(dsn: str, limite: int = 20000) -> dict:
                             "city", "region", "country", "latitude", "longitude", "founded", "website", "categoria"),
                            registri[0])) if registri else {}
             categoria = next((r[14] for r in registri if r[14]), None)
-            best, _dip_da, portata, size, size_da = dipendenti(e_reg, e_site, e_self, e_wd, band, categoria, pdl_size)
+            # e_wd_anno: ats_companies non persiste l'anno P585 (zero DDL):
+            # il wd storicizzato entra come «eta' ignota» e cede a sito/
+            # registro/dichiarato quando ci sono (decisione 12/12/2026).
+            # L'anno viaggia nel canale Wikidata merge (dipendenti_anno).
+            best, _dip_da, portata, size, size_da, _anno_wd = dipendenti(
+                e_reg, e_site, e_self, e_wd, band, categoria, pdl_size)
             # fondata: il registro (data vera) vince; PDL da' il solo anno e
             # la fonte lo dichiara (founded_da, export founded_source)
             if reg.get("founded"):

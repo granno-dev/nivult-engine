@@ -687,7 +687,10 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
          legal_name, legal_form, legal_form_code, reg_id, fondata,
          hq_lat, hq_lon, e_reg, e_wd, e_site, e_self) = r[15:46]
         if dip_best is None and size_range is None:
-            dip_best, dip_da, dip_scope, size_range, size_da = dipendenti(
+            # l'anno P585 non e' persistito su ats_companies: il wd entra
+            # come «eta' ignota» (cede a sito/registro/dichiarato, decisione
+            # 12/12/2026); l'anno viaggia nel canale Wikidata merge
+            dip_best, dip_da, dip_scope, size_range, size_da, _anno_wd = dipendenti(
                 e_reg, e_site, e_self, e_wd, r[9], None, r[48])
         else:
             dip_da = next((fonte for fonte, numero in (("wikidata", e_wd), ("sito", e_site),

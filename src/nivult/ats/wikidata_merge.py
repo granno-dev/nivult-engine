@@ -827,6 +827,7 @@ _SQL_MATCH_WD = [
               registry_country, registry_id, founded_date,
               industry, size_range, linkedin_url, g.lei AS golden_lei,
               qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
+              c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
               c.impresa_collegata,
@@ -841,6 +842,7 @@ _SQL_MATCH_WD = [
               registry_country, registry_id, founded_date,
               industry, size_range, linkedin_url, g.lei AS golden_lei,
               qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
+              c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
               c.impresa_collegata,
@@ -871,7 +873,8 @@ _SQL_MATCH_WD = [
               hq_country, registry_country, registry_id, industry, size_range,
               founded_date, linkedin_url, golden_lei,
               sito, nome, p31, impresa_collegata,
-              settore, dipendenti, fondata, paese, capogruppo, isin, linkedin,
+              settore, dipendenti, dipendenti_anno, fondata, paese,
+              capogruppo, isin, linkedin,
               sede, descrizione, provenienza,
               CASE WHEN cl.lei_norm IS NOT NULL
                      OR (chiave = 'dominio' AND dg.n_golden > 1)
@@ -892,6 +895,7 @@ _SQL_MATCH_WD = [
                   'paese_item', paese, 'paese_golden', hq_country,
                   'paese_mancante_golden', hq_country IS NULL,
                   'n_golden_dominio', coalesce(dg.n_golden, 0),
+                  'dipendenti_anno', dipendenti_anno,
                   'motivo', CASE WHEN cl.lei_norm IS NOT NULL THEN 'lei_su_piu_golden'
                                  WHEN chiave = 'dominio' AND dg.n_golden > 1
                                  THEN 'dominio_su_piu_golden'
@@ -1177,9 +1181,10 @@ def esporta_accettati(workdir: Path) -> dict:
     try:
         cur = con.execute("""
             SELECT golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
-                   fondata, paese, capogruppo, isin, linkedin, sede, descrizione,
-                   provenienza, evidence, trade_name, legal_name, primary_domain,
-                   hq_country, founded_date, industry, size_range, linkedin_url
+                   dipendenti_anno, fondata, paese, capogruppo, isin, linkedin,
+                   sede, descrizione, provenienza, evidence, trade_name,
+                   legal_name, primary_domain, hq_country, founded_date,
+                   industry, size_range, linkedin_url
               FROM wikidata_match_candidates
              WHERE status = 'accettato'
              ORDER BY golden_id, qid""")
@@ -1190,7 +1195,8 @@ def esporta_accettati(workdir: Path) -> dict:
                     break
                 for r in lotti:
                     (golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
-                     fondata, paese, capogruppo, isin, linkedin, sede, descrizione,
+                     dipendenti_anno, fondata, paese, capogruppo, isin, linkedin,
+                     sede, descrizione,
                      _provenienza_c, evidence, trade_name, legal_name,
                      primary_domain, hq_country, founded_date, _industry,
                      _size_range, _linkedin_url) = r
@@ -1202,6 +1208,7 @@ def esporta_accettati(workdir: Path) -> dict:
                         "golden_id": golden_id, "qid": qid, "chiave": chiave,
                         "wikidata": {"nome": nome, "sito": sito, "p31": p31,
                                      "settore": settore, "dipendenti": dipendenti,
+                                     "dipendenti_anno": dipendenti_anno,
                                      "fondata": fondata, "paese": paese,
                                      "capogruppo": capogruppo, "isin": isin,
                                      "linkedin": linkedin, "sede": sede,

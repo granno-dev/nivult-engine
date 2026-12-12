@@ -51,9 +51,9 @@ GOLDEN_COLS = (
     "size_range", "linkedin_url",
 )
 CANDIDATI_COLS = (
-    "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti", "fondata",
-    "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
-    "provenienza", "p31_label", "impresa_collegata",
+    "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti",
+    "dipendenti_anno", "fondata", "paese", "capogruppo", "isin", "linkedin",
+    "sede", "descrizione", "provenienza", "p31_label", "impresa_collegata",
 )
 
 
@@ -84,8 +84,9 @@ def _golden(gid: str, dominio: str, trade: str | None = None,
 
 def _wd(qid: str, sito: str | None = None, nome: str = "Acme",
         lei: str | None = None, p31: str = "Q783794",
-        paese: str | None = "IT", impresa_collegata: str | None = None) -> tuple:
-    return (qid, lei, sito, nome, p31, None, None, None,
+        paese: str | None = "IT", impresa_collegata: str | None = None,
+        dipendenti_anno: str | None = None) -> tuple:
+    return (qid, lei, sito, nome, p31, None, None, dipendenti_anno, None,
             paese, None, None, None, None, None, "test", None,
             impresa_collegata)
 
