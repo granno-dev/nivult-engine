@@ -1,5 +1,5 @@
 """Banco Wikidata merge (12/12/2026): match LEI/dominio + 5 guardie GLEIF
-ereditate + guardie specifiche (item_non_azienda, sito_condiviso) + policy
+ereditate + guardie specifiche (item_impresa positiva, sito_condiviso) + policy
 lei_non_coincide.
 
 Senza DB e senza rete. Un test per guardia: ogni test costruisce un
@@ -53,8 +53,17 @@ GOLDEN_COLS = (
 CANDIDATI_COLS = (
     "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti", "fondata",
     "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
-    "provenienza",
+    "provenienza", "p31_label", "impresa_collegata",
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_classe_impresa():
+    # la chiusura P31 e' globale di modulo: ogni test parte da quella vuota
+    # (tabelle dirette) e la lascia vuota (nessuna fuga fra test)
+    wikidata_merge.imposta_classe_impresa(None)
+    yield
+    wikidata_merge.imposta_classe_impresa(None)
 
 
 def _scrivi_csv(percorso: Path, colonne: tuple[str, ...], righe: list[tuple]) -> None:
@@ -75,9 +84,10 @@ def _golden(gid: str, dominio: str, trade: str | None = None,
 
 def _wd(qid: str, sito: str | None = None, nome: str = "Acme",
         lei: str | None = None, p31: str = "Q783794",
-        paese: str | None = "IT") -> tuple:
+        paese: str | None = "IT", impresa_collegata: str | None = None) -> tuple:
     return (qid, lei, sito, nome, p31, None, None, None,
-            paese, None, None, None, None, None, "test")
+            paese, None, None, None, None, None, "test", None,
+            impresa_collegata)
 
 
 @pytest.fixture
@@ -153,22 +163,157 @@ def test_policy_lei_non_coincide(con_banco):
     con.close()
 
 
-def test_guardia_item_non_azienda(con_banco):
+def test_guardia_item_non_impresa(con_banco):
     # Q5 = umano: un item «persona» con dominio che combacia non e' un match
     con = con_banco(
         [_golden("g-qc", "queen.com", trade="Queen", paese="GB")],
         [_wd("Q2", sito="https://queen.com", nome="Freddie Mercury",
              p31="Q5", paese="GB")])
-    assert _esiti(con)["g-qc/Q2"] == ("scartato", "item_non_azienda")
+    assert _esiti(con)["g-qc/Q2"] == ("scartato", "item_non_impresa")
     con.close()
 
 
-def test_guardia_item_non_azienda_software(con_banco):
-    # Q7397 = software: i prodotti non sono imprese
-    assert wikidata_merge.item_non_azienda("Q7397") is True
-    assert wikidata_merge.item_non_azienda("Q783794") is False
-    assert wikidata_merge.item_non_azienda("Q783794;Q270791") is False
-    assert wikidata_merge.item_non_azienda(None) is False
+def test_guardia_item_non_impresa_software():
+    # Q7397 = software: i prodotti non sono imprese (la vecchia denylist
+    # resta dentro le esclusioni esplicite)
+    assert wikidata_merge.item_impresa("Q7397") is False
+    assert wikidata_merge.item_impresa("Q5") is False
+    assert wikidata_merge.item_impresa("Q4167410") is False
+    assert wikidata_merge.item_impresa("Q431289") is False
+    assert wikidata_merge.item_impresa("Q7889") is False
+    assert wikidata_merge.item_impresa("Q2221906") is False
+    # le ancore passano alla distanza 0
+    assert wikidata_merge.item_impresa("Q783794") is True
+    assert wikidata_merge.item_impresa("Q4830453") is True
+    assert wikidata_merge.item_impresa("Q6881511") is True
+    # i rami mirati passano (university subordinata a entita_non_ordinaria)
+    assert wikidata_merge.item_impresa("Q163740") is True
+    assert wikidata_merge.item_impresa("Q79913") is True
+    assert wikidata_merge.item_impresa("Q16917") is True
+    assert wikidata_merge.item_impresa("Q3918") is True
+
+
+def test_guardia_item_impresa_esclusioni_esplicite():
+    # WWNC del NO-GO: radio station NON passa, anche se la sua chiusura
+    # tocca Q43229 (che NON e' ancora) — e le esclusioni esplicite vincono
+    # sempre, anche discendendo da un'ancora (decisione Giuseppe)
+    assert wikidata_merge.item_impresa("Q14350") is False
+    assert wikidata_merge.item_impresa("Q1616075") is False
+    assert wikidata_merge.item_impresa("Q2001305") is False
+    assert wikidata_merge.item_impresa("Q15265344") is False
+    assert wikidata_merge.item_impresa("Q327333") is False
+    assert wikidata_merge.item_impresa("Q12973014") is False
+    assert wikidata_merge.item_impresa("Q11032") is False
+    assert wikidata_merge.item_impresa("Q41298") is False
+    # esclusione che vince sulla chiusura verso un'ANCORA: una classe ESCLUSA
+    # NON passa anche se la sua chiusura tocca company
+    wikidata_merge.imposta_classe_impresa(
+        {"Q14350": {"Q14350", "Q43229"},
+         "Q11032": {"Q11032", "Q43229", "Q783794"}})
+    assert wikidata_merge.item_impresa("Q14350") is False
+    assert wikidata_merge.item_impresa("Q11032") is False
+
+
+def test_guardia_item_impresa_chiusura_p279():
+    # la guardia e' positiva: una sottoclasse (via P279, chiusura cachata)
+    # di un'ancora passa; una sottoclasse di organization Q43229 NO —
+    # e' il motivo per cui Q43229 non e' un'ancora (NO-GO WWNC)
+    wikidata_merge.imposta_classe_impresa(
+        {"Q270791": {"Q270791", "Q783794"},      # public company -> company
+         "Q48264": {"Q48264", "Q43229"},         # (es.) sottoclasse di org
+         "Q15265344": {"Q15265344", "Q43229"}})  # broadcast station -> org
+    assert wikidata_merge.item_impresa("Q270791") is True
+    assert wikidata_merge.item_impresa("Q48264") is False
+    assert wikidata_merge.item_impresa("Q15265344") is False
+
+
+def test_guardia_item_senza_p31_escluso_sul_dominio(con_banco):
+    # item SENZA P31 = escluso sulla chiave dominio (requisito positivo)
+    con = con_banco(
+        [_golden("g1", "acme.com", trade="Acme Srl")],
+        [_wd("Q1", sito="https://acme.com", p31=None)])
+    assert _esiti(con)["g1/Q1"] == ("scartato", "item_non_impresa")
+    con.close()
+
+
+def test_controllo_negativo_lei(con_banco):
+    # sulla chiave LEI il controllo e' solo negativo (persona/luogo/opera):
+    # il LEI esatto resta identita' certa per una normale impresa
+    assert wikidata_merge.item_non_impresa_lei("Q5") is True
+    assert wikidata_merge.item_non_impresa_lei("Q2221906") is True
+    assert wikidata_merge.item_non_impresa_lei("Q783794") is False
+    assert wikidata_merge.item_non_impresa_lei("Q14350") is False  # no chiusura
+    assert wikidata_merge.item_non_impresa_lei(None) is False
+    con = con_banco(
+        [_golden("g1", "acme.com", trade="Acme Srl", lei=LEI_GOLDEN)],
+        [_wd("Q1", lei=LEI_GOLDEN)])
+    assert _esiti(con)["g1/Q1"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_caso_figma_prodotto_escluso(con_banco):
+    # Figma del NO-GO: le classi del PRODOTTO (website/web application/
+    # vector graphics editor/distributed collaboration software/prototype
+    # software) non toccano nessuna ancora -> escluso sulla chiave dominio,
+    # con via_item_collegato che propone l'item-impresa nella evidence
+    p31_figma = "Q35127;Q1155404;Q189210;Q105557478;Q105558035"
+    assert wikidata_merge.item_impresa(p31_figma) is False
+    con = con_banco(
+        [_golden("g-figma", "figma.com", trade="Figma", paese="US")],
+        [_wd("Q96186334", sito="https://figma.com", nome="Figma",
+             p31=p31_figma, paese="US", impresa_collegata="Q138548226")])
+    esiti = _esiti(con)
+    assert esiti["g-figma/Q96186334"] == ("scartato", "item_non_impresa")
+    ev = con.execute(
+        "SELECT json_extract_string(evidence, '$.guardie.via_item_collegato') "
+        "FROM wikidata_match_candidates WHERE qid='Q96186334'").fetchone()[0]
+    assert ev == "Q138548226"
+    con.close()
+
+
+def test_risolvi_classe_impresa_via_item_collegato():
+    # risoluzione offline: chiusura P31 da entita'/ausiliarie in cache,
+    # item-prodotto con P178 verso item-impresa con lo stesso dominio
+    candidati = [
+        {"qid": "Q96186334", "sito": "https://figma.com",
+         "p31": "Q35127;Q189210"},
+        {"qid": "Q1", "sito": "https://acme.com", "p31": "Q783794"},
+    ]
+    entita = {
+        "Q96186334": {"claims": {
+            "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q35127"}}}},
+                    {"mainsnak": {"datavalue": {"value": {"id": "Q189210"}}}}],
+            "P178": [{"mainsnak": {"datavalue": {"value": {"id": "Q138548226"}}}}]}},
+        "Q138548226": {"claims": {
+            "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q4830453"}}}}],
+            "P856": [{"mainsnak": {"datavalue": {"value": "https://figma.com"}}}]}},
+    }
+    ausiliarie = {
+        "Q35127": {"claims": {"P279": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q466825"}}}}]}},
+        "Q189210": {"claims": {"P279": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q7397"}}}}]}},
+        "Q466825": {"claims": {}},
+    }
+    chiusura, collegati = wikidata_merge.risolvi_classe_impresa(
+        candidati, entita, ausiliarie)
+    assert chiusura["Q35127"] >= {"Q35127", "Q466825"}
+    assert chiusura["Q189210"] >= {"Q189210", "Q7397"}
+    # il prodotto non e' impresa neanche via chiusura, l'azienda linkata si
+    assert wikidata_merge.item_impresa("Q35127;Q189210") is False
+    assert wikidata_merge.item_impresa("Q4830453") is True
+    # dimostrato: P178 -> impresa con lo stesso eTLD+1
+    assert collegati == {"Q96186334": "Q138548226"}
+
+
+def test_risolvi_via_item_collegato_domini_diversi_non_prova():
+    # link verso un'impresa il cui P856 ha eTLD+1 DIVERSO: non dimostrabile
+    candidati = [{"qid": "Q9", "sito": "https://udio.com", "p31": "Q189210"}]
+    entita = {"Q9": {"claims": {
+        "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q189210"}}}}],
+        "P749": [{"mainsnak": {"datavalue": {"value": {"id": "Q10"}}}}]}}}
+    _, collegati = wikidata_merge.risolvi_classe_impresa(candidati, entita, {})
+    assert collegati == {}
 
 
 def test_guardia_sito_condiviso_social(con_banco):
@@ -315,8 +460,12 @@ def test_gleif_pdl_parita_funzioni_condivise():
     assert pdl_merge.dominio_piattaforma("bank.in") is True
     assert wikidata_merge.sito_condiviso("https://www.linkedin.com/company/x") is True
     assert wikidata_merge.sito_condiviso("https://acme.com") is False
-    assert (wikidata_merge.P31_ESCLUSI_NON_AZIENDA &
+    assert (wikidata_merge.P31_ESCLUSI_NON_IMPRESA &
             {"Q5", "Q4167410", "Q431289", "Q7889", "Q7397", "Q2221906"})
+    # le 6 della denylist originale restano anche nel controllo negativo LEI
+    assert (wikidata_merge.P31_LEI_ESCLUSI ==
+            frozenset({"Q5", "Q4167410", "Q431289", "Q7889", "Q7397",
+                       "Q2221906"}))
 
 
 def test_denylist_condivisa_con_pdl():

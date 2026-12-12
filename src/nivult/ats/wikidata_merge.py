@@ -16,8 +16,10 @@ dei Golden. Formato candidato (una riga per item):
 
     qid, lei, sito, nome, p31, settore, dipendenti, fondata, paese,
     capogruppo, isin, linkedin, sede, descrizione, provenienza
-    (+ dipendenti_anno, lei_ambiguo: colonne AGGIUNTE dal parser, mai
-    rinominate o tolte)
+    (+ dipendenti_anno, lei_ambiguo, p31_label, impresa_collegata: colonne
+    AGGIUNTE, mai rinominate o tolte; p31 resta QID separati da ';' —
+    p31_label ne tiene le label en per l'umano; impresa_collegata e' il
+    QID dell'item-impresa proposto dal caso via_item_collegato, se dimostrato)
 
   - qid:       id item ("Q339142")
   - lei:       P1278 (LEI) o NULL; 'lei_ambiguo'=vero quando l'item ha piu'
@@ -57,11 +59,26 @@ nessuna copia — la parita' e' verificata dai test):
 
   policy 0. lei_non_coincide: entrambi i LEI noti e diversi (solo match per
      dominio) -> scarta;
-  1. item_non_azienda: l'item ha P31 da NON-impresa (Q5 umano, Q4167410
-     disambiguazione, Q431289 marchio, Q7889 videogioco, Q7397 software,
-     Q2221906 luogo geografico) -> scarta. Una denylist, non una chiusura
-     transitiva: le sottoclassi di company/organization non elencate
-     passano e sono coperte dalle altre guardie;
+  1. item_non_impresa (sulla chiave DOMINIO, guardia POSITIVA): l'item e'
+     ammesso solo se una sua P31 — o una superclasse entro 3 passi di P279,
+     chiusura risolta una volta e cachata su disco — tocca l'allowlist
+     esplicita (ancore: company Q783794, business Q4830453, enterprise
+     Q6881511; rami mirati: nonprofit Q163740/Q79913, hospital Q16917,
+     university Q3918 subordinata a entita_non_ordinaria). NON si ancorata
+     a organization Q43229 (radio/TV/enti/squadre ci discendono — e' il
+     NO-GO WWNC). ESCLUSIONI esplicite che vincono sulla allowlist: radio,
+     TV/emittenti, agenzie governative, squadre sportive, testate (opere),
+     oltre alla vecchia denylist (persona, disambigua, marchio, videogioco,
+     software, luogo). Prodotto/software/sito/app/modello AI restano fuori
+     perche' la loro chiusura non tocca le ancore. Item SENZA P31 = scarta;
+  1b. controllo negativo sulla chiave LEI: il LEI esatto e' gia' prova di
+     entita' legale — si respinge e segnala solo persona/luogo/opera/
+     prodotto dichiarati (P31 diretta). Atteso ~0 casi;
+  1c. via_item_collegato (caso «prodotto e azienda stesso sito», Figma):
+     l'item-prodotto e' sempre escluso, ma se ha P178/P127/P176/P137/P749
+     verso un item-impresa il cui P856 ha lo stesso eTLD+1, la colonna
+     `impresa_collegata` propone l'aggancio all'ITEM IMPRESA (gruppo a
+     parte del campione). Se non e' dimostrabile, resta escluso;
   2. sito_condiviso: il P856 dell'item e' dominio condiviso/piattaforma/
      social (stessa denylist + domain_guard di PDL: un item il cui «sito
      ufficiale» e' linkedin.com o un hosted ATS non prova identita' per
@@ -80,8 +97,9 @@ nessuna copia — la parita' e' verificata dai test):
      un nome attuale del Golden, non con un'ex ragione sociale.
 
 La prima guardia che scatta decide il motivo (come in gleif_merge/pdl_merge).
-Le guardie 1-7 valgono SOLO sul match per dominio: il match per LEI e'
-l'identificativo esatto ed e' l'unico canale sempre ammesso.
+Le guardie 1-7 valgono sul match per dominio; sulla chiave LEI l'unico
+controllo e' 1b (negativo, persona/luogo/opera dichiarati): il match per
+LEI e' l'identificativo esatto ed e' il canale quasi sempre ammesso.
 
 Fasi (default: staging -> match -> report):
 
@@ -134,39 +152,162 @@ FONTE = "Wikidata Query Service, CC0 1.0"
 MERGE_MARKER = "wikidata:merge"
 
 MOTIVO_LEI_NON_COINCIDE = "lei_non_coincide"
-MOTIVO_ITEM_NON_AZIENDA = "item_non_azienda"
+MOTIVO_ITEM_NON_IMPRESA = "item_non_impresa"
 MOTIVO_SITO_CONDIVISO = "sito_condiviso"
 MOTIVO_PAESE_NON_COINCIDE = "paese_non_coincide"
 MOTIVO_NOME_ATTUALE_NON_CORROBORA = "nome_attuale_non_corrobora"
 
-# P31 (istanza di) che rendono l'item NON un'impresa/organizzazione:
-# persona, disambiguazione, marchio, prodotto (videogioco, software), luogo.
-# Verificati su Wikidata il 12/12/2026 (label: human, Wikimedia disambiguation
-# page, brand, video game, software, geographic location). E' una denylist:
-# le sottoclassi di company/organization non elencate passano.
-P31_ESCLUSI_NON_AZIENDA = frozenset({
-    "Q5",        # umano
-    "Q4167410",  # pagina di disambiguazione
-    "Q431289",   # marchio
-    "Q7889",     # videogioco
-    "Q7397",     # software
-    "Q2221906",  # luogo geografico
+# ── Guardia 1 (positiva, decisione Giuseppe 12/12/2026): l'item deve essere
+# un'IMPRESA/ORGANIZZAZIONE. Requisito positivo con allowlist esplicita,
+# NON piu' una denylist: Figma/Udio/WWNC del campione C passavano perche' la
+# vecchia denylist a 6 classi non elencava website/web application/
+# vector graphics editor/generative AI/radio station. Qui sotto TABELLE
+# commentate; i QID sono stati verificati su Wikidata il 12/12/2026.
+#
+# TABELLA 1 — ANCORE dell'allowlist (e le loro sottoclassi via P279*):
+#   QID       | label (en)   | nota
+#   ----------+--------------+------------------------------------------
+#   Q783794   | company      | ancora principale (verificata: P279->Q43229)
+#   Q4830453  | business     | copre business/azienda in senso lato
+#   Q6881511  | enterprise   | impresa
+# NON si ancorata al generico Q43229 (organization): su Wikidata radio
+# station (Q14350), television station/channel, government agency e
+# sports team discendono da Q43229 (verificato sui dati reali il
+# 12/12/2026) e rientrerebbero — e' il motivo del NO-GO WWNC.
+#
+# TABELLA 2 — RAMI mirati di datori di lavoro ammessi (uno per uno):
+#   QID       | label (en)                    | nota
+#   ----------+-------------------------------+---------------------------
+#   Q163740   | nonprofit organization        | con le sue sottoclassi
+#   Q79913    | non-governmental organization | P279->Q163740 (verificato)
+#   Q16917    | hospital                      |
+#   Q3918     | university                    | SOLO se coerente: la
+#                                           | guardia entita_non_ordinaria
+#                                           | (.edu/.gov, GLEIF 3) resta e
+#                                           | PREVALE su questo ramo
+IMPRESA_ANCORE = frozenset({
+    "Q783794",   # company
+    "Q4830453",  # business
+    "Q6881511",  # enterprise
 })
+IMPRESA_RAMI_AMMESSI = frozenset({
+    "Q163740",   # nonprofit organization
+    "Q79913",    # non-governmental organization
+    "Q16917",    # hospital
+    "Q3918",     # university (subordinata a entita_non_ordinaria)
+})
+P31_AMMESI_IMPRESA = IMPRESA_ANCORE | IMPRESA_RAMI_AMMESSI
+
+# TABELLA 3 — ESCLUSIONI ESPLICITE: vincono sulla allowlist ANCHE quando la
+# classe discende da un'ancora (controllo fatto prima, sulla chiusura P31):
+#   QID        | label (en)             | perche'
+#   -----------+------------------------+-------------------------------
+#   Q5         | human                  | persona (denylist originale)
+#   Q4167410   | Wikimedia disambiguation page |  " (denylist originale)
+#   Q431289    | brand                  | marchio, non l'impresa (denylist)
+#   Q7889      | video game             | opera/prodotto (denylist originale)
+#   Q7397      | software               | prodotto (denylist originale)
+#   Q2221906   | geographic location    | luogo (denylist originale)
+#   Q14350     | radio station          | caso WWNC del NO-GO
+#   Q1616075   | television station     | emittente TV
+#   Q2001305   | television channel     | canale TV
+#   Q15265344  | broadcast station      | genitore comune di radio/TV
+#   Q327333    | government agency      | ente governativo (P279->Q43229)
+#   Q12973014  | sports team            | squadra sportiva
+#   Q11032     | newspaper              | testata come opera/pubblicazione
+#   Q41298     | magazine               | rivista come opera/pubblicazione
+# Prodotto/software/sito web/app/modello AI non sono elencati per nome: la
+# guardia positiva li esclude gia' perche' NESSUNA delle loro classi tocca
+# un'ancora entro 3 passi P279 (verificato sui dati reali del 12/12:
+# Figma Q96186334 = website/web application/vector graphics editor/...,
+# Udio Q125475915 = web application/generative AI — nessuna catena).
+P31_ESCLUSI_NON_IMPRESA = frozenset({
+    "Q5", "Q4167410", "Q431289", "Q7889", "Q7397", "Q2221906",  # denylist 12/12
+    "Q14350", "Q1616075", "Q2001305", "Q15265344",  # radio/TV/broadcast
+    "Q327333",   # agenzia governativa
+    "Q12973014",  # squadra sportiva
+    "Q11032", "Q41298",  # testate (opere)
+})
+
+# Controllo negativo SOLO sulla chiave LEI (P1278 esatto): il LEI e' gia'
+# prova di entita' legale, quindi si respinge solo l'evidente NON-entita'
+# (persona, disambiguazione, marchio, opera/prodotto, luogo) — le 6 classi
+# della denylist originale. Non e' la guardia 1: NON usa la chiusura P279.
+P31_LEI_ESCLUSI = frozenset({
+    "Q5", "Q4167410", "Q431289", "Q7889", "Q7397", "Q2221906",
+})
+
+# Chiusura P31: qid della classe -> {se stesso + antenati via P279, max
+# PROFONDITA_P279 passi}. Risolta UNA VOLTA da `risolvi_classe_impresa` e
+# cachata su disco (p31_closure.json nel workdir); caricata in memoria da
+# `carica_classe_impresa` prima del match. Nei test si inietta con
+# `imposta_classe_impresa`.
+PROFONDITA_P279 = 3
+CLASSE_IMPRESA: dict[str, frozenset[str]] = {}
+
+
+def imposta_classe_impresa(chiusura: dict[str, set[str]] | None) -> None:
+    """Inietta la chiusura P31 (test) o svuotala (None)."""
+    global CLASSE_IMPRESA
+    CLASSE_IMPRESA = ({q: frozenset(v) for q, v in chiusura.items()}
+                      if chiusura else {})
+
+
+def carica_classe_impresa(workdir: Path) -> dict[str, frozenset[str]]:
+    """Carica la chiusura P31 cachata su disco; assente = chiusura vuota
+    (la guardia vale comunque sulle tabelle dirette, distanza 0)."""
+    percorso = Path(workdir) / "p31_closure.json"
+    if percorso.is_file():
+        imposta_classe_impresa({q: set(v)
+                                for q, v in json.loads(percorso.read_text()).items()})
+    else:
+        imposta_classe_impresa(None)
+    return CLASSE_IMPRESA
+
+
+def _qid_p31(p31: Any) -> set[str]:
+    if not p31:
+        return set()
+    return {q.strip().upper() for q in str(p31).replace(",", ";").split(";")
+            if q.strip().startswith("Q")}
+
+
+def _chiusura_p31(qids: set[str]) -> set[str]:
+    out = set(qids)
+    for q in qids:
+        out |= CLASSE_IMPRESA.get(q, frozenset())
+    return out
+
+
+def item_impresa(p31: Any) -> bool:
+    """Guardia 1 (positiva): sulla chiave DOMINIO l'item e' ammesso solo se
+    una sua P31 — o una superclasse entro PROFONDITA_P279 passi di P279,
+    dalla chiusura cachata su disco — tocca l'allowlist (TABELLE 1-2) e
+    NESSUNA tocca le esclusioni (TABELLA 3, che vincono anche discendendo
+    da un'ancora). Item SENZA P31 = non ammesso (escluso sulla chiave
+    dominio). Formato atteso: QID separati da ';' (le label non matchano
+    mai le tabelle => esclusione conservativa)."""
+    qids = _qid_p31(p31)
+    if not qids:
+        return False
+    chiusura = _chiusura_p31(qids)
+    if chiusura & P31_ESCLUSI_NON_IMPRESA:
+        return False
+    return bool(chiusura & P31_AMMESI_IMPRESA)
+
+
+def item_non_impresa_lei(p31: Any) -> bool:
+    """Controllo negativo della chiave LEI: il LEI esatto e' gia' identita'
+    di entita' legale; si respinge e si segnala solo se l'item e'
+    dichiaratamente persona/luogo/opera/prodotto (P31 diretta, no chiusura:
+    una sottoclasse non elencata non si tocca). Atteso ~0 casi sui 721."""
+    return bool(_qid_p31(p31) & P31_LEI_ESCLUSI)
+
 
 # ── guardie (funzioni pure: le stesse che DuckDB registra come UDF) ──
 
 def _norm_lei(valore: Any) -> str | None:
     return normalize_lei(str(valore)) if valore and str(valore).strip() else None
-
-
-def item_non_azienda(p31: Any) -> bool:
-    """Guardia 1: l'item ha una P31 fra quelle escluse (persona, prodotto,
-    marchio, luogo, disambiguazione) -> non e' un'impresa/organizzazione."""
-    if not p31:
-        return False
-    qids = {q.strip().upper() for q in str(p31).replace(",", ";").split(";")
-            if q.strip()}
-    return bool(qids & P31_ESCLUSI_NON_AZIENDA)
 
 
 def sito_condiviso(sito: Any) -> bool:
@@ -381,6 +522,127 @@ def candidato_da_entita(qid: str, entity: dict) -> dict:
     }
 
 
+# ── chiusura P31 (P279) risolta una volta e cachata su disco ─────────
+# La guardia 1 (item_impresa) lavora sulla chiusura {classe P31 + antenati
+# via P279, max PROFONDITA_P279 passi}: risolta qui, salvata in
+# p31_closure.json nel workdir e caricata da carica_classe_impresa prima
+# del match. Questo passo e' l'UNICO che tocca la rete (educata: <=1 req/s,
+# backoff, cache su disco) e solo per le classi/link mancanti: nel run del
+# 12/12 TUTTE le 338 classi P31 dei candidati erano gia' in cache.
+
+def _p279_diretti(entity: dict) -> set[str]:
+    """Genitori P279 diretti di UN'entita' dal JSON wbgetentities."""
+    out: set[str] = set()
+    for st in (entity.get("claims") or {}).get("P279") or []:
+        valore = (st.get("mainsnak") or {}).get("datavalue", {}).get("value")
+        if isinstance(valore, dict) and str(valore.get("id") or "").startswith("Q"):
+            out.add(str(valore["id"]))
+    return out
+
+
+def _qid_claim(claims: Any, prop: str) -> list[str]:
+    """QID item-valore di una proprieta' dal JSON grezzo wbgetentities."""
+    out: list[str] = []
+    for st in (claims or {}).get(prop) or []:
+        valore = (st.get("mainsnak") or {}).get("datavalue", {}).get("value")
+        if isinstance(valore, dict) and str(valore.get("id") or "").startswith("Q"):
+            out.append(str(valore["id"]))
+    return out
+
+
+def risolvi_classe_impresa(candidati: list[dict], entita: dict, ausiliarie: dict,
+                           fetch=None) -> tuple[dict[str, set[str]], dict[str, str]]:
+    """Chiusura P31->P279 (<=PROFONDITA_P279) di TUTTE le classi P31 dei
+    candidati e degli item da essi linkati, risolta una volta, + proposta
+    via_item_collegato per gli item NON impresa. `entita` e `ausiliarie`
+    sono i dict qid->entity del fetch (la cache su disco); `fetch(qids)->
+    dict` e' il fetch educato per i mancanti (<=1 req/s, cache). Ritorna
+    (chiusura, collegati: qid_item -> qid_impresa_collegata)."""
+    catalogo: dict[str, dict] = {**ausiliarie, **entita}
+
+    def entita_per(qids: set[str]) -> None:
+        mancanti = sorted({q for q in qids if q not in catalogo})
+        while mancanti:
+            blocco, mancanti = mancanti[:50], mancanti[50:]
+            if fetch is None:
+                # solo nei test: classe senza entita' in cache = nessun
+                # genitore noto (la guardia decide sulle tabelle dirette)
+                continue
+            catalogo.update(fetch(blocco) or {})
+
+    link_prop = ("P178", "P127", "P176", "P137", "P749")
+
+    def espandi(classi_da_seme: set[str]) -> None:
+        """BFS sui genitori P279 (max PROFONDITA_P279) che estende la
+        chiusura globale partendo dai semi dati."""
+        for q in classi_da_seme:
+            chiusura.setdefault(q, {q})
+        frontiere = {q: set(chiusura[q]) for q in classi_da_seme}
+        for _ in range(PROFONDITA_P279):
+            entita_per({a for f in frontiere.values() for a in f})
+            nuove: dict[str, set[str]] = {}
+            for q, f in frontiere.items():
+                genitori = set()
+                for a in f:
+                    genitori |= _p279_diretti(catalogo.get(a) or {})
+                nuovi = genitori - chiusura[q]
+                chiusura[q] |= nuovi
+                nuove[q] = nuovi
+            frontiere = nuove
+            if not any(frontiere.values()):
+                break
+
+    # 1) chiusura delle classi P31 dei candidati; SOLO DOPO si puo'
+    #    classificare item_impresa (anche via antenati)
+    chiusura: dict[str, set[str]] = {}
+    espandi({q for c in candidati for q in _qid_p31(c.get("p31"))})
+    imposta_classe_impresa(chiusura)
+
+    # 2) item linkati (P178/P127/P176/P137/P749) degli item NON impresa:
+    #    servono per via_item_collegato; le LORO classi P31 entrano in
+    #    chiusura (l'impresa linkata puo' essere ammessa per ramo)
+    non_impresa = [c for c in candidati if not item_impresa(c.get("p31"))]
+    linkati: dict[str, list[str]] = {}
+    for c in non_impresa:
+        ent = entita.get(str(c.get("qid") or "")) or {}
+        linkati[str(c.get("qid") or "")] = [
+            q for p in link_prop for q in _qid_claim(ent.get("claims"), p)]
+    entita_per({q for v in linkati.values() for q in v})
+    espandi({q for v in linkati.values() for q in v
+             for q in _qid_claim((catalogo.get(q) or {}).get("claims"), "P31")})
+    imposta_classe_impresa(chiusura)
+
+    # 3) via_item_collegato: item NON impresa il cui link e' un'impresa il
+    #    cui P856 ha lo stesso eTLD+1 del sito dell'item (caso Figma: il
+    #    prodotto e l'azienda condividono figma.com -> si propone l'ITEM
+    #    IMPRESA Q138548226, che aggancia il Golden per conto suo).
+    collegati: dict[str, str] = {}
+    for c in non_impresa:
+        qid_item = str(c.get("qid") or "")
+        sito_norm = normalize_company_domain(str(c.get("sito") or ""))
+        if not sito_norm:
+            continue
+        for linkato in dict.fromkeys(linkati.get(qid_item) or []):
+            ent_l = catalogo.get(linkato) or {}
+            sito_l = sito_da_claims(ent_l.get("claims") or {})
+            if normalize_company_domain(str(sito_l or "")) != sito_norm:
+                continue
+            p31_l = ";".join(sorted(set(
+                _qid_claim(ent_l.get("claims"), "P31"))))
+            if p31_l and item_impresa(p31_l):
+                collegati[qid_item] = linkato
+                break
+    imposta_classe_impresa(chiusura)
+    return chiusura, collegati
+
+
+def salva_classe_impresa(workdir: Path, chiusura: dict[str, set[str]]) -> Path:
+    percorso = Path(workdir) / "p31_closure.json"
+    percorso.write_text(json.dumps({q: sorted(v) for q, v in sorted(chiusura.items())},
+                                   ensure_ascii=False))
+    return percorso
+
+
 # ── snapshot: UNICA transazione read-only verso Postgres ─────────────
 _COPY_WD_GOLDEN = """
 COPY (
@@ -444,7 +706,8 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
     udf = (
         ("nivult_wd_company_domain", normalize_company_domain, [str], str),
         ("nivult_wd_norm_lei", _norm_lei, [str], str),
-        ("nivult_wd_non_azienda", item_non_azienda, [str], bool),
+        ("nivult_wd_impresa", item_impresa, [str], bool),
+        ("nivult_wd_non_impresa_lei", item_non_impresa_lei, [str], bool),
         ("nivult_wd_sito_condiviso", sito_condiviso, [str], bool),
         ("nivult_wd_lei_non_coincide", lei_non_coincide, [str] * 2, bool),
         ("nivult_wd_gia_registrato", _gia_registrato, [str] * 5, bool),
@@ -464,6 +727,9 @@ CANDIDATI_COLONNE = (
     "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti", "fondata",
     "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
     "provenienza",
+    # aggiunte (mai rinominate/tolte): p31 resta QID; p31_label e' per
+    # l'occhio umano; impresa_collegata = QID proposto via_item_collegato.
+    "p31_label", "impresa_collegata",
 )
 
 
@@ -541,6 +807,7 @@ _SQL_MATCH_WD = [
               qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
+              c.impresa_collegata,
               'lei' AS chiave
          FROM golden_snapshot g JOIN _cand c
            ON nivult_wd_norm_lei(g.lei) IS NOT NULL
@@ -554,6 +821,7 @@ _SQL_MATCH_WD = [
               qid, c.lei, c.sito, c.nome, c.p31, c.settore, c.dipendenti,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
+              c.impresa_collegata,
               'dominio' AS chiave
          FROM golden_snapshot g
          JOIN _cand c ON coalesce(c.sito_norm, c.sito_host) = coalesce(
@@ -580,7 +848,7 @@ _SQL_MATCH_WD = [
        SELECT golden_id, qid, chiave, trade_name, legal_name, primary_domain,
               hq_country, registry_country, registry_id, industry, size_range,
               founded_date, linkedin_url, golden_lei,
-              sito, nome, p31,
+              sito, nome, p31, impresa_collegata,
               settore, dipendenti, fondata, paese, capogruppo, isin, linkedin,
               sede, descrizione, provenienza,
               CASE WHEN cl.lei_norm IS NOT NULL
@@ -609,7 +877,9 @@ _SQL_MATCH_WD = [
                   'fonte', FONTE_FISSA,
                   'guardie', json_object(
                       'lei_non_coincide', nivult_wd_lei_non_coincide(golden_lei, lei),
-                      'item_non_azienda', nivult_wd_non_azienda(p31),
+                      'item_impresa', nivult_wd_impresa(p31),
+                      'item_non_impresa_lei', nivult_wd_non_impresa_lei(p31),
+                      'via_item_collegato', impresa_collegata,
                       'sito_condiviso', nivult_wd_sito_condiviso(sito),
                       'gia_registrato', nivult_wd_gia_registrato(
                           registry_country, registry_id, nome, trade_name, legal_name),
@@ -622,11 +892,13 @@ _SQL_MATCH_WD = [
          FROM (
            SELECT b.*,
                   CASE
+                    WHEN chiave = 'lei' AND nivult_wd_non_impresa_lei(p31)
+                         THEN 'item_non_impresa'
                     WHEN chiave = 'dominio'
                          AND nivult_wd_lei_non_coincide(golden_lei, lei)
                          THEN 'lei_non_coincide'
-                    WHEN chiave = 'dominio' AND nivult_wd_non_azienda(p31)
-                         THEN 'item_non_azienda'
+                    WHEN chiave = 'dominio' AND NOT nivult_wd_impresa(p31)
+                         THEN 'item_non_impresa'
                     WHEN chiave = 'dominio' AND nivult_wd_sito_condiviso(sito)
                          THEN 'sito_condiviso'
                     WHEN chiave = 'dominio'
@@ -678,6 +950,7 @@ def esegui_match(con: duckdb.DuckDBPyConnection) -> dict:
 
 def match(workdir: Path) -> dict:
     inizio = time.perf_counter()
+    carica_classe_impresa(workdir)
     con = _apri_duckdb(workdir)
     try:
         conteggi = esegui_match(con)
