@@ -198,36 +198,60 @@ IMPRESA_RAMI_AMMESSI = frozenset({
 })
 P31_AMMESI_IMPRESA = IMPRESA_ANCORE | IMPRESA_RAMI_AMMESSI
 
-# TABELLA 3 — ESCLUSIONI ESPLICITE: vincono sulla allowlist ANCHE quando la
-# classe discende da un'ancora (controllo fatto prima, sulla chiusura P31):
-#   QID        | label (en)             | perche'
-#   -----------+------------------------+-------------------------------
-#   Q5         | human                  | persona (denylist originale)
-#   Q4167410   | Wikimedia disambiguation page |  " (denylist originale)
-#   Q431289    | brand                  | marchio, non l'impresa (denylist)
-#   Q7889      | video game             | opera/prodotto (denylist originale)
-#   Q7397      | software               | prodotto (denylist originale)
-#   Q2221906   | geographic location    | luogo (denylist originale)
-#   Q14350     | radio station          | caso WWNC del NO-GO
-#   Q1616075   | television station     | emittente TV
-#   Q2001305   | television channel     | canale TV
-#   Q15265344  | broadcast station      | genitore comune di radio/TV
-#   Q327333    | government agency      | ente governativo (P279->Q43229)
-#   Q12973014  | sports team            | squadra sportiva
-#   Q11032     | newspaper              | testata come opera/pubblicazione
-#   Q41298     | magazine               | rivista come opera/pubblicazione
+# TABELLA 3 — ESCLUSIONI, su due livelli (misura sui dati reali 12/12:
+# 365 classi in chiusura):
+#
+# a) P31_ESCLUSI_DIRETTI — la vecchia denylist: cos'e' L'ITEM. Valgono sulla
+#    P31 DIRETTA dell'item, NON in chiusura: hospital (Q16917, ramo AMMESSO)
+#    ha Q2221906 fra gli antenati (medical facility -> facility -> luogo
+#    geografico) e le classi software (web application ecc.) discendono da
+#    Q7397: un veto in chiusura su queste 6 escluderebbe per errore ospedali
+#    e (con Q431289) marchi-aziende tipo Deutz AG (52 classi toccate sui
+#    dati reali — bug trovato col campione D del 12/12).
+#    QID        | label (en)
+#    -----------+----------------------------
+#    Q5         | human
+#    Q4167410   | Wikimedia disambiguation page
+#    Q431289    | brand (l'item e' il MARCHIO, non l'impresa)
+#    Q7889      | video game
+#    Q7397      | software
+#    Q2221906   | geographic location
+#
+# b) P31_ESCLUSI_CHIUSURA — le esclusioni esplicite della decisione: vincono
+#    sulla allowlist ANCHE in chiusura (anche discendendo da un'ancora).
+#    Conseguenza misurata e accettata: central bank (Q66344, discende da
+#    government agency E da business) e' esclusa — e' un ente governativo
+#    per la decisione. Nessuna altra classe impresa reale e' toccata.
+#    QID        | label (en)
+#    -----------+----------------------------
+#    Q14350     | radio station            (caso WWNC del NO-GO)
+#    Q1616075   | television station       (emittente TV)
+#    Q2001305   | television channel       (canale TV)
+#    Q15265344  | broadcast station        (genitore comune radio/TV)
+#    Q327333    | government agency        (enti governativi)
+#    Q12973014  | sports team              (squadre sportive)
+#    Q11032     | newspaper                (testate come opera/pubblicazione)
+#    Q41298     | magazine                 (riviste come opera/pubblicazione)
 # Prodotto/software/sito web/app/modello AI non sono elencati per nome: la
 # guardia positiva li esclude gia' perche' NESSUNA delle loro classi tocca
 # un'ancora entro 3 passi P279 (verificato sui dati reali del 12/12:
 # Figma Q96186334 = website/web application/vector graphics editor/...,
 # Udio Q125475915 = web application/generative AI — nessuna catena).
-P31_ESCLUSI_NON_IMPRESA = frozenset({
-    "Q5", "Q4167410", "Q431289", "Q7889", "Q7397", "Q2221906",  # denylist 12/12
+P31_ESCLUSI_DIRETTI = frozenset({
+    "Q5",        # umano
+    "Q4167410",  # pagina di disambiguazione
+    "Q431289",   # marchio: l'item e' il marchio, non l'impresa
+    "Q7889",     # videogioco
+    "Q7397",     # software
+    "Q2221906",  # luogo geografico
+})
+P31_ESCLUSI_CHIUSURA = frozenset({
     "Q14350", "Q1616075", "Q2001305", "Q15265344",  # radio/TV/broadcast
     "Q327333",   # agenzia governativa
     "Q12973014",  # squadra sportiva
     "Q11032", "Q41298",  # testate (opere)
 })
+P31_ESCLUSI_NON_IMPRESA = P31_ESCLUSI_DIRETTI | P31_ESCLUSI_CHIUSURA
 
 # Controllo negativo SOLO sulla chiave LEI (P1278 esatto): il LEI e' gia'
 # prova di entita' legale, quindi si respinge solo l'evidente NON-entita'
@@ -283,15 +307,19 @@ def item_impresa(p31: Any) -> bool:
     """Guardia 1 (positiva): sulla chiave DOMINIO l'item e' ammesso solo se
     una sua P31 — o una superclasse entro PROFONDITA_P279 passi di P279,
     dalla chiusura cachata su disco — tocca l'allowlist (TABELLE 1-2) e
-    NESSUNA tocca le esclusioni (TABELLA 3, che vincono anche discendendo
-    da un'ancora). Item SENZA P31 = non ammesso (escluso sulla chiave
-    dominio). Formato atteso: QID separati da ';' (le label non matchano
-    mai le tabelle => esclusione conservativa)."""
+    NESSUNA esclusione scatta: le 6 classi DIRETTE (cos'e' l'item: persona,
+    marchio, prodotto, luogo — TABELLA 3a) sulla P31 dichiarata, le 8
+    esplicite (radio/TV/enti/squadre/testate — TABELLA 3b) ovunque nella
+    chiusura, dove vincono anche su un'ancora. Item SENZA P31 = non ammesso
+    (escluso sulla chiave dominio). Formato atteso: QID separati da ';'
+    (le label non matchano mai le tabelle => esclusione conservativa)."""
     qids = _qid_p31(p31)
     if not qids:
         return False
+    if qids & P31_ESCLUSI_DIRETTI:
+        return False
     chiusura = _chiusura_p31(qids)
-    if chiusura & P31_ESCLUSI_NON_IMPRESA:
+    if chiusura & P31_ESCLUSI_CHIUSURA:
         return False
     return bool(chiusura & P31_AMMESI_IMPRESA)
 

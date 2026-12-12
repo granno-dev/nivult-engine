@@ -196,8 +196,8 @@ def test_guardia_item_non_impresa_software():
 
 def test_guardia_item_impresa_esclusioni_esplicite():
     # WWNC del NO-GO: radio station NON passa, anche se la sua chiusura
-    # tocca Q43229 (che NON e' ancora) — e le esclusioni esplicite vincono
-    # sempre, anche discendendo da un'ancora (decisione Giuseppe)
+    # tocca Q43229 (che NON e' ancora) — e le esclusioni esplicite (tab. 3b)
+    # vincono sempre, anche discendendo da un'ancora (decisione Giuseppe)
     assert wikidata_merge.item_impresa("Q14350") is False
     assert wikidata_merge.item_impresa("Q1616075") is False
     assert wikidata_merge.item_impresa("Q2001305") is False
@@ -206,13 +206,42 @@ def test_guardia_item_impresa_esclusioni_esplicite():
     assert wikidata_merge.item_impresa("Q12973014") is False
     assert wikidata_merge.item_impresa("Q11032") is False
     assert wikidata_merge.item_impresa("Q41298") is False
-    # esclusione che vince sulla chiusura verso un'ANCORA: una classe ESCLUSA
-    # NON passa anche se la sua chiusura tocca company
+    # esclusione in chiusura verso un'ANCORA: una classe ESCLUSA non passa
+    # anche se la sua chiusura tocca company
     wikidata_merge.imposta_classe_impresa(
         {"Q14350": {"Q14350", "Q43229"},
          "Q11032": {"Q11032", "Q43229", "Q783794"}})
     assert wikidata_merge.item_impresa("Q14350") is False
     assert wikidata_merge.item_impresa("Q11032") is False
+
+
+def test_guardia_item_impresa_veto_diretto_vs_chiusura():
+    # la vecchia denylist (tab. 3a) vale sulla P31 DIRETTA, non in chiusura:
+    # hospital Q16917 e' un RAMO AMMESSO e la sua chiusura reale tocca
+    # Q2221906 (medical facility -> facility -> luogo geografico): deve
+    # PASSARE (bug trovato col campione D del 12/12: 52 classi veto-spurie).
+    # Stesso per le classi software (web application -> software Q7397)
+    # quando l'item e' l'impresa, e per car brand -> brand Q431289 quando
+    # c'e' anche una classe impresa (Deutz AG: enterprise + tractor brand)
+    wikidata_merge.imposta_classe_impresa(
+        {"Q16917": {"Q16917", "Q4260475", "Q13226383", "Q2221906"},
+         "Q189210": {"Q189210", "Q7397"},
+         "Q98579904": {"Q98579904", "Q431289"},
+         "Q786820": {"Q786820", "Q13235160", "Q783794"},
+         "Q658255": {"Q658255", "Q783794"}})
+    assert wikidata_merge.item_impresa("Q16917") is True       # hospital
+    assert wikidata_merge.item_impresa("Q786820;Q658255") is True   # Polestar
+    assert wikidata_merge.item_impresa("Q6881511;Q98579904") is True  # Deutz
+    # il veto DIRETTO resta: l'item dichiarato marchio/luogo/software/persona
+    assert wikidata_merge.item_impresa("Q431289") is False
+    assert wikidata_merge.item_impresa("Q2221906") is False
+    assert wikidata_merge.item_impresa("Q16917;Q2221906") is False
+    # central bank: discende DA government agency e da business — le
+    # esclusioni in chiusura vincono sull'ancora (conseguenza misurata e
+    # accettata della decisione: Bank of France esclusa)
+    wikidata_merge.imposta_classe_impresa(
+        {"Q66344": {"Q66344", "Q327333", "Q4830453"}})
+    assert wikidata_merge.item_impresa("Q66344") is False
 
 
 def test_guardia_item_impresa_chiusura_p279():
