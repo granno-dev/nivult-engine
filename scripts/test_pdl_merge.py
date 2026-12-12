@@ -271,8 +271,7 @@ def test_psl_bank_in_riconosciuto():
     assert inspect_domain("hdfc.bank.in").domain == "hdfc.bank.in"
 
 
-def test_psl_bank_in_stato_attuale_documentato():
-    # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
+def test_psl_bank_in_stato_attuale_documentato():    # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
     # oggi hdfc.bank.in collassa su bank.in, suffisso condiviso -> denylist.
     # Idem x.fin.in -> fin.in (suffissi pubblici RBI non ancora nella PSL
     # bundled di tldextract): intercettato dalla denylist come bank.in
@@ -280,6 +279,109 @@ def test_psl_bank_in_stato_attuale_documentato():
     assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
     assert inspect_domain("x.fin.in").domain == "fin.in"
     assert pdl_merge.dominio_piattaforma("x.fin.in") is True
+
+
+def test_forme_normalizzate_nome():
+    # compatto [a-z0-9]: spazi/punteggiatura non contano
+    assert gleif_merge.compatto_nome("Corebridge Solutions") == "corebridgesolutions"
+    assert gleif_merge.compatto_nome("Corebridgesolutions") == "corebridgesolutions"
+    assert gleif_merge.compatto_nome("Talent(h)ify Group AB") == "talenthifygroupab"
+    # suffissi marketing dopo | o ' - ' e parentesi decorative
+    assert gleif_merge.nome_senza_suffissi_estesi("Uniphar | Medical") == "Uniphar "
+    assert gleif_merge.nome_senza_suffissi_estesi("Talent(h)ify Group AB") == "Talentify Group AB"
+    assert gleif_merge.nome_senza_suffissi_estesi("The Oz | Agence") == "The Oz "
+    # segnaposto ATS
+    assert gleif_merge.nome_ats_segnaposto("iCIMS Careers Portal") is True
+    assert gleif_merge.nome_ats_segnaposto("Careers Bestmsls") is True
+    assert gleif_merge.nome_ats_segnaposto("Workday Careers") is True
+    assert gleif_merge.nome_ats_segnaposto("Sistemaaccount") is False
+    assert gleif_merge.nome_ats_segnaposto("Ferrero") is False
+    assert gleif_merge.nome_ats_segnaposto(None) is False
+
+
+def test_guardia_decisione3_forme_compatte(con_banco):
+    # dominio eTLD+1 gia' esatto: «corebridgesolutions» = «corebridge solutions»
+    con = con_banco(
+        [_golden("g-core", "corebridgesolutions.com", trade="Corebridge Solutions",
+                 paese="US")],
+        [_pdl("corebridgesolutions.com", "Corebridgesolutions", paese="US")])
+    assert _esiti(con)["g-core"] == ("accettato", None)
+    con.close()
+    # sigla coerente col dominio: hp-iq (trattino non spezza) + nome Hpiq
+    con = con_banco(
+        [_golden("g-hpiq", "hp-iq.com", trade="Hpiq", paese="US")],
+        [_pdl("hp-iq.com", "hp iq", paese="US")])
+    assert _esiti(con)["g-hpiq"] == ("accettato", None)
+    con.close()
+    # bkr: nome compatto == SLD, l'altro nome ha prefisso legale
+    con = con_banco(
+        [_golden("g-bkr", "bkr.nl", trade="Stichting BKR", paese="NL")],
+        [_pdl("bkr.nl", "bkr", paese="NL")])
+    assert _esiti(con)["g-bkr"] == ("accettato", None)
+    con.close()
+    # slug schiacciato su un lato: Sistemaaccount ↔ sistema.bio (prefisso >= 6)
+    con = con_banco(
+        [_golden("g-sistema", "sistema.bio", trade="Sistemaaccount", paese="MX")],
+        [_pdl("sistema.bio", "sistema.bio", paese="MX")])
+    assert _esiti(con)["g-sistema"] == ("accettato", None)
+    con.close()
+    # decorazioni e forma giuridica: talent(h)ify group ab ↔ Talentify
+    con = con_banco(
+        [_golden("g-talent", "talentify.se", trade="Talentify", paese="SE")],
+        [_pdl("talentify.se", "talent(h)ify group ab", paese="SE")])
+    assert _esiti(con)["g-talent"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_decisione3_segnaposto_ats(con_banco):
+    # golden con nome segnaposto ATS: nome assente, non discordante
+    con = con_banco(
+        [_golden("g-redcap", "redcap.ge", trade="iCIMS Careers Portal", paese="GE")],
+        [_pdl("redcap.ge", "Redcap Logistics", paese="GE")])
+    assert _esiti(con)["g-redcap"] == ("accettato", None)
+    con.close()
+    # slug «Careers X» su dominio esatto: anche un nome PDL sporco della
+    # capogruppo non fa scattare le guardie 4/5
+    con = con_banco(
+        [_golden("g-best", "bestmsls.com", trade="Careers Bestmsls", paese="US")],
+        [_pdl("bestmsls.com", "uniphar | medical", paese="US")])
+    assert _esiti(con)["g-best"] == ("accettato", None)
+    con.close()
+    # nome PDL segnaposto: vale come assente
+    con = con_banco(
+        [_golden("g-wit", "witty.example.com", trade="Witty Software", paese="US")],
+        [_pdl("witty.example.com", "Greenhouse Careers Portal", paese="US")])
+    assert _esiti(con)["g-wit"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_decisione3_resta_stretta(con_banco):
+    # ex ragione sociale su dominio esatto: NON ammesso (le forme nuove non
+    # devono abbassare la guardia 5: nessuna forma compatta in comune)
+    con = con_banco(
+        [_golden("g-rin", "alpha.com", trade="Gamma Systems", paese="US")],
+        [_pdl("alpha.com", "Alpha Industries", paese="US")])
+    assert _esiti(con)["g-rin"] == ("scartato", "nome_attuale_non_corrobora")
+    con.close()
+    # fuori dal caso «dominio esatto» (flag falso) le UDF estese applicano le
+    # regole STRETTE: la forma compatta non basta
+    assert pdl_merge._nome_combacia_esteso_udf(
+        "Corebridgesolutions", "Corebridge Solutions", None, False, "x.example") is False
+    assert pdl_merge._nome_combacia_esteso_udf(
+        "Corebridgesolutions", "Corebridge Solutions", None, True,
+        "corebridgesolutions.com") is True
+    assert pdl_merge._corrobora_esteso_udf(
+        "hp-iq.com", "hp iq", "Hpiq", None, False) is False
+    assert pdl_merge._corrobora_esteso_udf(
+        "hp-iq.com", "hp iq", "Hpiq", None, True) is True
+    # azienda diversa, stesso dominio esatto, nomi che non parlano: passa
+    # il nome (il caso addup.com lo fermano le guardie anti-conflitto Parte 3)
+    con = con_banco(
+        [_golden("g-addup", "addup.com", trade="Addup", paese=None)],
+        [_pdl("addup.com", "addup", paese=None)])
+    esito = _esiti(con)["g-addup"]
+    assert esito[0] == "accettato" and esito[1] == "senza_paese_dominio_nome"
+    con.close()
 
 
 def test_campione_gruppo_senza_paese(con_banco, tmp_path):

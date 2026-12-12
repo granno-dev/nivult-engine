@@ -36,6 +36,8 @@ per una fonte a dominio:
 1. golden_gia_registrato: Golden gia' con numero di registro (qualsiasi
    fonte) -> il nome PDL deve combaciare con un nome attuale del Golden,
    altrimenti salta (l'anagrafica di registro vince sul dominio sporco);
+   quando il dominio eTLD+1 coincide gia' esattamente, il confronto usa
+   anche le forme normalizzate della decisione 3 (v. guardia 5);
 2. paese_non_coincide: hq_country del Golden e paese PDL entrambi noti e
    diversi -> salta (niente match cross-country; il dominio non sposta la
    sede). Golden senza paese (decisione Giuseppe 11/12): ammesso QUANDO
@@ -48,10 +50,23 @@ per una fonte a dominio:
 4. dominio_non_corrobora: la SLD del dominio deve «parlare» col nome PDL
    (stessa funzione GLEIF: token >= 4 non generico, SLD contenuta nel
    nome compattato >= 5, acronimo >= 3; TOKEN_GENERICI_NOME non valgono);
+   con dominio eTLD+1 gia' esatto vale anche la forma compatta del nome
+   (sigle: bkr, hp-iq — i trattini non spezzano) e il nome segnaposto
+   ATS conta come assente;
 5. nome_attuale_non_corrobora: societa' rinominate — se il Golden ha nomi
    attuali (trade/legal), il nome PDL deve combaciarne uno (norm,
    contenimento o token distintivo condiviso): un nome PDL che e' solo
    l'ex ragione sociale non basta, anche se il dominio lo corrobora.
+   Decisione 3 (12/12/2026): SOLO quando il dominio eTLD+1 coincide gia'
+   esattamente, «combaciare» include le forme normalizzate in piu' (mai
+   soglie piu' basse): forma compatta [a-z0-9] («add up» = «addup»,
+   «corebridge solutions» = «corebridgesolutions»), nomi senza suffissi
+   societari (gia' nella norm GLEIF: GmbH, Ltd, S.p.A., ...) ne' suffissi
+   marketing dopo `|` o ` - `, sigle/acronimi coerenti col dominio (la
+   forma compatta del nome e' la SLD: hp-iq, t-rex, bkr; trattini non
+   spezzano), slug schiacciati tipo BambooHR riconosciuti via prefisso
+   compatto condiviso, nomi ATS segnaposto («iCIMS Careers Portal»,
+   «Careers X») trattati come nome assente, non discordante.
 
 Le guardie sono eseguite DENTRO DuckDB come UDF sulle funzioni Python
 condivise con GLEIF: un'unica fonte di verita', testabile senza DB. La
@@ -183,6 +198,122 @@ def _nome_combacia_3(nome_pdl: Any, trade_name: Any, legal_name: Any) -> bool:
     return nomi_combaciano(nome_pdl, trade_name, legal_name)
 
 
+def _forme_compatte_nome(nome: Any) -> set[str]:
+    """Le forme normalizzate di un nome da confrontare (decisione 3):
+    compatto grezzo, compatto senza suffissi marketing/parentesi, compatto
+    della forma GLEIF (che toglie le forme giuridiche: GmbH, Ltd, S.p.A.,
+    Inc, LLC, SAS, BV, AB, ...)."""
+    grezzo = str(nome or "").strip()
+    if not grezzo:
+        return set()
+    forme = {gleif_merge.compatto_nome(grezzo)}
+    ridotto = gleif_merge.nome_senza_suffissi_estesi(grezzo).strip()
+    if ridotto and ridotto.casefold() != grezzo.casefold():
+        forme.add(gleif_merge.compatto_nome(ridotto))
+        norm = norm_nome_gleif(ridotto)
+        if norm:
+            forme.add(gleif_merge.compatto_nome(norm))
+    norm = norm_nome_gleif(grezzo)
+    if norm:
+        forme.add(gleif_merge.compatto_nome(norm))
+    return {f for f in forme if f}
+
+
+def nomi_combaciano_dominio_esatto(nome_pdl: Any, trade_name: Any,
+                                   legal_name: Any, dom_norm: Any) -> bool:
+    """Decisione 3 (12/12/2026) — caso «dominio eTLD+1 gia' esatto»: oltre
+    alle regole esistenti (`nomi_combaciano`), il nome PDL combacia con un
+    nome attuale del Golden se le forme compatte coincidono, se una e'
+    contenuta nell'altra (la piu' corta >= 5), se condividono un prefisso
+    compatto >= 6 (slug schiacciati tipo BambooHR: Sistemaaccount ↔
+    sistema.bio, Kineticdd ↔ kinetic design + development) o se il nome e'
+    la sigla coerente col dominio (compatto == SLD: bkr, hp-iq — i trattini
+    non spezzano gli acronimi). I nomi ATS segnaposto valgono come assenti.
+    Confronti in PIU' su forme normalizzate: nessuna soglia abbassata."""
+    nomi_golden = [n for n in (trade_name, legal_name) if str(n or "").strip()]
+    if gleif_merge.nome_ats_segnaposto(nome_pdl) or any(
+            gleif_merge.nome_ats_segnaposto(n) for n in nomi_golden):
+        return True
+    if not nomi_golden:
+        return False
+    if nomi_combaciano(nome_pdl, *nomi_golden):
+        return True
+    pdl_forme = _forme_compatte_nome(nome_pdl)
+    g_forme = [f for n in nomi_golden
+               for f in _forme_compatte_nome(n)]
+    if not pdl_forme or not g_forme:
+        return False
+    if pdl_forme & set(g_forme):
+        return True
+    for a in pdl_forme:
+        for b in g_forme:
+            if a != b and len(a) >= gleif_merge.MIN_COMPATTO_CONTENUTO and a in b:
+                return True
+            if b != a and len(b) >= gleif_merge.MIN_COMPATTO_CONTENUTO and b in a:
+                return True
+    sld = gleif_merge.etichetta_sld_dominio(dom_norm)
+    if sld and (sld in pdl_forme or sld in set(g_forme)):
+        return True
+    for a in pdl_forme:
+        for b in g_forme:
+            prefisso = 0
+            for ca, cb in zip(a, b):
+                if ca != cb:
+                    break
+                prefisso += 1
+            if prefisso >= gleif_merge.MIN_PREFISSO_COMUNE:
+                return True
+    return False
+
+
+def dominio_corrobora_nome_pdl_esteso(dominio: Any, nome_pdl: Any,
+                                      trade_name: Any, legal_name: Any,
+                                      dominio_esatto: Any) -> bool:
+    """Guardia 4 con la decisione 3: quando il dominio eTLD+1 coincide gia'
+    esattamente, la SLD corrobora anche se il nome e' la sua forma compatta
+    (hp-iq, bkr: trattini e sigle non spezzano) o se un nome in gioco e' un
+    segnaposto ATS (nome assente, non prova di discordia — vale per il nome
+    PDL e per i nomi attuali del Golden: uno slug «Careers X» della bacheca
+    non puo' «parlare» col nome vero)."""
+    if dominio_corrobora_nome_pdl(dominio, nome_pdl):
+        return True
+    if not dominio_esatto:
+        return False
+    if any(gleif_merge.nome_ats_segnaposto(n)
+           for n in (nome_pdl, trade_name, legal_name)):
+        return True
+    sld = gleif_merge.etichetta_sld_dominio(dominio)
+    compatto = gleif_merge.compatto_nome(nome_pdl)
+    return bool(sld and compatto and compatto == sld)
+
+
+def _nome_combacia_esteso_udf(nome_pdl: Any, trade_name: Any, legal_name: Any,
+                              dominio_esatto: Any, dom_norm: Any) -> bool:
+    if not dominio_esatto:
+        return _nome_combacia_3(nome_pdl, trade_name, legal_name)
+    return nomi_combaciano_dominio_esatto(nome_pdl, trade_name, legal_name,
+                                          dom_norm)
+
+
+def _gia_registrato_esteso_udf(registry_country: Any, registry_id: Any,
+                               nome_pdl: Any, trade_name: Any,
+                               legal_name: Any, dominio_esatto: Any,
+                               dom_norm: Any) -> bool:
+    if not (registry_country and str(registry_country).strip()
+            and registry_id and str(registry_id).strip()):
+        return False
+    if not dominio_esatto:
+        return not nomi_combaciano(nome_pdl, trade_name, legal_name)
+    return not nomi_combaciano_dominio_esatto(nome_pdl, trade_name, legal_name,
+                                              dom_norm)
+
+
+def _corrobora_esteso_udf(dom_norm: Any, nome_pdl: Any, trade_name: Any,
+                          legal_name: Any, dominio_esatto: Any) -> bool:
+    return dominio_corrobora_nome_pdl_esteso(dom_norm, nome_pdl, trade_name,
+                                             legal_name, dominio_esatto)
+
+
 def cctld_paese(cc: Any) -> str | None:
     """ccTLD -> ISO2 minuscolo (uk -> gb), NULL se non e' un ccTLD a 2
     caratteri: usato nel campione per il rischio ccTLD != paese PDL."""
@@ -268,6 +399,15 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
         ("nivult_pdl_nome_combacia", _nome_combacia_3, [str] * 3, bool),
         ("nivult_pdl_monoparola", nome_monoparola, [str], bool),
         ("nivult_pdl_cctld_paese", cctld_paese, [str], str),
+        # decisione 3 (12/12/2026): varianti con il confronto esteso sulle
+        # forme normalizzate, attive SOLO quando il dominio eTLD+1 coincide
+        # gia' esattamente (flag dominio_esatto di _base)
+        ("nivult_pdl_nome_combacia_esteso", _nome_combacia_esteso_udf,
+         [str] * 3 + [bool, str], bool),
+        ("nivult_pdl_gia_registrato_esteso", _gia_registrato_esteso_udf,
+         [str] * 5 + [bool, str], bool),
+        ("nivult_pdl_corrobora_esteso", _corrobora_esteso_udf,
+         [str] * 4 + [bool], bool),
     )
     for nome, funzione, params, ritorno in udf:
         con.create_function(nome, funzione, parameters=params,
@@ -390,18 +530,22 @@ _SQL_MATCH_PDL = [
                   'dominio', dominio, 'pdl_id', pdl_id, 'fonte', pdl_fonte,
                   'guardie', json_object(
                       'piattaforma', nivult_pdl_piattaforma(dom_norm),
-                      'gia_registrato', nivult_pdl_gia_registrato(
-                          registry_country, registry_id, nome, trade_name, legal_name),
+                      'gia_registrato', nivult_pdl_gia_registrato_esteso(
+                          registry_country, registry_id, nome, trade_name, legal_name,
+                          dominio_esatto, dom_norm),
                       'ente_pubblico', nivult_pdl_ente_pubblico(dom_norm),
-                      'dominio_corrobora', nivult_pdl_corrobora(dom_norm, nome),
-                      'nome_combacia', nivult_pdl_nome_combacia(
-                          nome, trade_name, legal_name))) AS evidence
+                      'dominio_corrobora', nivult_pdl_corrobora_esteso(
+                          dom_norm, nome, trade_name, legal_name, dominio_esatto),
+                      'nome_combacia', nivult_pdl_nome_combacia_esteso(
+                          nome, trade_name, legal_name, dominio_esatto, dom_norm),
+                      'dominio_esatto', dominio_esatto)) AS evidence
          FROM (
            SELECT b.*,
                   CASE
                     WHEN nivult_pdl_piattaforma(dom_norm) THEN 'dominio_condiviso'
-                    WHEN nivult_pdl_gia_registrato(registry_country, registry_id,
-                                                   nome, trade_name, legal_name)
+                    WHEN nivult_pdl_gia_registrato_esteso(registry_country, registry_id,
+                                                          nome, trade_name, legal_name,
+                                                          dominio_esatto, dom_norm)
                          THEN 'golden_gia_registrato'
                     WHEN hq_country IS NOT NULL AND paese IS NOT NULL
                          AND upper(trim(hq_country)) <> upper(trim(paese))
@@ -411,10 +555,12 @@ _SQL_MATCH_PDL = [
                                   WHERE dm.golden_id = b.golden_id
                                     AND nivult_pdl_ente_pubblico(dm.dominio))
                          THEN 'entita_non_ordinaria'
-                    WHEN NOT nivult_pdl_corrobora(dom_norm, nome)
+                    WHEN NOT nivult_pdl_corrobora_esteso(dom_norm, nome, trade_name,
+                                                         legal_name, dominio_esatto)
                          THEN 'dominio_non_corrobora'
                     WHEN (trade_name IS NOT NULL OR legal_name IS NOT NULL)
-                         AND NOT nivult_pdl_nome_combacia(nome, trade_name, legal_name)
+                         AND NOT nivult_pdl_nome_combacia_esteso(
+                                 nome, trade_name, legal_name, dominio_esatto, dom_norm)
                          THEN 'nome_attuale_non_corrobora'
                   END AS motivo_scarto,
                   -- Golden senza paese: contrassegno sull'accettato, NON uno
