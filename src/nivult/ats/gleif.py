@@ -95,7 +95,7 @@ def applica(dsn: str, limite: int = 500) -> dict:
                       "legal_form_code": forma, "legal_form": etichetta_elf(cli, c, forma),
                       "founded": data[:10] if isinstance(data, str) else None,
                       "status": (e.get("status") or "").lower() or None}
-            if scrivi_scheda(c, cid, "gleif", scheda):
+            if scrivi_scheda(c, cid, "gleif", scheda, st):
                 st["schede"] += 1
             c.execute("UPDATE ats_companies SET gleif_checked_at = now() WHERE id = %s", (cid,))
     log.info("gleif: %s", st)

@@ -38,7 +38,11 @@ def nessuna_rete(monkeypatch):
         ),
         ("workday.com/careers", "workday.com", "workday.com"),
         ("oracle.com", "oracle.com", "oracle.com"),
-        ("greenhouse.io", "greenhouse.io", "greenhouse.io"),
+        # l'apex greenhouse.io e' volutamente in _HOSTED_ATS dal 07/12
+        # (commit 4b91476d): la piattaforma non e' un dominio aziendale dei
+        # tenant. Il rifiuto dell'apex e' testato in test_company_resolution.py
+        # (test_platform_domains_never_merge_tenants) e quello dei sottodomini
+        # hosted in test_hosted_ats_riconosciuti_sull_host_completo qui sotto.
         ("https://www.linkedin.com/", "www.linkedin.com", "linkedin.com"),
         ("greenhouse.com", "greenhouse.com", "greenhouse.com"),
     ],

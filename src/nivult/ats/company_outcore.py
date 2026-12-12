@@ -310,7 +310,48 @@ def _dedupe_claims(con, log=None) -> int:
     return removed
 
 
-def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
+# Join condivisi del ramo "registro" dei claim: li usa il WHERE del ramo e
+# il conteggio delle righe escluse.
+_REGISTRY_FROM = """
+      src_aziende_registro s
+      LEFT JOIN domain_lookup d ON d.raw_domain=s.website
+      LEFT JOIN registry_norm rn ON rn.raw_country=s.country AND rn.raw_id=s.registro_id
+      LEFT JOIN lei_norm ln ON ln.raw_lei=s.registro_id
+    """
+
+# Una riga di registro entra nei claim solo se le deriva una chiave di
+# entita': registry_key valida, dominio risolto, oppure un registro_id non
+# vuoto (ripiego deterministico 'registry-invalid:' || registro_id). Senza
+# nessuna delle tre l'entity_key andava NULL — la concatenazione con NULL
+# restituisce NULL — e il COPY dei claim su Postgres cadeva su entity_key
+# NOT NULL (incidente 09-12/12/2026: scheda borme_openmercantil entrata con
+# registro_id NULL e website vuota): la riga si esclude dal ramo e va
+# conteggiata, cosi' il buco e' dichiarato invece che silenzioso.
+REGISTRY_KEY_DERIVABLE = (
+    "(rn.registry_key IS NOT NULL OR d.domain_key IS NOT NULL "
+    "OR nullif(trim(s.registro_id),'') IS NOT NULL)"
+)
+
+
+def _registry_claim_where(scope: str) -> str:
+    if scope == "all":
+        return "s.source <> 'gleif'"
+    return ("s.source <> 'gleif' "
+            "AND s.company_id IN (SELECT company_id FROM src_ats_companies)")
+
+
+def _registro_senza_id(con, scope: str) -> int:
+    """Righe di registro escluse dai claim perche' prive di chiave derivabile
+    (no registry_key, no dominio, registro_id NULL o vuoto)."""
+    base = _registry_claim_where(scope)
+    gleif_base = base.replace("s.source <> 'gleif'", "s.source = 'gleif'")
+    return con.execute(f"""
+        SELECT count(*) FROM {_REGISTRY_FROM}
+         WHERE (({base}) OR ({gleif_base})) AND NOT {REGISTRY_KEY_DERIVABLE}
+    """).fetchone()[0]
+
+
+def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
     for name, path in paths.items():
         con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
     _create_lookups(con, scope)
@@ -390,15 +431,8 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
                   ], where=linked_domain if scope == "ats-linked" else "TRUE",
                   snapshot="postgres:organizations")
 
-    registry_from = """
-      src_aziende_registro s
-      LEFT JOIN domain_lookup d ON d.raw_domain=s.website
-      LEFT JOIN registry_norm rn ON rn.raw_country=s.country AND rn.raw_id=s.registro_id
-      LEFT JOIN lei_norm ln ON ln.raw_lei=s.registro_id
-    """
-    registry_where = "s.source <> 'gleif'" if scope == "all" else (
-        "s.source <> 'gleif' AND s.company_id IN (SELECT company_id FROM src_ats_companies)"
-    )
+    registry_from = _REGISTRY_FROM
+    registry_where = _registry_claim_where(scope)
     _write_claims(con, source="s.source", family="registry", from_sql=registry_from,
                   record_expr="s.source || ':' || s.registro_id || ':' || COALESCE(s.company_id,'-')",
                   entity_expr="COALESCE(rn.registry_key,d.domain_key,'registry-invalid:' || s.registro_id)",
@@ -408,7 +442,8 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
                       ("legal_name", "s.legal_name"), ("hq_country", "s.country"),
                       ("hq_region", "s.region"), ("hq_city", "s.city"),
                       ("founded_date", "s.founded"),
-                  ], where=registry_where, snapshot="postgres:aziende_registro")
+                  ], where=f"{registry_where} AND {REGISTRY_KEY_DERIVABLE}",
+                  snapshot="postgres:aziende_registro")
     gleif_where = registry_where.replace("s.source <> 'gleif'", "s.source = 'gleif'")
     _write_claims(con, source="'gleif'", family="gleif", from_sql=registry_from,
                   record_expr="s.registro_id || ':' || COALESCE(s.company_id,'-')",
@@ -418,7 +453,11 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
                       ("legal_name", "s.legal_name"), ("hq_country", "s.country"),
                       ("hq_region", "s.region"), ("hq_city", "s.city"),
                       ("founded_date", "s.founded"),
-                  ], where=gleif_where, snapshot="postgres:gleif")
+                  ], where=f"{gleif_where} AND {REGISTRY_KEY_DERIVABLE}",
+                  snapshot="postgres:gleif")
+    registro_senza_id = _registro_senza_id(con, scope)
+    if log:
+        log("registro_senza_id", registro_senza_id)
     bilanci_from = """
       src_bilanci s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
@@ -433,6 +472,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> None:
                   ], where=linked_scope, snapshot="postgres:bilanci")
     if log:
         log("claims", con.execute("SELECT count(*) FROM company_claims").fetchone()[0])
+    return registro_senza_id
 
 
 def _create_parquet_claims(con, path: str, scope: str) -> None:
@@ -1052,7 +1092,7 @@ def run_outcore(
         """)
         con.execute("CREATE TABLE company_claims AS SELECT * FROM company_claims_template LIMIT 0")
         con.execute("DROP TABLE company_claims_template")
-        _create_sources(con, paths, scope, log=log)
+        registro_senza_id = _create_sources(con, paths, scope, log=log)
         if pdl_parquet:
             _create_parquet_claims(con, pdl_parquet, scope)
             if log:
@@ -1070,6 +1110,7 @@ def run_outcore(
             log("diff")
         report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
         report["input"]["claim_duplicates_removed"] = claim_duplicates_removed
+        report["input"]["registro_senza_id"] = registro_senza_id
         if log:
             log("report", report["input"]["claims"])
         exports = {}

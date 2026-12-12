@@ -85,16 +85,32 @@ def test_ftfy_usa_opzioni_cjk_safe(monkeypatch):
         ("example.com.au", "example.com.au"),
         ("münich.com", "xn--mnich-kva.com"),
         ("https://www.münich.example.com/careers", "example.com"),
-        ("adp.com", "adp.com"),
+        ("examplecorp.com", "examplecorp.com"),
         ("https://workday.com/careers", "workday.com"),
         ("oracle.com", "oracle.com"),
         ("https://www.linkedin.com/", "linkedin.com"),
-        ("greenhouse.io", "greenhouse.io"),
         ("greenhouse.com", "greenhouse.com"),
     ],
 )
 def test_domini_corporate_validi(raw, expected):
     assert normalizza_dominio(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # piattaforme ATS ospitate: il dominio corporate e' quello del
+        # cliente, non della piattaforma (denylist _HOSTED_ATS, 07/12/2026,
+        # 4b91476) — non sono domini aziendali e normalizzano a None
+        "adp.com",
+        "https://www.adp.com/careers",
+        "https://careers.adp.com",
+        "greenhouse.io",
+        "https://boards.greenhouse.io",
+    ],
+)
+def test_domini_piattaforme_ats_ospitati_non_sono_corporate(raw):
+    assert normalizza_dominio(raw) is None
 
 
 @pytest.mark.parametrize(
