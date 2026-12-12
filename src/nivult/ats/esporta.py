@@ -290,7 +290,9 @@ def _blocchi_keyset_prefetch(connect, select: str, where: str, params=(), *,
     blocchi indipendenti, il vincolo tecnico resta quello (tech-sync escluso
     dalla catena). NIVULT_EXPORT_PREFETCH=1 per attivarlo, default spento.
     `connect` deve aprire una NUOVA connessione autocommit (psycopg non e'
-    thread-safe: la connessione vive solo nel thread del prefetch)."""
+    thread-safe: la connessione vive solo nel thread del prefetch) con gli
+    stessi SET di sessione della connessione principale, altrimenti il
+    pianificatore puo' scegliere un piano piu' lento."""
     from concurrent.futures import ThreadPoolExecutor
     cella = {}
 
@@ -312,11 +314,17 @@ def _blocchi_keyset_prefetch(connect, select: str, where: str, params=(), *,
             righe = pendente.result()
             if not righe:
                 break
-            yield righe
             if len(righe) < dimensione:
                 # ultimo blocco: come il seriale, non si interroga oltre
+                pendente = None
+            else:
+                # submit PRIMA di yield: il generatore resta sospeso su yield
+                # finche' il chiamante elabora il blocco k; solo cosi' la
+                # query del blocco k+1 viaggia davvero in parallelo.
+                pendente = pool.submit(fetch, righe[-1][indice_id])
+            yield righe
+            if pendente is None:
                 break
-            pendente = pool.submit(fetch, righe[-1][indice_id])
     finally:
         pool.shutdown(wait=True)
         conn = cella.get("conn")
@@ -574,9 +582,14 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             # ordine: byte identici). Default spento = comportamento di oggi.
             if campione is None and selection_ids is None and \
                     os.environ.get("NIVULT_EXPORT_PREFETCH") == "1":
+                def _connect_prefetch():
+                    c = psycopg.connect(dsn, autocommit=True)
+                    if not fast_sql:
+                        c.execute("SET enable_mergejoin = off")
+                    return c
+
                 blocchi = _blocchi_keyset_prefetch(
-                    lambda: psycopg.connect(dsn, autocommit=True),
-                    select_attive, dove, params, chiave="j.id")
+                    _connect_prefetch, select_attive, dove, params, chiave="j.id")
             else:
                 blocchi = _blocchi_keyset(
                     conn, select_attive, dove, params,

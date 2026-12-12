@@ -170,6 +170,72 @@ def test_prefetch_propaga_errori():
         raise AssertionError("l'errore del thread deve arrivare al consumatore")
 
 
+def test_prefetch_sovrappone_fetch_al_processing():
+    import threading
+
+    elaborazione = threading.Event()
+    fetch_sovrapposto = threading.Event()
+
+    class _CursorSpiato(_FakeCursor):
+        def execute(self, sql, params):
+            if elaborazione.is_set():
+                fetch_sovrapposto.set()
+            super().execute(sql, params)
+
+    class _ConnSpiata(_FakeConn):
+        def cursor(self):
+            return _CursorSpiato(self)
+
+    blocchi = []
+    for i, blocco in enumerate(esporta._blocchi_keyset_prefetch(
+            lambda: _ConnSpiata(6000), "SELECT x", "WHERE vivo", chiave="j.id", dimensione=2000)):
+        blocchi.append(blocco)
+        if i == 0:
+            elaborazione.set()
+            fetch_sovrapposto.wait(timeout=1.0)
+            elaborazione.clear()
+    assert len(blocchi) == 3
+    assert fetch_sovrapposto.is_set(), "il blocco k+1 deve essere richiesto mentre si elabora il blocco k"
+
+
+def test_attive_prefetch_eredita_set_sessione(monkeypatch, tmp_path):
+    monkeypatch.setenv("NIVULT_EXPORT_PREFETCH", "1")
+    monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path))
+    catturato = {}
+
+    class _Conn:
+        def __init__(self):
+            self.set_eseguiti = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, sql):
+            self.set_eseguiti.append(sql)
+
+    def connect(_dsn, **_kwargs):
+        return _Conn()
+
+    def fake_prefetch(connect_fn, *_args, **_kwargs):
+        catturato["conn_prefetch"] = connect_fn()
+        return []
+
+    monkeypatch.setattr(esporta.psycopg, "connect", connect)
+    monkeypatch.setattr(esporta, "_blocchi_keyset_prefetch", fake_prefetch)
+    monkeypatch.setattr(esporta, "_benchmark", lambda _conn: {})
+    monkeypatch.setattr(esporta, "sorgente_tecnologie", lambda _conn:
+                        esporta.SorgenteTecnologie("tecnologie_v1", "schema JT assente"))
+    monkeypatch.setattr(esporta, "carica_proiezione_sicura", lambda _conn: None)
+    monkeypatch.setattr(esporta, "aggiorna_indice", lambda *_args: None)
+    monkeypatch.setattr(esporta, "scrivi_indice", lambda *_args: None)
+
+    assert esporta.attive("postgresql://test") == 0
+    assert catturato["conn_prefetch"].set_eseguiti == ["SET enable_mergejoin = off"]
+
+
 def test_parita_script_file_uguali(tmp_path, capsys):
     righe = [f'{{"id": {i}}}\n' for i in range(100)]
     a = tmp_path / "a.jsonl.gz"
