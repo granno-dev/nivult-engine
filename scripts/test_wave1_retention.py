@@ -119,6 +119,12 @@ def test_cron_non_ha_delete_non_protetti_e_pulisce_le_vecchie_righe():
     obsolete = re.search(
         r"OBSOLETE=\$\(cat <<'EOF'\n(.*?)\nEOF", testo, re.DOTALL
     ).group(1)
+    # 9/12/2026 (c39ee13): export+builder delle 05:45 e rete delle 14:30
+    # vivono negli script dedicati: il DELETE-scan e il controllo del
+    # builder li leggono TUTTI, non solo il heredoc RIGHE.
+    sorgenti = {"cron.sh RIGHE": righe}
+    for nome in ("export-giornaliero.sh", "rete-aggiorna.sh"):
+        sorgenti[nome] = (ROOT / "deploy" / nome).read_text(encoding="utf-8")
     vecchie = [
         '15 6 * * * find /opt/nivult/exports -name "*.jsonl.gz" -mtime +7 -delete',
         '50 6 * * * find /opt/nivult/exports -type f -name "offerte-attive-*.jsonl.gz" -mtime +1 -delete',
@@ -127,11 +133,21 @@ def test_cron_non_ha_delete_non_protetti_e_pulisce_le_vecchie_righe():
     for riga in vecchie:
         assert riga not in righe
         assert riga in obsolete.splitlines()
-    for riga in righe.splitlines():
-        if "-delete" in riga:
-            assert "novita-" in riga
-    builder = next(riga for riga in righe.splitlines() if "nivult.api_clienti.aggiorna" in riga)
-    assert builder.startswith("30 13 ")
+    for nome, testo_sorgente in sorgenti.items():
+        for riga in testo_sorgente.splitlines():
+            if "-delete" in riga:
+                assert "novita-" in riga, f"{nome}: DELETE non protetta: {riga}"
+    # la catena export+builder delle 05:45 vive in export-giornaliero.sh
+    catena = [riga for riga in righe.splitlines()
+              if "export-giornaliero.sh" in riga and not riga.lstrip().startswith("#")]
+    assert len(catena) == 1 and catena[0].startswith("45 5 ")
+    # la rete di sicurezza delle 14:30 in rete-aggiorna.sh
+    rete = [riga for riga in righe.splitlines()
+            if "rete-aggiorna.sh" in riga and not riga.lstrip().startswith("#")]
+    assert len(rete) == 1 and rete[0].startswith("30 14 ")
+    # entrambe le catene lanciano davvero il builder del DuckDB
+    for nome in ("export-giornaliero.sh", "rete-aggiorna.sh"):
+        assert "nivult.api_clienti.aggiorna" in sorgenti[nome]
     protetta = next(riga for riga in righe.splitlines() if "mantieni-export.sh" in riga)
     assert protetta.startswith("30 15 ")
     assert "archivia-sul-n5.sh" in protetta

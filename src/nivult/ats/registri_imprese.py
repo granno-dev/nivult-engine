@@ -729,7 +729,8 @@ _CAMPI_SCHEDA = ("legal_name", "registro_id", "legal_form_code", "legal_form", "
                  "region", "country", "latitude", "longitude", "founded", "website", "categoria", "status")
 
 
-def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None) -> bool:
+def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None,
+                  stats: dict | None = None) -> bool:
     """Una riga in aziende_registro, se la scheda dice qualcosa. La data di
     fondazione arriva in forme diverse (2026-01-01, 01/01/2026 gia' girata,
     o solo l'anno): si scrive solo se e' una data."""
@@ -755,6 +756,15 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None) -> bool:
         if isinstance(riga.get(k), str):
             riga[k] = riga[k].strip()[:300] or None
     riga["website"] = normalize_company_domain(riga.get("website"))
+    if riga.get("registro_id") in (None, ""):
+        # senza identificativo la riga non identifica nulla: il 09/12/2026
+        # una scheda borme (openmercantil senza 'cif') e' entrata con
+        # registro_id NULL e il build shadow e' caduto sull'INSERT dei claim
+        # (entity_key NOT NULL). Non si scrive; il contatore dichiara il
+        # buco nel riepilogo del modulo invece di seppellirlo.
+        if stats is not None:
+            stats["senza_id"] = stats.get("senza_id", 0) + 1
+        return False
     if not any(riga.get(k) for k in ("street", "city", "legal_form", "founded", "categoria")):
         return False
     c.execute(SQL_SCHEDA, {"company_id": company_id, "fonte": fonte, **riga})
@@ -825,7 +835,7 @@ def arricchisci(dsn: str, limite: int = 1000,
                 stats["trovate"] += 1
                 stats["settore"] += 1 if settore else 0
                 stats["dipendenti"] += 1 if dip is not None else 0
-            if scrivi_scheda(c, cid, fonte, scheda):
+            if scrivi_scheda(c, cid, fonte, scheda, stats):
                 stats["schede"] += 1
             if rifai:
                 continue          # settore e dipendenti restano quelli di prima

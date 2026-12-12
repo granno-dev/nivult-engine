@@ -45,6 +45,12 @@ DEMONI = ["nivult-scrape", "nivult-scrape-veloce", "nivult-scrape-cpx52",
           "nivult-volano", "nivult-certificati", "nivult-api",
           "nivult-testi"]
 BOLLINO = {"critica": "🔴", "avviso": "🟠", "info": "⚪"}
+# catena notturna + export: i log che la sentinella legge per i controlli di
+# freschezza, e il file-epoch della pausa catena. Sono costanti (non letterali
+# nel codice) perche' i test di scripts/test_pausa_catena.py li reindirizzino.
+LOG_NIGHTLY_CRON = "/opt/nivult/engine/logs/ats-cron.log"
+LOG_NIGHTLY = "/opt/nivult/engine/logs/ats-nightly.log"
+PAUSA_CATENA = "/opt/nivult/pausa-catena-fino"
 # 10/12/2026: il rebuild di api-clienti scrive ~90 GB di .tmp su / e il suo
 # pre-volo rifiuta di partire sotto i ~100 GB liberi: sotto i 40 GB liberi
 # su / (dove vive anche Postgres) la situazione e' gia' un incidente da
@@ -139,6 +145,18 @@ def _export_del_giorno(cartella: Path, oggi: str) -> Path | None:
 def _controlli() -> list[Condizione]:
     c: list[Condizione] = []
     sub = lambda cmd, t=10: subprocess.run(cmd, capture_output=True, text=True, timeout=t).stdout.strip()
+
+    # PAUSA CATENA (12/12/2026): durante la pausa le due condizioni legate al
+    # giro notturno/export («export mancante», «giro notturno non partito»)
+    # non si emettono — niente incidenti, niente medico — e al loro posto c'e'
+    # questa info, che il cruscotto mostra e basta. Tutto il resto dei
+    # controlli resta attivo: la pausa non e' un silenzio globale.
+    pausa = _pausa_catena()
+    if pausa:
+        c.append(Condizione("catena in pausa", "info", "catena in pausa",
+                            f"nightly ATS ed export saltati fino al "
+                            f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(pausa))}: "
+                            "«export mancante» e «giro notturno non e' partito» sospese"))
 
     # demoni (con grazia: un riavvio da deploy non e' un incidente)
     for d in DEMONI:
@@ -432,7 +450,7 @@ def _controlli() -> list[Condizione]:
         esporta_vivo = bool(subprocess.run(
             ["pgrep", "-f", "nivult.ats.esporta"], capture_output=True
         ).stdout.strip())
-        if _dt.now().hour >= 8 and not esporta_vivo and not _export_del_giorno(
+        if pausa is None and _dt.now().hour >= 8 and not esporta_vivo and not _export_del_giorno(
                 Path("/opt/nivult/exports"), oggi):
             c.append(Condizione(
                 "export mancante", "critica", "l'export del giorno non c'e'",
@@ -466,7 +484,7 @@ def _controlli() -> list[Condizione]:
 
     # manutenzione notturna: passi falliti (info: si sistema di giorno)
     try:
-        lc = open("/opt/nivult/engine/logs/ats-cron.log", errors="replace").read()[-40000:]
+        lc = open(LOG_NIGHTLY_CRON, errors="replace").read()[-40000:]
         avvii = re.findall(r"=== ATS nightly (20\S+) ===", lc)
         completati = re.findall(r"=== ATS nightly completato(?: con \d+ passi FALLITI)? (20\S+) ===", lc)
         blocco = lc.rsplit("=== ATS nightly 20", 1)[-1]
@@ -483,9 +501,11 @@ def _controlli() -> list[Condizione]:
             nightly_vivo = bool(subprocess.run(
                 ["pgrep", "-f", "/opt/nivult/ats-nightly.sh"], capture_output=True
             ).stdout.strip())
-            nightly_avanza = time.time() - os.path.getmtime(
-                "/opt/nivult/engine/logs/ats-nightly.log") < 3600
-            if time.time() - ultimo > 26 * 3600 and not (nightly_vivo and nightly_avanza):
+            nightly_avanza = time.time() - os.path.getmtime(LOG_NIGHTLY) < 3600
+            # durante la pausa catena il giro non partito e' voluto: la
+            # condizione resta soppressa fino alla scadenza (info sopra)
+            if pausa is None and time.time() - ultimo > 26 * 3600 \
+                    and not (nightly_vivo and nightly_avanza):
                 dettaglio = f"ultimo avvio {avvii[-1]}"
                 if completati:
                     dettaglio += f"; ultimo completamento {completati[-1]}"
@@ -743,6 +763,21 @@ def _in_silenzio() -> bool:
         return time.time() < float(open(SILENZIO).read().strip())
     except (OSError, ValueError):
         return False
+
+
+def _pausa_catena() -> float | None:
+    """Pausa della catena notturna/export scritta in /opt/nivult/pausa-catena-fino
+    (un epoch, stesso formato di silenzio-fino): fino a quell'ora gli script
+    della catena escono subito 0 con una riga di log e la sentinella non grida
+    «export mancante» ne' «giro notturno non partito». Diverso dal silenzio: non tocca le altre
+    condizioni (backup, demoni, digest... restano guardati) ed e' info, non
+    zittisce critiche. File assente, illeggibile o scaduto = catena normale
+    (fail-open verso il comportamento abituale)."""
+    try:
+        fino = float(Path(PAUSA_CATENA).read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return fino if time.time() < fino else None
 
 
 def _battito(db) -> None:

@@ -93,8 +93,11 @@ def test_builder_preserves_previous_db_on_ghost_and_missing_file(tmp_path):
     companies[0]["technologies"].append(
         {"technology": "Ghost", "active_jobs": 1, "jobs": 1})
     write_generation(tmp_path, jobs, companies)
+    # la guardia «gia' aggiornato» (2eb05cf) confronta i nomi dei file in
+    # meta: con i nomi deterministici di write_generation il secondo
+    # costruisci uscirebbe «saltato» prima dei controlli — forza la build
     with pytest.raises(ValueError, match="ghost_tech_pairs"):
-        costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
+        costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0, forza=True)
     assert db.read_bytes() == before
     os.remove(tmp_path / "aziende-segnali-2026-11-28.jsonl.gz")
     meta = costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)

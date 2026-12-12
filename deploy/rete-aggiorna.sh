@@ -29,6 +29,16 @@ set -uo pipefail
 ENGINE="${NIVULT_ENGINE:-/opt/nivult/engine}"
 LOG_API_CLIENTI="${NIVULT_LOG_API_CLIENTI:-/var/log/nivult-api-clienti.log}"
 
+# PAUSA CATENA (12/12/2026): come export-giornaliero.sh — con la pausa attiva
+# la rete non costruisce: la catena riparte da sola a pausa scaduta.
+. "${NIVULT_PAUSA_LIB:-$ENGINE/deploy/pausa-catena.sh}"
+if pausa_catena_attiva; then
+  printf '%s PAUSA CATENA fino a %s: salto il giro della rete\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(pausa_catena_iso "$(cat "$PAUSA_CATENA_FILE")")" >> "$LOG_API_CLIENTI"
+  exit 0
+fi
+
 # pgrep -f sullo script della catena copre OGNI anello di questa (attendi
 # tech-sync, esporta, aggiorna della catena): finche' uno solo di questi
 # vive, la rete non costruisce. Il secondo pgrep copre l'export lanciato

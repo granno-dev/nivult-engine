@@ -25,6 +25,17 @@ PY="$BASE/.venv/bin/python"
 LOCK=/var/run/nivult-ats-nightly.lock
 STATE=/opt/nivult/ats-nightly-state
 LOG_DIR=/opt/nivult/engine/logs
+
+# PAUSA CATENA (12/12/2026): se /opt/nivult/pausa-catena-fino contiene un epoch
+# futuro, il giro si salta con una riga di log ed exit 0 — il cron delle 02:30
+# trova il giro fermato ma regolare. Stesso formato di silenzio-fino; file
+# assente, illeggibile o scaduto = giro normale. Vedi deploy/pausa-catena.sh.
+. "${NIVULT_PAUSA_LIB:-$BASE/deploy/pausa-catena.sh}"
+if pausa_catena_attiva; then
+  echo "$(date -Is) PAUSA CATENA fino a $(pausa_catena_iso "$(cat "$PAUSA_CATENA_FILE")"): salto il giro notturno ATS"
+  exit 0
+fi
+
 mkdir -p "$STATE" "$LOG_DIR"
 
 # le credenziali: solo POSTGRES_PASSWORD, il resto dell'env del motore

@@ -627,5 +627,7 @@ def test_pulizia_gin_ignora_indici_assenti():
 
     conn = Conn()
     backfill_wave3b._pulizia_gin(conn)
-    assert len(conn.calls) == 2
+    # dal 11/12 (migrazione 0131) l'indice invalido e' rimosso dal loop:
+    # resta una sola SELECT di probing, nessun gin_clean_pending_list
+    assert len(conn.calls) == 1
     assert not any("gin_clean_pending_list" in sql for sql, _ in conn.calls)
