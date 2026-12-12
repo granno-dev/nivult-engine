@@ -299,6 +299,112 @@ def test_campione_gruppo_senza_paese(con_banco, tmp_path):
     assert strati.count("D-senza_paese") == 20
 
 
+# La forma originale della join _base (OR sulla UDF nivult_company_domain):
+# reference semantica del test di equivalenza. Il 12/12/2026 questa forma su
+# DuckDB sceglieva un BLOCKWISE_NL_JOIN (65 mld di coppie, UDF rivalutata
+# nel loop): e' stata sostituita dalle due hash join su domini normalizzati
+# precomputati (_p_dom/_g_cand + UNION ALL), senza alcun cambio semantico.
+_SQL_BASE_STORICO = """
+CREATE OR REPLACE TEMP TABLE _base_storico AS
+   SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
+          g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
+          g.registry_country, g.registry_id, g.founded_date,
+          g.industry, g.size_range, g.linkedin_url,
+          p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
+          p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
+          p.fonte AS pdl_fonte,
+          coalesce(nivult_company_domain(g.primary_domain),
+                   lower(trim(g.primary_domain))) AS dom_norm,
+          d.n_golden AS n_golden_dominio
+     FROM golden_snapshot g
+     JOIN aziende_pdl p
+       ON nivult_company_domain(p.dominio) = nivult_company_domain(g.primary_domain)
+       OR (nivult_company_domain(p.dominio) IS NULL
+           AND nivult_company_domain(g.primary_domain) IS NULL
+           AND lower(trim(p.dominio)) = lower(trim(g.primary_domain)))
+     JOIN _dg d ON d.dom_norm = coalesce(nivult_company_domain(g.primary_domain),
+                                         lower(trim(g.primary_domain)))
+    WHERE g.entity_kind = 'company'
+      AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''
+"""
+
+# colonne dell'antenna confrontate fra forma storica e forma hash-join
+_COLONNE_BASE = (
+    "golden_id", "canonical_key", "trade_name", "legal_name", "primary_domain",
+    "hq_country", "hq_city", "hq_region", "registry_country", "registry_id",
+    "founded_date", "industry", "size_range", "linkedin_url",
+    "dominio", "pdl_id", "nome", "fondata", "fascia", "localita", "regione",
+    "paese", "settore", "pdl_linkedin_url", "pdl_fonte", "dom_norm",
+    "n_golden_dominio",
+)
+
+
+def test_base_hash_join_equivalente_storico(con_banco):
+    # edge case: eTLD+1 esatto (anche fra www e bare), normalizzazione NULL
+    # da entrambi i lati su dominio grezzo, dominio pdl non normalizzabile
+    # contro golden normalizzato (NO match), golden con primary_domain vuoto
+    # (fuori perimetro), golden non-company (fuori perimetro), due golden
+    # sullo stesso dominio (conflitto N:1, n_golden=2 su ogni riga).
+    golden = [
+        _golden("g-acme", "acme.com", trade="Acme Srl"),                      # match eTLD+1
+        _golden("g-www", "www.base.com", trade="Base Spa"),                   # norm == base.com
+        _golden("g-raw", "mail", trade="Mail Box", paese="US"),               # NULL+NULL grezzo
+        _golden("g-vuoto", "", trade="Vuoto Spa"),                            # fuori perimetro
+        _golden("g-kind", "kind.com", trade="Kind", kind="unresolved"),       # fuori perimetro
+        _golden("g-n1a", "shared.com", trade="Shared One"),
+        _golden("g-n1b", "shared.com", trade="Shared Two"),
+        _golden("g-nonnorm", "nonnorm.com", trade="Nonnorm"),                 # nessun match pdl
+        _golden("g-noreg", "reg-only.com", trade="Reg Only"),                 # nessun match pdl
+    ]
+    pdl = [
+        _pdl("acme.com", "Acme"),                                             # esatto
+        _pdl("www.acme.com", "Acme WWW"),                                     # stesso eTLD+1 (2 righe)
+        _pdl("base.com", "Base"),                                             # esatto con www golden
+        _pdl("mail", "Mail"),                                                 # NULL+NULL grezzo
+        _pdl("kind.com", "Kind"),                                             # golden non-company: no
+        _pdl("shared.com", "Shared"),                                         # N:1
+        _pdl("nonnorm", "Nonnorm Squared"),                                   # pdl non normalizzabile
+        _pdl("reg-only.com", "Reg"),                                          # match normale
+    ]
+    con = con_banco(golden, pdl)
+    con.execute(pdl_merge._SQL_MATCH_PDL[0])   # _dg
+    con.execute(_SQL_BASE_STORICO)
+    con.execute(pdl_merge._SQL_MATCH_PDL[1])   # _p_dom
+    con.execute(pdl_merge._SQL_MATCH_PDL[2])   # _g_cand
+    con.execute(pdl_merge._SQL_MATCH_PDL[3])   # _base (hash join)
+    colonne = ", ".join(_COLONNE_BASE)
+    verso_1 = con.execute(
+        f"SELECT count(*) FROM (SELECT {colonne} FROM _base EXCEPT ALL "
+        f"SELECT {colonne} FROM _base_storico)").fetchone()[0]
+    verso_2 = con.execute(
+        f"SELECT count(*) FROM (SELECT {colonne} FROM _base_storico EXCEPT ALL "
+        f"SELECT {colonne} FROM _base)").fetchone()[0]
+    n_nuovo = con.execute("SELECT count(*) FROM _base").fetchone()[0]
+    n_storico = con.execute("SELECT count(*) FROM _base_storico").fetchone()[0]
+    assert n_nuovo == n_storico > 0
+    assert verso_1 == 0 and verso_2 == 0
+    # i candidati attesi ci sono tutti e il flag dominio_esatto e' coerente
+    attese = {("g-acme", "acme.com"), ("g-acme", "www.acme.com"),
+              ("g-www", "base.com"), ("g-raw", "mail"),
+              ("g-n1a", "shared.com"), ("g-n1b", "shared.com"),
+              ("g-noreg", "reg-only.com")}
+    ottenute = set(con.execute("SELECT golden_id, dominio FROM _base").fetchall())
+    assert attese <= ottenute
+    assert ("g-kind", "kind.com") not in ottenute
+    assert ("g-vuoto", None) not in ottenute
+    # dominio_esatto: vero sul ramo eTLD+1, falso sul ramo dominio grezzo
+    assert con.execute(
+        "SELECT count(*) FROM _base WHERE NOT dominio_esatto AND dominio <> 'mail'"
+    ).fetchone()[0] == 0
+    assert con.execute(
+        "SELECT count(*) FROM _base WHERE dominio = 'mail' AND dominio_esatto"
+    ).fetchone()[0] == 0
+    assert con.execute(
+        "SELECT bool_and(n_golden_dominio = 2) FROM _base WHERE dominio = 'shared.com'"
+    ).fetchone()[0]
+    con.close()
+
+
 def test_end_to_end_dry_run(con_banco, tmp_path):
     # fixture -> match -> report -> esporta -> applica dry-run: nessun DB,
     # unici file scritti nel workdir (come la prova a secco di domani)

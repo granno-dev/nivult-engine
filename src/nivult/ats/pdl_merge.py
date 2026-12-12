@@ -305,6 +305,16 @@ def staging(workdir: Path, dsn: str, refresh: bool = False) -> dict:
 
 # ── match (SQL puro, guardie come UDF; una sola passata, niente drift
 # fra scarti e accettati: status e motivo nascono dallo stesso CASE) ──
+# La join golden×aziende_pdl e' SOLO su uguaglianza di dominio, ma la forma
+# con OR sulla UDF Python `nivult_company_domain` spingeva DuckDB verso un
+# BLOCKWISE_NL_JOIN (222.913 × 292.616 coppie con la UDF rivalutata nel
+# loop: ~1.100 ore stimate, misurato 12/12/2026). I domini normalizzati si
+# precomputano UNA volta in colonne (_p_dom, _g_cand) e la join diventa la
+# UNION ALL delle due hash join: ramo eTLD+1 non nullo su entrambi i lati,
+# ramo entrambi-null su dominio grezzo minuscolo. L'equivalenza riga per
+# riga con la forma a OR e' un invariante del banco (test_pdl_merge.py,
+# EXCEPT ALL bidirezionale = 0); _dg resta raggruppato su dom_norm quindi
+# il join con _dg non puo' moltiplicare righe (niente fan-out).
 _SQL_MATCH_PDL = [
     # uso del dominio fra TUTTI i golden company: un dominio su piu' golden
     # e' conflitto anche quando il match PDL tocca un golden solo. I domini
@@ -318,6 +328,14 @@ _SQL_MATCH_PDL = [
         WHERE entity_kind = 'company'
           AND primary_domain IS NOT NULL AND primary_domain <> ''
         GROUP BY 1""",
+    """CREATE OR REPLACE TEMP TABLE _p_dom AS
+       SELECT p.*, nivult_company_domain(dominio) AS p_norm
+         FROM aziende_pdl p""",
+    """CREATE OR REPLACE TEMP TABLE _g_cand AS
+       SELECT g.*, nivult_company_domain(primary_domain) AS g_norm
+         FROM golden_snapshot g
+        WHERE g.entity_kind = 'company'
+          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
     """CREATE OR REPLACE TEMP TABLE _base AS
        SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
               g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
@@ -326,19 +344,27 @@ _SQL_MATCH_PDL = [
               p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
               p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
               p.fonte AS pdl_fonte,
-              coalesce(nivult_company_domain(g.primary_domain),
-                       lower(trim(g.primary_domain))) AS dom_norm,
+              g.g_norm AS dom_norm,
+              (g.g_norm IS NOT NULL) AS dominio_esatto,
               d.n_golden AS n_golden_dominio
-         FROM golden_snapshot g
-         JOIN aziende_pdl p
-           ON nivult_company_domain(p.dominio) = nivult_company_domain(g.primary_domain)
-           OR (nivult_company_domain(p.dominio) IS NULL
-               AND nivult_company_domain(g.primary_domain) IS NULL
-               AND lower(trim(p.dominio)) = lower(trim(g.primary_domain)))
-         JOIN _dg d ON d.dom_norm = coalesce(nivult_company_domain(g.primary_domain),
-                                             lower(trim(g.primary_domain)))
-        WHERE g.entity_kind = 'company'
-          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
+         FROM _g_cand g
+         JOIN _p_dom p ON g.g_norm IS NOT NULL AND p.p_norm = g.g_norm
+         JOIN _dg d ON d.dom_norm = g.g_norm
+       UNION ALL
+       SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
+              g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
+              g.registry_country, g.registry_id, g.founded_date,
+              g.industry, g.size_range, g.linkedin_url,
+              p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
+              p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
+              p.fonte AS pdl_fonte,
+              lower(trim(g.primary_domain)) AS dom_norm,
+              (g.g_norm IS NOT NULL) AS dominio_esatto,
+              d.n_golden AS n_golden_dominio
+         FROM _g_cand g
+         JOIN _p_dom p ON g.g_norm IS NULL AND p.p_norm IS NULL
+                      AND lower(trim(p.dominio)) = lower(trim(g.primary_domain))
+         JOIN _dg d ON d.dom_norm = lower(trim(g.primary_domain))""",
     """CREATE OR REPLACE TABLE pdl_match_candidates AS
        SELECT golden_id, canonical_key, trade_name, legal_name, primary_domain,
               hq_country, hq_city, hq_region, registry_country, registry_id,
