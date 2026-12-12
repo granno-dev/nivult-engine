@@ -36,6 +36,8 @@ per una fonte a dominio:
 1. golden_gia_registrato: Golden gia' con numero di registro (qualsiasi
    fonte) -> il nome PDL deve combaciare con un nome attuale del Golden,
    altrimenti salta (l'anagrafica di registro vince sul dominio sporco);
+   quando il dominio eTLD+1 coincide gia' esattamente, il confronto usa
+   anche le forme normalizzate della decisione 3 (v. guardia 5);
 2. paese_non_coincide: hq_country del Golden e paese PDL entrambi noti e
    diversi -> salta (niente match cross-country; il dominio non sposta la
    sede). Golden senza paese (decisione Giuseppe 11/12): ammesso QUANDO
@@ -48,10 +50,43 @@ per una fonte a dominio:
 4. dominio_non_corrobora: la SLD del dominio deve «parlare» col nome PDL
    (stessa funzione GLEIF: token >= 4 non generico, SLD contenuta nel
    nome compattato >= 5, acronimo >= 3; TOKEN_GENERICI_NOME non valgono);
+   con dominio eTLD+1 gia' esatto vale anche la forma compatta del nome
+   (sigle: bkr, hp-iq — i trattini non spezzano) e il nome segnaposto
+   ATS conta come assente;
 5. nome_attuale_non_corrobora: societa' rinominate — se il Golden ha nomi
    attuali (trade/legal), il nome PDL deve combaciarne uno (norm,
    contenimento o token distintivo condiviso): un nome PDL che e' solo
    l'ex ragione sociale non basta, anche se il dominio lo corrobora.
+   Decisione 3 (12/12/2026): SOLO quando il dominio eTLD+1 coincide gia'
+   esattamente, «combaciare» include le forme normalizzate in piu' (mai
+   soglie piu' basse): forma compatta [a-z0-9] («add up» = «addup»,
+   «corebridge solutions» = «corebridgesolutions»), nomi senza suffissi
+   societari (gia' nella norm GLEIF: GmbH, Ltd, S.p.A., ...) ne' suffissi
+   marketing dopo `|` o ` - `, sigle/acronimi coerenti col dominio (la
+   forma compatta del nome e' la SLD: hp-iq, t-rex, bkr; trattini non
+   spezzano), slug schiacciati tipo BambooHR riconosciuti via prefisso
+   compatto condiviso, nomi ATS segnaposto («iCIMS Careers Portal»,
+   «Careers X») trattati come nome assente, non discordante.
+   Dopo tutte le guardie, le due guardie anti-conflitto «dominio passato
+   di mano» (decisione 2, 12/12/2026 — il caso addup.com):
+6. linkedin_discorde: il Golden ha gia' uno slug LinkedIn da fonte
+   migliore (site/ats/... — non PDL) e quello PDL resta diverso DOPO la
+   normalizzazione seria (schema, www, sottodomini paese xx.linkedin.com,
+   maiuscole, slash finale, /company/ vs /school/ vs /showcase/,
+   parametri, id numerico vs slug). NON e' uno scarto: il record resta
+   ammesso ma il campo LinkedIn di PDL si esclude (variante prudente:
+   nel mini-campione di 40 conflitti ~85-90% erano la STESSA azienda —
+   slug cambiato, rebrand, pagina regionale/di gruppo — l'esclusione
+   dell'intero record butterebbe legami buoni);
+7. settore_incompatibile: il Golden ha gia' un settore da fonte migliore
+   e quello PDL appartiene a un macro-settore in conflitto. Tabella
+   esplicita di una dozzina di macro-settori (MAPPA_MACRO_SETTORE) con le
+   etichette LinkedIn/PDL; etichette non mappate = nessun blocco. Blocca
+   (record intero escluso) SOLO su coppie di macro dichiarate
+   incompatibili in COPPIE_MACRO_INCOMPATIBILI (lista corta e
+   conservativa: finanza/broker vs manifattura, costruzioni, logistica,
+   energia, hospitality, PA, retail), oppure con macro diverse COMBINATE
+   con un conflitto di paese o di LinkedIn.
 
 Le guardie sono eseguite DENTRO DuckDB come UDF sulle funzioni Python
 condivise con GLEIF: un'unica fonte di verita', testabile senza DB. La
@@ -74,11 +109,13 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import resource
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import duckdb
 import psycopg
@@ -183,6 +220,122 @@ def _nome_combacia_3(nome_pdl: Any, trade_name: Any, legal_name: Any) -> bool:
     return nomi_combaciano(nome_pdl, trade_name, legal_name)
 
 
+def _forme_compatte_nome(nome: Any) -> set[str]:
+    """Le forme normalizzate di un nome da confrontare (decisione 3):
+    compatto grezzo, compatto senza suffissi marketing/parentesi, compatto
+    della forma GLEIF (che toglie le forme giuridiche: GmbH, Ltd, S.p.A.,
+    Inc, LLC, SAS, BV, AB, ...)."""
+    grezzo = str(nome or "").strip()
+    if not grezzo:
+        return set()
+    forme = {gleif_merge.compatto_nome(grezzo)}
+    ridotto = gleif_merge.nome_senza_suffissi_estesi(grezzo).strip()
+    if ridotto and ridotto.casefold() != grezzo.casefold():
+        forme.add(gleif_merge.compatto_nome(ridotto))
+        norm = norm_nome_gleif(ridotto)
+        if norm:
+            forme.add(gleif_merge.compatto_nome(norm))
+    norm = norm_nome_gleif(grezzo)
+    if norm:
+        forme.add(gleif_merge.compatto_nome(norm))
+    return {f for f in forme if f}
+
+
+def nomi_combaciano_dominio_esatto(nome_pdl: Any, trade_name: Any,
+                                   legal_name: Any, dom_norm: Any) -> bool:
+    """Decisione 3 (12/12/2026) — caso «dominio eTLD+1 gia' esatto»: oltre
+    alle regole esistenti (`nomi_combaciano`), il nome PDL combacia con un
+    nome attuale del Golden se le forme compatte coincidono, se una e'
+    contenuta nell'altra (la piu' corta >= 5), se condividono un prefisso
+    compatto >= 6 (slug schiacciati tipo BambooHR: Sistemaaccount ↔
+    sistema.bio, Kineticdd ↔ kinetic design + development) o se il nome e'
+    la sigla coerente col dominio (compatto == SLD: bkr, hp-iq — i trattini
+    non spezzano gli acronimi). I nomi ATS segnaposto valgono come assenti.
+    Confronti in PIU' su forme normalizzate: nessuna soglia abbassata."""
+    nomi_golden = [n for n in (trade_name, legal_name) if str(n or "").strip()]
+    if gleif_merge.nome_ats_segnaposto(nome_pdl) or any(
+            gleif_merge.nome_ats_segnaposto(n) for n in nomi_golden):
+        return True
+    if not nomi_golden:
+        return False
+    if nomi_combaciano(nome_pdl, *nomi_golden):
+        return True
+    pdl_forme = _forme_compatte_nome(nome_pdl)
+    g_forme = [f for n in nomi_golden
+               for f in _forme_compatte_nome(n)]
+    if not pdl_forme or not g_forme:
+        return False
+    if pdl_forme & set(g_forme):
+        return True
+    for a in pdl_forme:
+        for b in g_forme:
+            if a != b and len(a) >= gleif_merge.MIN_COMPATTO_CONTENUTO and a in b:
+                return True
+            if b != a and len(b) >= gleif_merge.MIN_COMPATTO_CONTENUTO and b in a:
+                return True
+    sld = gleif_merge.etichetta_sld_dominio(dom_norm)
+    if sld and (sld in pdl_forme or sld in set(g_forme)):
+        return True
+    for a in pdl_forme:
+        for b in g_forme:
+            prefisso = 0
+            for ca, cb in zip(a, b):
+                if ca != cb:
+                    break
+                prefisso += 1
+            if prefisso >= gleif_merge.MIN_PREFISSO_COMUNE:
+                return True
+    return False
+
+
+def dominio_corrobora_nome_pdl_esteso(dominio: Any, nome_pdl: Any,
+                                      trade_name: Any, legal_name: Any,
+                                      dominio_esatto: Any) -> bool:
+    """Guardia 4 con la decisione 3: quando il dominio eTLD+1 coincide gia'
+    esattamente, la SLD corrobora anche se il nome e' la sua forma compatta
+    (hp-iq, bkr: trattini e sigle non spezzano) o se un nome in gioco e' un
+    segnaposto ATS (nome assente, non prova di discordia — vale per il nome
+    PDL e per i nomi attuali del Golden: uno slug «Careers X» della bacheca
+    non puo' «parlare» col nome vero)."""
+    if dominio_corrobora_nome_pdl(dominio, nome_pdl):
+        return True
+    if not dominio_esatto:
+        return False
+    if any(gleif_merge.nome_ats_segnaposto(n)
+           for n in (nome_pdl, trade_name, legal_name)):
+        return True
+    sld = gleif_merge.etichetta_sld_dominio(dominio)
+    compatto = gleif_merge.compatto_nome(nome_pdl)
+    return bool(sld and compatto and compatto == sld)
+
+
+def _nome_combacia_esteso_udf(nome_pdl: Any, trade_name: Any, legal_name: Any,
+                              dominio_esatto: Any, dom_norm: Any) -> bool:
+    if not dominio_esatto:
+        return _nome_combacia_3(nome_pdl, trade_name, legal_name)
+    return nomi_combaciano_dominio_esatto(nome_pdl, trade_name, legal_name,
+                                          dom_norm)
+
+
+def _gia_registrato_esteso_udf(registry_country: Any, registry_id: Any,
+                               nome_pdl: Any, trade_name: Any,
+                               legal_name: Any, dominio_esatto: Any,
+                               dom_norm: Any) -> bool:
+    if not (registry_country and str(registry_country).strip()
+            and registry_id and str(registry_id).strip()):
+        return False
+    if not dominio_esatto:
+        return not nomi_combaciano(nome_pdl, trade_name, legal_name)
+    return not nomi_combaciano_dominio_esatto(nome_pdl, trade_name, legal_name,
+                                              dom_norm)
+
+
+def _corrobora_esteso_udf(dom_norm: Any, nome_pdl: Any, trade_name: Any,
+                          legal_name: Any, dominio_esatto: Any) -> bool:
+    return dominio_corrobora_nome_pdl_esteso(dom_norm, nome_pdl, trade_name,
+                                             legal_name, dominio_esatto)
+
+
 def cctld_paese(cc: Any) -> str | None:
     """ccTLD -> ISO2 minuscolo (uk -> gb), NULL se non e' un ccTLD a 2
     caratteri: usato nel campione per il rischio ccTLD != paese PDL."""
@@ -192,15 +345,267 @@ def cctld_paese(cc: Any) -> str | None:
     return "gb" if cc == "uk" else cc
 
 
+# ── guardia anti-conflitto «dominio passato di mano» (decisione 2, 12/12) ──
+_RX_LINKEDIN_GUARDIA = re.compile(
+    r"/(company|school|showcase)/([a-z0-9][a-z0-9_-]*)/?", re.IGNORECASE)
+
+
+def norma_linkedin_guardia(url: Any) -> tuple[str, str] | None:
+    """Normalizzazione seria di un URL LinkedIn per la guardia: schema,
+    www, sottodomini paese (xx.linkedin.com), maiuscole, slash finale,
+    parametri/fragment vengono tolti; lo slug resta con il suo TIPO di
+    pagina (/company/ vs /school/ vs /showcase/: tipi diversi = pagine
+    diverse, anche a parita' di slug). Ritorna (tipo, slug) minuscoli, o
+    None se non e' una pagina azienda/scuola/showcase riconoscibile."""
+    candidato = str(url or "").strip()
+    if not candidato:
+        return None
+    if "://" not in candidato:
+        candidato = "https://" + candidato
+    try:
+        parti = urlsplit(candidato)
+    except ValueError:
+        return None
+    host = (parti.hostname or "").lower()
+    if host != "linkedin.com" and not host.endswith(".linkedin.com"):
+        return None
+    percorso = unquote(parti.path or "")
+    match = _RX_LINKEDIN_GUARDIA.fullmatch(percorso)
+    if not match:
+        return None
+    return match.group(1).lower(), match.group(2).lower()
+
+
+def linkedin_discorde(linkedin_golden: Any, fonte_golden: Any,
+                      linkedin_pdl: Any) -> bool:
+    """Conflitto LinkedIn: il Golden ha gia' uno slug da fonte migliore
+    (qualsiasi fonte non-PDL) e quello PDL e' diverso dopo la
+    normalizzazione seria (o non e' nemmeno una pagina azienda)."""
+    g = norma_linkedin_guardia(linkedin_golden)
+    p = norma_linkedin_guardia(linkedin_pdl)
+    if not g or not p:
+        return False
+    fonte = str(fonte_golden or "").strip().lower()
+    if fonte in ("", "pdl"):
+        return False
+    return g != p
+
+
+# ── guardia settore: macro-settori espliciti (decisione 2, 12/12/2026) ──
+# Tabella esplicita di macro-settori (una dozzina) con la mappa delle
+# etichette LinkedIn/PDL. Etichette non mappate = NESSUN blocco. Il blocco
+# scatta SOLO su coppie di macro dichiarate incompatibili (lista corta e
+# conservativa: il finanza/broker di un dominio passato di mano non e' mai
+# una manifattura), oppure su un conflitto di macro COMBINATO con un
+# conflitto di paese o di LinkedIn.
+MACRO_SETTORI = (
+    "finanza", "manifattura", "software_it", "sanita", "retail_consumo",
+    "pa_istruzione", "media", "costruzioni", "logistica", "energia",
+    "servizi_professionali", "hospitality",
+)
+
+MAPPA_MACRO_SETTORE = {
+    # software / IT
+    "computer software": "software_it",
+    "information technology and services": "software_it",
+    "internet": "software_it",
+    "computer & network security": "software_it",
+    "telecommunications": "software_it",
+    "it services and it consulting": "software_it",
+    "software development": "software_it",
+    "artificial intelligence": "software_it",
+    "data infrastructure and analytics": "software_it",
+    # finanza / assicurazioni
+    "financial services": "finanza",
+    "insurance": "finanza",
+    "banking": "finanza",
+    "investment banking": "finanza",
+    "investment management": "finanza",
+    "venture capital and private equity": "finanza",
+    "capital markets": "finanza",
+    "credit intermediation": "finanza",
+    # manifattura / industria
+    "mechanical or industrial engineering": "manifattura",
+    "machinery": "manifattura",
+    "electrical/electronic manufacturing": "manifattura",
+    "automotive": "manifattura",
+    "computer hardware": "manifattura",
+    "defense & space": "manifattura",
+    "industrial automation": "manifattura",
+    "aviation & aerospace": "manifattura",
+    "textiles": "manifattura",
+    "shipbuilding": "manifattura",
+    "furniture and home furnishings": "manifattura",
+    # etichette stile ATS (categorie delle bacheche): stessa mappa
+    "engineering, technical studies": "manifattura",
+    "engineering": "manifattura",
+    "manufacturing": "manifattura",
+    # sanita' / life sciences
+    "hospital & health care": "sanita",
+    "biotechnology": "sanita",
+    "pharmaceuticals": "sanita",
+    "medical devices": "sanita",
+    "medical practice": "sanita",
+    "mental health care": "sanita",
+    "health, wellness and fitness": "sanita",
+    "veterinary": "sanita",
+    "alternative medicine": "sanita",
+    "medical equipment": "sanita",
+    # retail / consumo
+    "retail": "retail_consumo",
+    "consumer goods": "retail_consumo",
+    "consumer services": "retail_consumo",
+    "food & beverages": "retail_consumo",
+    "apparel & fashion": "retail_consumo",
+    "luxury goods & jewelry": "retail_consumo",
+    "sporting goods": "retail_consumo",
+    "cosmetics": "retail_consumo",
+    "wine and spirits": "retail_consumo",
+    # pubblica amministrazione / istruzione / nonprofit
+    "government administration": "pa_istruzione",
+    "education management": "pa_istruzione",
+    "higher education": "pa_istruzione",
+    "primary/secondary education": "pa_istruzione",
+    "civic & social organization": "pa_istruzione",
+    "non-profit organization management": "pa_istruzione",
+    "religious institutions": "pa_istruzione",
+    "libraries": "pa_istruzione",
+    "individual & family services": "pa_istruzione",
+    "philanthropy": "pa_istruzione",
+    "political organization": "pa_istruzione",
+    # media
+    "marketing and advertising": "media",
+    "media production": "media",
+    "broadcast media": "media",
+    "publishing": "media",
+    "entertainment": "media",
+    "writing and editing": "media",
+    "online media": "media",
+    "public relations and communications": "media",
+    "design services": "media",
+    "events services": "media",
+    "performing arts": "media",
+    # costruzioni / immobiliare
+    "construction": "costruzioni",
+    "real estate": "costruzioni",
+    "architecture & planning": "costruzioni",
+    "building materials": "costruzioni",
+    "commercial real estate": "costruzioni",
+    # logistica / trasporti
+    "logistics and supply chain": "logistica",
+    "transportation/trucking/railroad": "logistica",
+    "airlines/aviation": "logistica",
+    "maritime": "logistica",
+    "import and export": "logistica",
+    "packaging and containers": "logistica",
+    "warehousing": "logistica",
+    "freight & logistics services": "logistica",
+    # energia / ambiente
+    "utilities": "energia",
+    "renewables & environment": "energia",
+    "environmental services": "energia",
+    "oil & energy": "energia",
+    "mining": "energia",
+    # servizi professionali
+    "management consulting": "servizi_professionali",
+    "human resources": "servizi_professionali",
+    "staffing and recruiting": "servizi_professionali",
+    "accounting": "servizi_professionali",
+    "law practice": "servizi_professionali",
+    "legal services": "servizi_professionali",
+    "business supplies and equipment": "servizi_professionali",
+    "outsourcing/offshoring": "servizi_professionali",
+    "market research": "servizi_professionali",
+    "translation and localization": "servizi_professionali",
+    "professional training & coaching": "servizi_professionali",
+    "business consulting and services": "servizi_professionali",
+    # hospitality
+    "hospitality": "hospitality",
+    "restaurants": "hospitality",
+    "travel & tourism": "hospitality",
+    "recreational facilities and services": "hospitality",
+    "food service": "hospitality",
+}
+
+# Coppie di macro-settori DICHIARATE incompatibili: lista corta e
+# conservativa. Il caso d'origine e' finanza/broker (addup.com, ex broker
+# CFD sul dominio di una stampa 3D) vs manifattura: un broker non e' mai
+# una manifattura, ne' un'utility, ne' una costruzione...
+COPPIE_MACRO_INCOMPATIBILI = frozenset(
+    frozenset(coppia) for coppia in (
+        ("finanza", "manifattura"),
+        ("finanza", "costruzioni"),
+        ("finanza", "logistica"),
+        ("finanza", "energia"),
+        ("finanza", "hospitality"),
+        ("finanza", "pa_istruzione"),
+        ("finanza", "retail_consumo"),
+    ))
+
+
+def macro_settore(etichetta: Any) -> str | None:
+    """Etichetta LinkedIn/PDL -> macro-settore; etichette non mappate = None
+    (nessun blocco, per decisione)."""
+    chiave = re.sub(r"\s+", " ", str(etichetta or "").strip().casefold())
+    return MAPPA_MACRO_SETTORE.get(chiave)
+
+
+def settore_incompatibile(industry_golden: Any, fonte_golden: Any,
+                          settore_pdl: Any, paese_conflitto: Any,
+                          linkedin_conflitto: Any) -> bool:
+    """Guardia anti-contaminazione del settore: il Golden ha gia' un
+    settore da fonte migliore (non-PDL) e quello PDL appartiene a un
+    macro-settore in conflitto. Blocca SOLO su coppie di macro dichiarate
+    incompatibili, oppure con macro diverse COMBINATE con conflitto di
+    paese o di LinkedIn."""
+    if not str(industry_golden or "").strip() or not str(settore_pdl or "").strip():
+        return False
+    fonte = str(fonte_golden or "").strip().casefold()
+    if fonte in ("", "pdl"):
+        return False
+    macro_g = macro_settore(industry_golden)
+    macro_p = macro_settore(settore_pdl)
+    if not macro_g or not macro_p or macro_g == macro_p:
+        return False
+    if frozenset((macro_g, macro_p)) in COPPIE_MACRO_INCOMPATIBILI:
+        return True
+    return bool(paese_conflitto) or bool(linkedin_conflitto)
+
+
+def _linkedin_discorde_udf(linkedin_golden: Any, fonte_golden: Any,
+                           linkedin_pdl: Any) -> bool:
+    return linkedin_discorde(linkedin_golden, fonte_golden, linkedin_pdl)
+
+
+def _settore_incompatibile_udf(industry_golden: Any, fonte_golden: Any,
+                               settore_pdl: Any, paese_conflitto: Any,
+                               linkedin_conflitto: Any) -> bool:
+    return settore_incompatibile(industry_golden, fonte_golden, settore_pdl,
+                                 paese_conflitto, linkedin_conflitto)
+
+
 # ── snapshot: UNICA transazione read-only verso Postgres ─────────────
 _COPY_PDL_GOLDEN = """
 COPY (
   SELECT golden_id::text, canonical_key, entity_kind, trade_name, legal_name,
          primary_domain, hq_country, hq_region, hq_city, lei,
          registry_country, registry_id, founded_date::text,
-         industry, size_range, linkedin_url
-    FROM companies_golden
-   WHERE status = 'active' AND merged_into IS NULL
+         industry, size_range, linkedin_url,
+         lineage->'linkedin_url'->>'source' AS linkedin_url_source,
+         lineage->'industry'->>'source' AS industry_source,
+         ats.industry_ats, ats.linkedin_url_ats
+    FROM companies_golden g
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(a.industry_reg, a.industry, a.industry_site,
+                      a.industry_mix) AS industry_ats,
+             a.linkedin_url AS linkedin_url_ats
+        FROM company_entity_members m
+        JOIN ats_companies a ON a.id = m.ats_company_id
+       WHERE m.golden_id = g.golden_id AND m.link_status = 'active'
+       ORDER BY a.job_count DESC NULLS LAST, a.platform_id, a.slug
+       LIMIT 1
+    ) ats ON true
+   WHERE g.status = 'active' AND g.merged_into IS NULL
 ) TO STDOUT WITH (FORMAT csv, HEADER true)
 """
 
@@ -268,6 +673,20 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
         ("nivult_pdl_nome_combacia", _nome_combacia_3, [str] * 3, bool),
         ("nivult_pdl_monoparola", nome_monoparola, [str], bool),
         ("nivult_pdl_cctld_paese", cctld_paese, [str], str),
+        # decisione 3 (12/12/2026): varianti con il confronto esteso sulle
+        # forme normalizzate, attive SOLO quando il dominio eTLD+1 coincide
+        # gia' esattamente (flag dominio_esatto di _base)
+        ("nivult_pdl_nome_combacia_esteso", _nome_combacia_esteso_udf,
+         [str] * 3 + [bool, str], bool),
+        ("nivult_pdl_gia_registrato_esteso", _gia_registrato_esteso_udf,
+         [str] * 5 + [bool, str], bool),
+        ("nivult_pdl_corrobora_esteso", _corrobora_esteso_udf,
+         [str] * 4 + [bool], bool),
+        # guardie anti-conflitto «dominio passato di mano» (decisione 2)
+        ("nivult_pdl_linkedin_discorde", _linkedin_discorde_udf,
+         [str] * 3, bool),
+        ("nivult_pdl_settore_incompatibile", _settore_incompatibile_udf,
+         [str, str, str, bool, bool], bool),
     )
     for nome, funzione, params, ritorno in udf:
         con.create_function(nome, funzione, parameters=params,
@@ -305,6 +724,16 @@ def staging(workdir: Path, dsn: str, refresh: bool = False) -> dict:
 
 # ── match (SQL puro, guardie come UDF; una sola passata, niente drift
 # fra scarti e accettati: status e motivo nascono dallo stesso CASE) ──
+# La join golden×aziende_pdl e' SOLO su uguaglianza di dominio, ma la forma
+# con OR sulla UDF Python `nivult_company_domain` spingeva DuckDB verso un
+# BLOCKWISE_NL_JOIN (222.913 × 292.616 coppie con la UDF rivalutata nel
+# loop: ~1.100 ore stimate, misurato 12/12/2026). I domini normalizzati si
+# precomputano UNA volta in colonne (_p_dom, _g_cand) e la join diventa la
+# UNION ALL delle due hash join: ramo eTLD+1 non nullo su entrambi i lati,
+# ramo entrambi-null su dominio grezzo minuscolo. L'equivalenza riga per
+# riga con la forma a OR e' un invariante del banco (test_pdl_merge.py,
+# EXCEPT ALL bidirezionale = 0); _dg resta raggruppato su dom_norm quindi
+# il join con _dg non puo' moltiplicare righe (niente fan-out).
 _SQL_MATCH_PDL = [
     # uso del dominio fra TUTTI i golden company: un dominio su piu' golden
     # e' conflitto anche quando il match PDL tocca un golden solo. I domini
@@ -318,33 +747,82 @@ _SQL_MATCH_PDL = [
         WHERE entity_kind = 'company'
           AND primary_domain IS NOT NULL AND primary_domain <> ''
         GROUP BY 1""",
+    """CREATE OR REPLACE TEMP TABLE _p_dom AS
+       SELECT p.*, nivult_company_domain(dominio) AS p_norm
+         FROM aziende_pdl p""",
+    """CREATE OR REPLACE TEMP TABLE _g_cand AS
+       SELECT g.*, nivult_company_domain(primary_domain) AS g_norm,
+              -- ancore anti-contaminazione (decisione 2): il valore di
+              -- registro/sito/ATS del tenant batte il valore gia' scritto
+              -- da PDL (il flusso live puo' aver gia' contaminato il
+              -- Golden: e' il caso addup.com, industry 'financial services'
+              -- con fonte 'pdl' mentre il tenant ATS dice 'engineering,
+              -- technical studies')
+              CASE WHEN g.linkedin_url_source IS NOT NULL
+                    AND g.linkedin_url_source <> 'pdl'
+                   THEN g.linkedin_url ELSE g.linkedin_url_ats END
+                AS li_golden_migliore,
+              CASE WHEN g.linkedin_url_source IS NOT NULL
+                    AND g.linkedin_url_source <> 'pdl'
+                   THEN g.linkedin_url_source ELSE 'ats' END
+                AS li_fonte_migliore,
+              CASE WHEN g.industry_source IS NOT NULL
+                    AND g.industry_source <> 'pdl'
+                   THEN g.industry ELSE g.industry_ats END
+                AS settore_golden_migliore,
+              CASE WHEN g.industry_source IS NOT NULL
+                    AND g.industry_source <> 'pdl'
+                   THEN g.industry_source ELSE 'ats' END
+                AS settore_fonte_migliore
+         FROM golden_snapshot g
+        WHERE g.entity_kind = 'company'
+          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
     """CREATE OR REPLACE TEMP TABLE _base AS
        SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
               g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
               g.registry_country, g.registry_id, g.founded_date,
               g.industry, g.size_range, g.linkedin_url,
+              g.linkedin_url_source, g.industry_source,
+              g.li_golden_migliore, g.li_fonte_migliore,
+              g.settore_golden_migliore, g.settore_fonte_migliore,
               p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
               p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
               p.fonte AS pdl_fonte,
-              coalesce(nivult_company_domain(g.primary_domain),
-                       lower(trim(g.primary_domain))) AS dom_norm,
+              g.g_norm AS dom_norm,
+              (g.g_norm IS NOT NULL) AS dominio_esatto,
               d.n_golden AS n_golden_dominio
-         FROM golden_snapshot g
-         JOIN aziende_pdl p
-           ON nivult_company_domain(p.dominio) = nivult_company_domain(g.primary_domain)
-           OR (nivult_company_domain(p.dominio) IS NULL
-               AND nivult_company_domain(g.primary_domain) IS NULL
-               AND lower(trim(p.dominio)) = lower(trim(g.primary_domain)))
-         JOIN _dg d ON d.dom_norm = coalesce(nivult_company_domain(g.primary_domain),
-                                             lower(trim(g.primary_domain)))
-        WHERE g.entity_kind = 'company'
-          AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
+         FROM _g_cand g
+         JOIN _p_dom p ON g.g_norm IS NOT NULL AND p.p_norm = g.g_norm
+         JOIN _dg d ON d.dom_norm = g.g_norm
+       UNION ALL
+       SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
+              g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
+              g.registry_country, g.registry_id, g.founded_date,
+              g.industry, g.size_range, g.linkedin_url,
+              g.linkedin_url_source, g.industry_source,
+              g.li_golden_migliore, g.li_fonte_migliore,
+              g.settore_golden_migliore, g.settore_fonte_migliore,
+              p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
+              p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
+              p.fonte AS pdl_fonte,
+              lower(trim(g.primary_domain)) AS dom_norm,
+              (g.g_norm IS NOT NULL) AS dominio_esatto,
+              d.n_golden AS n_golden_dominio
+         FROM _g_cand g
+         JOIN _p_dom p ON g.g_norm IS NULL AND p.p_norm IS NULL
+                      AND lower(trim(p.dominio)) = lower(trim(g.primary_domain))
+         JOIN _dg d ON d.dom_norm = lower(trim(g.primary_domain))""",
     """CREATE OR REPLACE TABLE pdl_match_candidates AS
        SELECT golden_id, canonical_key, trade_name, legal_name, primary_domain,
               hq_country, hq_city, hq_region, registry_country, registry_id,
               founded_date, industry, size_range, linkedin_url,
               dominio, pdl_id, nome, fondata, fascia, localita, regione, paese,
-              settore, pdl_linkedin_url, pdl_fonte, dom_norm, n_golden_dominio,
+              settore,
+              CASE WHEN linkedin_discorde_flag THEN NULL ELSE pdl_linkedin_url END
+                   AS pdl_linkedin_url,
+              pdl_fonte, dom_norm, n_golden_dominio, dominio_esatto,
+              linkedin_url_source, industry_source,
+              li_golden_migliore, settore_golden_migliore,
               CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
                    WHEN motivo_scarto IS NOT NULL THEN 'scartato'
                    ELSE 'accettato' END AS status,
@@ -362,20 +840,25 @@ _SQL_MATCH_PDL = [
                   'senza_paese_dominio_nome',
                   marca_senza_paese IS NOT NULL AND motivo_scarto IS NULL,
                   'dominio', dominio, 'pdl_id', pdl_id, 'fonte', pdl_fonte,
+                  'linkedin_discorde', linkedin_discorde_flag,
                   'guardie', json_object(
                       'piattaforma', nivult_pdl_piattaforma(dom_norm),
-                      'gia_registrato', nivult_pdl_gia_registrato(
-                          registry_country, registry_id, nome, trade_name, legal_name),
+                      'gia_registrato', nivult_pdl_gia_registrato_esteso(
+                          registry_country, registry_id, nome, trade_name, legal_name,
+                          dominio_esatto, dom_norm),
                       'ente_pubblico', nivult_pdl_ente_pubblico(dom_norm),
-                      'dominio_corrobora', nivult_pdl_corrobora(dom_norm, nome),
-                      'nome_combacia', nivult_pdl_nome_combacia(
-                          nome, trade_name, legal_name))) AS evidence
+                      'dominio_corrobora', nivult_pdl_corrobora_esteso(
+                          dom_norm, nome, trade_name, legal_name, dominio_esatto),
+                      'nome_combacia', nivult_pdl_nome_combacia_esteso(
+                          nome, trade_name, legal_name, dominio_esatto, dom_norm),
+                      'dominio_esatto', dominio_esatto)) AS evidence
          FROM (
            SELECT b.*,
                   CASE
                     WHEN nivult_pdl_piattaforma(dom_norm) THEN 'dominio_condiviso'
-                    WHEN nivult_pdl_gia_registrato(registry_country, registry_id,
-                                                   nome, trade_name, legal_name)
+                    WHEN nivult_pdl_gia_registrato_esteso(registry_country, registry_id,
+                                                          nome, trade_name, legal_name,
+                                                          dominio_esatto, dom_norm)
                          THEN 'golden_gia_registrato'
                     WHEN hq_country IS NOT NULL AND paese IS NOT NULL
                          AND upper(trim(hq_country)) <> upper(trim(paese))
@@ -385,12 +868,29 @@ _SQL_MATCH_PDL = [
                                   WHERE dm.golden_id = b.golden_id
                                     AND nivult_pdl_ente_pubblico(dm.dominio))
                          THEN 'entita_non_ordinaria'
-                    WHEN NOT nivult_pdl_corrobora(dom_norm, nome)
+                    WHEN NOT nivult_pdl_corrobora_esteso(dom_norm, nome, trade_name,
+                                                         legal_name, dominio_esatto)
                          THEN 'dominio_non_corrobora'
                     WHEN (trade_name IS NOT NULL OR legal_name IS NOT NULL)
-                         AND NOT nivult_pdl_nome_combacia(nome, trade_name, legal_name)
+                         AND NOT nivult_pdl_nome_combacia_esteso(
+                                 nome, trade_name, legal_name, dominio_esatto, dom_norm)
                          THEN 'nome_attuale_non_corrobora'
+                    WHEN nivult_pdl_settore_incompatibile(
+                             settore_golden_migliore, settore_fonte_migliore, settore,
+                             (hq_country IS NOT NULL AND paese IS NOT NULL
+                              AND upper(trim(hq_country)) <> upper(trim(paese))),
+                             nivult_pdl_linkedin_discorde(
+                                 li_golden_migliore, li_fonte_migliore, pdl_linkedin_url))
+                         THEN 'settore_incompatibile'
                   END AS motivo_scarto,
+                  -- conflitto LinkedIn col Golden (fonte migliore): non e'
+                  -- uno scarto — il record resta ammesso ma il campo
+                  -- LinkedIn di PDL si esclude (variante prudente della
+                  -- decisione 2: nel mini-campione ~85-90% dei conflitti
+                  -- erano la STESSA azienda, mai buttare il record intero)
+                  nivult_pdl_linkedin_discorde(
+                      li_golden_migliore, li_fonte_migliore, pdl_linkedin_url
+                  ) AS linkedin_discorde_flag,
                   -- Golden senza paese: contrassegno sull'accettato, NON uno
                   -- scarto (ci arrivano solo i match che hanno gia' passato
                   -- tutte le guardie, dominio-nome compreso).

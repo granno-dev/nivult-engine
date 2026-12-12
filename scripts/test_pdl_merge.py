@@ -36,7 +36,8 @@ GOLDEN_COLS = (
     "golden_id", "canonical_key", "entity_kind", "trade_name", "legal_name",
     "primary_domain", "hq_country", "hq_region", "hq_city", "lei",
     "registry_country", "registry_id", "founded_date", "industry",
-    "size_range", "linkedin_url",
+    "size_range", "linkedin_url", "linkedin_url_source", "industry_source",
+    "industry_ats", "linkedin_url_ats",
 )
 PDL_COLS = (
     "dominio", "pdl_id", "nome", "fondata", "fascia", "localita", "regione",
@@ -53,15 +54,21 @@ def _scrivi_csv(percorso: Path, colonne: tuple[str, ...], righe: list[tuple]) ->
 
 def _golden(gid: str, dominio: str, trade: str | None = None,
             paese: str | None = "IT", reg: tuple[str | None, str | None] = (None, None),
-            kind: str = "company") -> tuple:
+            kind: str = "company", industry: str | None = None,
+            li: str | None = None, li_source: str | None = None,
+            industry_source: str | None = None,
+            industry_ats: str | None = None) -> tuple:
     rc, ri = reg
     return (gid, f"domain:{dominio}", kind, trade, trade, dominio, paese,
-            None, None, None, rc, ri, None, None, None, None)
+            None, None, None, rc, ri, None, industry,
+            None, li, li_source, industry_source, industry_ats, None)
 
 
-def _pdl(dominio: str, nome: str, paese: str | None = "IT") -> tuple:
+def _pdl(dominio: str, nome: str, paese: str | None = "IT",
+         settore: str | None = None, linkedin: str | None = None) -> tuple:
     return (dominio, f"pdl-{dominio}", nome, None, None, None, None,
-            paese, None, None, None, pdl_merge.FONTE, "2026-12-11T00:00:00+00:00")
+            paese, None, settore, linkedin, pdl_merge.FONTE,
+            "2026-12-11T00:00:00+00:00")
 
 
 @pytest.fixture
@@ -271,8 +278,7 @@ def test_psl_bank_in_riconosciuto():
     assert inspect_domain("hdfc.bank.in").domain == "hdfc.bank.in"
 
 
-def test_psl_bank_in_stato_attuale_documentato():
-    # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
+def test_psl_bank_in_stato_attuale_documentato():    # documenta il comportamento attuale (bug noto, vedi test xfail sopra):
     # oggi hdfc.bank.in collassa su bank.in, suffisso condiviso -> denylist.
     # Idem x.fin.in -> fin.in (suffissi pubblici RBI non ancora nella PSL
     # bundled di tldextract): intercettato dalla denylist come bank.in
@@ -280,6 +286,248 @@ def test_psl_bank_in_stato_attuale_documentato():
     assert pdl_merge.dominio_piattaforma("hdfc.bank.in") is True
     assert inspect_domain("x.fin.in").domain == "fin.in"
     assert pdl_merge.dominio_piattaforma("x.fin.in") is True
+
+
+def test_forme_normalizzate_nome():
+    # compatto [a-z0-9]: spazi/punteggiatura non contano
+    assert gleif_merge.compatto_nome("Corebridge Solutions") == "corebridgesolutions"
+    assert gleif_merge.compatto_nome("Corebridgesolutions") == "corebridgesolutions"
+    assert gleif_merge.compatto_nome("Talent(h)ify Group AB") == "talenthifygroupab"
+    # suffissi marketing dopo | o ' - ' e parentesi decorative
+    assert gleif_merge.nome_senza_suffissi_estesi("Uniphar | Medical") == "Uniphar "
+    assert gleif_merge.nome_senza_suffissi_estesi("Talent(h)ify Group AB") == "Talentify Group AB"
+    assert gleif_merge.nome_senza_suffissi_estesi("The Oz | Agence") == "The Oz "
+    # segnaposto ATS
+    assert gleif_merge.nome_ats_segnaposto("iCIMS Careers Portal") is True
+    assert gleif_merge.nome_ats_segnaposto("Careers Bestmsls") is True
+    assert gleif_merge.nome_ats_segnaposto("Workday Careers") is True
+    assert gleif_merge.nome_ats_segnaposto("Sistemaaccount") is False
+    assert gleif_merge.nome_ats_segnaposto("Ferrero") is False
+    assert gleif_merge.nome_ats_segnaposto(None) is False
+
+
+def test_guardia_decisione3_forme_compatte(con_banco):
+    # dominio eTLD+1 gia' esatto: «corebridgesolutions» = «corebridge solutions»
+    con = con_banco(
+        [_golden("g-core", "corebridgesolutions.com", trade="Corebridge Solutions",
+                 paese="US")],
+        [_pdl("corebridgesolutions.com", "Corebridgesolutions", paese="US")])
+    assert _esiti(con)["g-core"] == ("accettato", None)
+    con.close()
+    # sigla coerente col dominio: hp-iq (trattino non spezza) + nome Hpiq
+    con = con_banco(
+        [_golden("g-hpiq", "hp-iq.com", trade="Hpiq", paese="US")],
+        [_pdl("hp-iq.com", "hp iq", paese="US")])
+    assert _esiti(con)["g-hpiq"] == ("accettato", None)
+    con.close()
+    # bkr: nome compatto == SLD, l'altro nome ha prefisso legale
+    con = con_banco(
+        [_golden("g-bkr", "bkr.nl", trade="Stichting BKR", paese="NL")],
+        [_pdl("bkr.nl", "bkr", paese="NL")])
+    assert _esiti(con)["g-bkr"] == ("accettato", None)
+    con.close()
+    # slug schiacciato su un lato: Sistemaaccount ↔ sistema.bio (prefisso >= 6)
+    con = con_banco(
+        [_golden("g-sistema", "sistema.bio", trade="Sistemaaccount", paese="MX")],
+        [_pdl("sistema.bio", "sistema.bio", paese="MX")])
+    assert _esiti(con)["g-sistema"] == ("accettato", None)
+    con.close()
+    # decorazioni e forma giuridica: talent(h)ify group ab ↔ Talentify
+    con = con_banco(
+        [_golden("g-talent", "talentify.se", trade="Talentify", paese="SE")],
+        [_pdl("talentify.se", "talent(h)ify group ab", paese="SE")])
+    assert _esiti(con)["g-talent"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_decisione3_segnaposto_ats(con_banco):
+    # golden con nome segnaposto ATS: nome assente, non discordante
+    con = con_banco(
+        [_golden("g-redcap", "redcap.ge", trade="iCIMS Careers Portal", paese="GE")],
+        [_pdl("redcap.ge", "Redcap Logistics", paese="GE")])
+    assert _esiti(con)["g-redcap"] == ("accettato", None)
+    con.close()
+    # slug «Careers X» su dominio esatto: anche un nome PDL sporco della
+    # capogruppo non fa scattare le guardie 4/5
+    con = con_banco(
+        [_golden("g-best", "bestmsls.com", trade="Careers Bestmsls", paese="US")],
+        [_pdl("bestmsls.com", "uniphar | medical", paese="US")])
+    assert _esiti(con)["g-best"] == ("accettato", None)
+    con.close()
+    # nome PDL segnaposto: vale come assente
+    con = con_banco(
+        [_golden("g-wit", "wittysw.com", trade="Witty Software", paese="US")],
+        [_pdl("wittysw.com", "Greenhouse Careers Portal", paese="US")])
+    assert _esiti(con)["g-wit"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_decisione3_resta_stretta(con_banco):
+    # ex ragione sociale su dominio esatto: NON ammesso (le forme nuove non
+    # devono abbassare la guardia 5: nessuna forma compatta in comune)
+    con = con_banco(
+        [_golden("g-rin", "alpha.com", trade="Gamma Systems", paese="US")],
+        [_pdl("alpha.com", "Alpha Industries", paese="US")])
+    assert _esiti(con)["g-rin"] == ("scartato", "nome_attuale_non_corrobora")
+    con.close()
+    # fuori dal caso «dominio esatto» (flag falso) le UDF estese applicano le
+    # regole STRETTE: la forma compatta non basta
+    assert pdl_merge._nome_combacia_esteso_udf(
+        "Corebridgesolutions", "Corebridge Solutions", None, False, "x.example") is False
+    assert pdl_merge._nome_combacia_esteso_udf(
+        "Corebridgesolutions", "Corebridge Solutions", None, True,
+        "corebridgesolutions.com") is True
+    assert pdl_merge._corrobora_esteso_udf(
+        "hp-iq.com", "hp iq", "Hpiq", None, False) is False
+    assert pdl_merge._corrobora_esteso_udf(
+        "hp-iq.com", "hp iq", "Hpiq", None, True) is True
+    # azienda diversa, stesso dominio esatto, nomi che non parlano: passa
+    # il nome (il caso addup.com lo fermano le guardie anti-conflitto Parte 3)
+    con = con_banco(
+        [_golden("g-addup", "addup.com", trade="Addup", paese=None)],
+        [_pdl("addup.com", "addup", paese=None)])
+    esito = _esiti(con)["g-addup"]
+    assert esito[0] == "accettato" and esito[1] == "senza_paese_dominio_nome"
+    con.close()
+
+
+def test_norma_linkedin_guardia():
+    n = pdl_merge.norma_linkedin_guardia
+    assert n("https://www.linkedin.com/company/acme") == ("company", "acme")
+    assert n("http://linkedin.com/company/acme/") == ("company", "acme")
+    assert n("WWW.LINKEDIN.COM/COMPANY/ACME") == ("company", "acme")
+    assert n("https://uk.linkedin.com/company/acme?trk=foo") == ("company", "acme")
+    assert n("linkedin.com/company/acme?param=1#frag") == ("company", "acme")
+    # /company/ vs /school/ vs /showcase/: pagine diverse a parita' di slug
+    assert n("https://www.linkedin.com/school/acme") == ("school", "acme")
+    assert n("https://www.linkedin.com/showcase/acme") == ("showcase", "acme")
+    # id numerico vs slug: slug diversi
+    assert n("https://www.linkedin.com/company/123456") == ("company", "123456")
+    # non-pagina-azienda / non-linkedin
+    assert n("https://www.linkedin.com/in/persona") is None
+    assert n("https://example.com/company/acme") is None
+    assert n(None) is None
+    assert n("") is None
+
+
+def test_guardia_linkedin_discorde_solo_campo(con_banco):
+    # golden con slug da fonte migliore (ats) diverso da quello PDL: il
+    # record resta ammesso, il campo LinkedIn di PDL si esclude (NULL)
+    con = con_banco(
+        [_golden("g-acme", "acme.com", trade="Acme Srl",
+                 li="https://www.linkedin.com/company/acme", li_source="ats")],
+        [_pdl("acme.com", "Acme", settore="computer software",
+              linkedin="https://www.linkedin.com/company/acme-renamed")])
+    pdl_merge.esegui_match(con)
+    stato, motivo, li, ev = con.execute(
+        "SELECT status, motivo, pdl_linkedin_url, evidence "
+        "FROM pdl_match_candidates WHERE golden_id = 'g-acme'").fetchone()
+    assert (stato, motivo) == ("accettato", None)
+    assert li is None
+    assert json.loads(ev)["linkedin_discorde"] is True
+    con.close()
+
+
+def test_guardia_linkedin_concordante(con_banco):
+    # differenze solo di forma (schema/www/caso/slash/param): NON conflitto
+    con = con_banco(
+        [_golden("g-acme", "acme.com", trade="Acme Srl",
+                 li="https://www.linkedin.com/company/acme", li_source="site")],
+        [_pdl("acme.com", "Acme", linkedin="http://linkedin.com/COMPANY/acme/?x=1")])
+    pdl_merge.esegui_match(con)
+    stato, li, ev = con.execute(
+        "SELECT status, pdl_linkedin_url, evidence "
+        "FROM pdl_match_candidates WHERE golden_id = 'g-acme'").fetchone()
+    assert stato == "accettato" and li is not None
+    assert json.loads(ev)["linkedin_discorde"] is False
+    con.close()
+    # golden senza slug migliore (fonte pdl o assente): niente conflitto
+    assert pdl_merge.linkedin_discorde(
+        "https://www.linkedin.com/company/a", "pdl",
+        "https://www.linkedin.com/company/b") is False
+    assert pdl_merge.linkedin_discorde(
+        "https://www.linkedin.com/company/a", None,
+        "https://www.linkedin.com/company/b") is False
+
+
+def test_guardia_settore_incompatibile_addup(con_banco):
+    # il caso addup.com: il Golden LIVE e' gia' contaminato (industry
+    # 'financial services' con fonte 'pdl' — il flusso live l'ha scritto);
+    # l'ancora pre-PDL e' il tenant ATS ('engineering, technical studies').
+    # Coppia dichiarata incompatibile finanza/manifattura: blocco.
+    con = con_banco(
+        [_golden("g-addup", "addup.com", trade="Addup", paese=None,
+                 industry="Financial Services", industry_source="pdl",
+                 industry_ats="Engineering, Technical Studies")],
+        [_pdl("addup.com", "addup", paese=None, settore="Financial Services")])
+    assert _esiti(con)["g-addup"] == ("scartato", "settore_incompatibile")
+    con.close()
+    # senza l'ancora ATS (tenant muto) e con fonte 'pdl': niente blocco —
+    # non c'e' un valore migliore da difendere
+    con = con_banco(
+        [_golden("g-addup2", "addup.com", trade="Addup", paese=None,
+                 industry="Financial Services", industry_source="pdl")],
+        [_pdl("addup.com", "addup", paese=None, settore="Financial Services")])
+    assert _esiti(con)["g-addup2"][0] == "accettato"
+    con.close()
+
+
+def test_guardia_settore_combinato_e_perimetro(con_banco):
+    # macro diverse MA coppia non dichiarata: niente blocco da sola...
+    con = con_banco(
+        [_golden("g-sw", "swco.com", trade="Sw Co",
+                 industry="Computer Software", industry_source="site")],
+        [_pdl("swco.com", "Sw Co", settore="Hospitality")])
+    assert _esiti(con)["g-sw"] == ("accettato", None)
+    con.close()
+    # ...ma COMBINATA col conflitto LinkedIn: blocco
+    con = con_banco(
+        [_golden("g-sw2", "swco.com", trade="Sw Co",
+                 industry="Computer Software", industry_source="site",
+                 li="https://www.linkedin.com/company/sw-co", li_source="site")],
+        [_pdl("swco.com", "Sw Co", settore="Hospitality",
+              linkedin="https://www.linkedin.com/company/altro")])
+    assert _esiti(con)["g-sw2"] == ("scartato", "settore_incompatibile")
+    con.close()
+    # etichetta non mappata (es. 'wine and spirits' lo e', ma 'astrologia'
+    # no): nessun blocco nemmeno con LinkedIn discorde
+    con = con_banco(
+        [_golden("g-nn", "nnco.com", trade="Nn Co",
+                 industry="Computer Software", industry_source="site",
+                 li="https://www.linkedin.com/company/nn", li_source="site")],
+        [_pdl("nnco.com", "Nn Co", settore="Astrology Services",
+              linkedin="https://www.linkedin.com/company/altro")])
+    assert _esiti(con)["g-nn"] == ("accettato", None)
+    con.close()
+    # settore Golden gia' da PDL (stessa fonte): nessun conflitto
+    con = con_banco(
+        [_golden("g-pp", "ppco.com", trade="Pp Co",
+                 industry="Computer Software", industry_source="pdl")],
+        [_pdl("ppco.com", "Pp Co", settore="Financial Services")])
+    assert _esiti(con)["g-pp"] == ("accettato", None)
+    con.close()
+    # macro uguali: niente blocco
+    con = con_banco(
+        [_golden("g-same", "sameco.com", trade="Same Co",
+                 industry="Staffing And Recruiting", industry_source="site")],
+        [_pdl("sameco.com", "Same Co", settore="Human Resources")])
+    assert _esiti(con)["g-same"] == ("accettato", None)
+    con.close()
+
+
+def test_macro_settore_mappa():
+    assert pdl_merge.macro_settore("Financial Services") == "finanza"
+    assert pdl_merge.macro_settore("financial  services ") == "finanza"
+    assert pdl_merge.macro_settore("Mechanical Or Industrial Engineering") == "manifattura"
+    assert pdl_merge.macro_settore("Hospital & Health Care") == "sanita"
+    assert pdl_merge.macro_settore("Information Technology And Services") == "software_it"
+    assert pdl_merge.macro_settore("Astrology Services") is None
+    assert pdl_merge.macro_settore(None) is None
+    # la lista delle incompatibilita' e' corta e contiene il caso broker
+    assert frozenset(("finanza", "manifattura")) in pdl_merge.COPPIE_MACRO_INCOMPATIBILI
+    assert frozenset(("finanza", "sanita")) not in pdl_merge.COPPIE_MACRO_INCOMPATIBILI
+    assert frozenset(("software_it", "manifattura")) not in pdl_merge.COPPIE_MACRO_INCOMPATIBILI
+    assert len(pdl_merge.MACRO_SETTORI) == 12
 
 
 def test_campione_gruppo_senza_paese(con_banco, tmp_path):
@@ -297,6 +545,112 @@ def test_campione_gruppo_senza_paese(con_banco, tmp_path):
     assert risultato["copertura"]["senza_paese"] == 25
     strati = [c["strato"] for c in risultato["campione"]]
     assert strati.count("D-senza_paese") == 20
+
+
+# La forma originale della join _base (OR sulla UDF nivult_company_domain):
+# reference semantica del test di equivalenza. Il 12/12/2026 questa forma su
+# DuckDB sceglieva un BLOCKWISE_NL_JOIN (65 mld di coppie, UDF rivalutata
+# nel loop): e' stata sostituita dalle due hash join su domini normalizzati
+# precomputati (_p_dom/_g_cand + UNION ALL), senza alcun cambio semantico.
+_SQL_BASE_STORICO = """
+CREATE OR REPLACE TEMP TABLE _base_storico AS
+   SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
+          g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
+          g.registry_country, g.registry_id, g.founded_date,
+          g.industry, g.size_range, g.linkedin_url,
+          p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
+          p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
+          p.fonte AS pdl_fonte,
+          coalesce(nivult_company_domain(g.primary_domain),
+                   lower(trim(g.primary_domain))) AS dom_norm,
+          d.n_golden AS n_golden_dominio
+     FROM golden_snapshot g
+     JOIN aziende_pdl p
+       ON nivult_company_domain(p.dominio) = nivult_company_domain(g.primary_domain)
+       OR (nivult_company_domain(p.dominio) IS NULL
+           AND nivult_company_domain(g.primary_domain) IS NULL
+           AND lower(trim(p.dominio)) = lower(trim(g.primary_domain)))
+     JOIN _dg d ON d.dom_norm = coalesce(nivult_company_domain(g.primary_domain),
+                                         lower(trim(g.primary_domain)))
+    WHERE g.entity_kind = 'company'
+      AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''
+"""
+
+# colonne dell'antenna confrontate fra forma storica e forma hash-join
+_COLONNE_BASE = (
+    "golden_id", "canonical_key", "trade_name", "legal_name", "primary_domain",
+    "hq_country", "hq_city", "hq_region", "registry_country", "registry_id",
+    "founded_date", "industry", "size_range", "linkedin_url",
+    "dominio", "pdl_id", "nome", "fondata", "fascia", "localita", "regione",
+    "paese", "settore", "pdl_linkedin_url", "pdl_fonte", "dom_norm",
+    "n_golden_dominio",
+)
+
+
+def test_base_hash_join_equivalente_storico(con_banco):
+    # edge case: eTLD+1 esatto (anche fra www e bare), normalizzazione NULL
+    # da entrambi i lati su dominio grezzo, dominio pdl non normalizzabile
+    # contro golden normalizzato (NO match), golden con primary_domain vuoto
+    # (fuori perimetro), golden non-company (fuori perimetro), due golden
+    # sullo stesso dominio (conflitto N:1, n_golden=2 su ogni riga).
+    golden = [
+        _golden("g-acme", "acme.com", trade="Acme Srl"),                      # match eTLD+1
+        _golden("g-www", "www.base.com", trade="Base Spa"),                   # norm == base.com
+        _golden("g-raw", "mail", trade="Mail Box", paese="US"),               # NULL+NULL grezzo
+        _golden("g-vuoto", "", trade="Vuoto Spa"),                            # fuori perimetro
+        _golden("g-kind", "kind.com", trade="Kind", kind="unresolved"),       # fuori perimetro
+        _golden("g-n1a", "shared.com", trade="Shared One"),
+        _golden("g-n1b", "shared.com", trade="Shared Two"),
+        _golden("g-nonnorm", "nonnorm.com", trade="Nonnorm"),                 # nessun match pdl
+        _golden("g-noreg", "reg-only.com", trade="Reg Only"),                 # nessun match pdl
+    ]
+    pdl = [
+        _pdl("acme.com", "Acme"),                                             # esatto
+        _pdl("www.acme.com", "Acme WWW"),                                     # stesso eTLD+1 (2 righe)
+        _pdl("base.com", "Base"),                                             # esatto con www golden
+        _pdl("mail", "Mail"),                                                 # NULL+NULL grezzo
+        _pdl("kind.com", "Kind"),                                             # golden non-company: no
+        _pdl("shared.com", "Shared"),                                         # N:1
+        _pdl("nonnorm", "Nonnorm Squared"),                                   # pdl non normalizzabile
+        _pdl("reg-only.com", "Reg"),                                          # match normale
+    ]
+    con = con_banco(golden, pdl)
+    con.execute(pdl_merge._SQL_MATCH_PDL[0])   # _dg
+    con.execute(_SQL_BASE_STORICO)
+    con.execute(pdl_merge._SQL_MATCH_PDL[1])   # _p_dom
+    con.execute(pdl_merge._SQL_MATCH_PDL[2])   # _g_cand
+    con.execute(pdl_merge._SQL_MATCH_PDL[3])   # _base (hash join)
+    colonne = ", ".join(_COLONNE_BASE)
+    verso_1 = con.execute(
+        f"SELECT count(*) FROM (SELECT {colonne} FROM _base EXCEPT ALL "
+        f"SELECT {colonne} FROM _base_storico)").fetchone()[0]
+    verso_2 = con.execute(
+        f"SELECT count(*) FROM (SELECT {colonne} FROM _base_storico EXCEPT ALL "
+        f"SELECT {colonne} FROM _base)").fetchone()[0]
+    n_nuovo = con.execute("SELECT count(*) FROM _base").fetchone()[0]
+    n_storico = con.execute("SELECT count(*) FROM _base_storico").fetchone()[0]
+    assert n_nuovo == n_storico > 0
+    assert verso_1 == 0 and verso_2 == 0
+    # i candidati attesi ci sono tutti e il flag dominio_esatto e' coerente
+    attese = {("g-acme", "acme.com"), ("g-acme", "www.acme.com"),
+              ("g-www", "base.com"), ("g-raw", "mail"),
+              ("g-n1a", "shared.com"), ("g-n1b", "shared.com"),
+              ("g-noreg", "reg-only.com")}
+    ottenute = set(con.execute("SELECT golden_id, dominio FROM _base").fetchall())
+    assert attese <= ottenute
+    assert ("g-kind", "kind.com") not in ottenute
+    assert ("g-vuoto", None) not in ottenute
+    # dominio_esatto: vero sul ramo eTLD+1, falso sul ramo dominio grezzo
+    assert con.execute(
+        "SELECT count(*) FROM _base WHERE NOT dominio_esatto AND dominio <> 'mail'"
+    ).fetchone()[0] == 0
+    assert con.execute(
+        "SELECT count(*) FROM _base WHERE dominio = 'mail' AND dominio_esatto"
+    ).fetchone()[0] == 0
+    assert con.execute(
+        "SELECT bool_and(n_golden_dominio = 2) FROM _base WHERE dominio = 'shared.com'"
+    ).fetchone()[0]
+    con.close()
 
 
 def test_end_to_end_dry_run(con_banco, tmp_path):

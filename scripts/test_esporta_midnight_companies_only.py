@@ -138,7 +138,7 @@ def _run_companies_only(monkeypatch, tmp_path, with_index, prepared=False):
         wp13._write_jsonl(
             Path(esporta.CARTELLA) / "aliases.jsonl.gz", projection["aliases"])
         return ({"golden_companies": "golden.jsonl.gz", "aliases": "aliases.jsonl.gz"},
-                projection["summary"], projection["coverage_shadow"])
+                projection["summary"], projection["coverage_shadow"], set())
     monkeypatch.setattr(esporta, "proiezione_shadow", fake_projection)
 
     assert esporta.companies_only("test") == 6
