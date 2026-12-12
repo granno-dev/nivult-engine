@@ -326,10 +326,17 @@ def item_impresa(p31: Any) -> bool:
 
 def item_non_impresa_lei(p31: Any) -> bool:
     """Controllo negativo della chiave LEI: il LEI esatto e' gia' identita'
-    di entita' legale; si respinge e si segnala solo se l'item e'
-    dichiaratamente persona/luogo/opera/prodotto (P31 diretta, no chiusura:
-    una sottoclasse non elencata non si tocca). Atteso ~0 casi sui 721."""
-    return bool(_qid_p31(p31) & P31_LEI_ESCLUSI)
+    di entita' legale; si respinge e si segnala solo se l'item NON e'
+    un'organizzazione AFFATTO: ha una classe esclusa (persona/luogo/opera/
+    prodotto) e NESSUNA classe impresa in chiusura. Cosi' le aziende che
+    portano ANCHE una classe brand/software (Husqvarna Group enterprise+
+    brand, Zuora business+software, trovate col controllo del 12/12) NON
+    vengono respinte: sono imprese con classi extra, non item-di-prodotto.
+    Atteso ~0 casi sui 721: chi ha un LEI e' quasi sempre un'entita'."""
+    qids = _qid_p31(p31)
+    if not qids or not (qids & P31_LEI_ESCLUSI):
+        return False
+    return not bool(_chiusura_p31(qids) & P31_AMMESI_IMPRESA)
 
 
 # ── guardie (funzioni pure: le stesse che DuckDB registra come UDF) ──

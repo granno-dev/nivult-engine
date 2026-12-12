@@ -267,13 +267,21 @@ def test_guardia_item_senza_p31_escluso_sul_dominio(con_banco):
 
 
 def test_controllo_negativo_lei(con_banco):
-    # sulla chiave LEI il controllo e' solo negativo (persona/luogo/opera):
-    # il LEI esatto resta identita' certa per una normale impresa
+    # sulla chiave LEI il controllo e' solo negativo: si respinge l'item
+    # che NON e' un'impresa affatto (persona/luogo/opera/prodotto SOLI) —
+    # le aziende con classi extra (Husqvarna: enterprise+brand; Zuora:
+    # business+software) restano accettate: identita' certa del LEI
     assert wikidata_merge.item_non_impresa_lei("Q5") is True
     assert wikidata_merge.item_non_impresa_lei("Q2221906") is True
+    assert wikidata_merge.item_non_impresa_lei("Q431289") is True
     assert wikidata_merge.item_non_impresa_lei("Q783794") is False
     assert wikidata_merge.item_non_impresa_lei("Q14350") is False  # no chiusura
     assert wikidata_merge.item_non_impresa_lei(None) is False
+    # caso reale 12/12: item impresa che porta ANCHE una classe esclusa
+    wikidata_merge.imposta_classe_impresa(
+        {"Q6881511": {"Q6881511", "Q783794"}})
+    assert wikidata_merge.item_non_impresa_lei("Q6881511;Q431289;Q4830453") is False
+    wikidata_merge.imposta_classe_impresa(None)
     con = con_banco(
         [_golden("g1", "acme.com", trade="Acme Srl", lei=LEI_GOLDEN)],
         [_wd("Q1", lei=LEI_GOLDEN)])
