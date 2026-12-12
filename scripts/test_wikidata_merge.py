@@ -406,6 +406,49 @@ def test_guardia_nome_attuale_non_corrobora(con_banco):
     con.close()
 
 
+def test_nomi_schiacciati_accettati_decisione3_pdl(con_banco):
+    # la lezione del gruppo D della prova a secco 12/12 (8 falsi rifiuti
+    # conservativi): nomi schiacciati «Pure Storage» <-> purestorage,
+    # «Aimo Park» <-> aimopark, «The State News» <-> statenews. Le forme
+    # compatte sono quelle PDL (decisione 3, merge del ramo pdl-preparazione
+    # 14a4b53): RIUSATE, non riscritte; attive perche' il dominio eTLD+1
+    # coincide gia' esattamente (e' la chiave di match)
+    casi = [
+        ("purestorage.com", "Pure Storage", "purestorage"),
+        ("aimopark.com", "Aimo Park", "aimopark"),
+        ("statenews.com", "The State News", "statenews"),
+        ("jellybelly.com", "Jelly Belly", "jellybelly"),
+        ("researchtrianglehighschool.com", "Research Triangle High School",
+         "researchtrianglehighschool"),
+    ]
+    golden = [_golden(f"g-{i}", d, trade=t, paese="US")
+              for i, (d, _n, t) in enumerate(casi)]
+    candidati = [_wd(f"Q{i}", sito=f"https://{d}", nome=n, paese="US")
+                 for i, (d, n, _t) in enumerate(casi)]
+    esiti = _esiti(con_banco(golden, candidati))
+    assert all(esiti[f"g-{i}/Q{i}"] == ("accettato", None)
+               for i in range(len(casi)))
+
+
+def test_forme_compatte_sono_quelle_pdl():
+    # la parita' e' sulle FUNZIONI PDL, non su copie: i wrapper wikidata
+    # delegano ai `_*_esteso_udf` di pdl_merge (decisione 3, merge 14a4b53)
+    import inspect
+    assert "pdl_merge" in inspect.getsource(
+        wikidata_merge._nome_combacia_esteso_wd)
+    assert "pdl_merge" in inspect.getsource(
+        wikidata_merge._corrobora_esteso_wd)
+    assert "pdl_merge" in inspect.getsource(
+        wikidata_merge._gia_registrato_esteso_wd)
+    assert wikidata_merge._nome_combacia_esteso_wd(
+        "Pure Storage", "purestorage", None, True, "purestorage.com") is True
+    assert wikidata_merge._corrobora_esteso_wd(
+        "purestorage.com", "Pure Storage", "purestorage", None, True) is True
+    # dominio NON esatto: niente forme compatte (soglie non abbassate)
+    assert wikidata_merge._nome_combacia_esteso_wd(
+        "Pure Storage", "Other Co", None, False, "unrelated.example.com") is False
+
+
 def test_ordine_guardie_primo_scatto(con_banco):
     # viola paese E nome attuale: vince la prima nella catena (paese)
     con = con_banco(

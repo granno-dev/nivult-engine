@@ -325,22 +325,42 @@ def lei_non_coincide(lei_golden: Any, lei_item: Any) -> bool:
 
 
 def dominio_corrobora_nome_wd(dominio: Any, nome_item: Any) -> bool:
-    """Guardia 6: la SLD del dominio «parla» col nome item (stessa funzione
-    e soglie GLEIF; token generici non valgono come prova)."""
-    tokens = gleif_merge.tokens_nome_agganciato(
-        gleif_bulk.norm_nome_gleif(str(nome_item or "")))
-    sld = gleif_merge.etichetta_sld_dominio(dominio)
-    return bool(sld) and gleif_merge.dominio_corrobora_nome(sld, tokens)
+    """Guardia 6 (forma base): la SLD del dominio «parla» col nome item
+    (stessa funzione e soglie GLEIF; token generici non valgono come prova).
+    Nel match vale la variante estesa `_corrobora_esteso_wd` (decisione 3
+    PDL: forme compatte quando il dominio eTLD+1 coincide esattamente)."""
+    return pdl_merge.dominio_corrobora_nome_pdl(dominio, nome_item)
+
+
+def _corrobora_esteso_wd(dominio: Any, nome_item: Any, trade_name: Any,
+                         legal_name: Any, dominio_esatto: Any) -> bool:
+    # RIUSA pdl_merge (decisione 3, 12/12/2026): niente copia — la parita'
+    # e' testata in test_gleif_pdl_parita_funzioni_condivise
+    return pdl_merge._corrobora_esteso_udf(
+        dominio, nome_item, trade_name, legal_name, dominio_esatto)
+
+
+def _nome_combacia_esteso_wd(nome_item: Any, trade_name: Any, legal_name: Any,
+                             dominio_esatto: Any, dom_norm: Any) -> bool:
+    # RIUSA pdl_merge (decisione 3): «Pure Storage» <-> purestorage ecc.
+    return pdl_merge._nome_combacia_esteso_udf(
+        nome_item, trade_name, legal_name, dominio_esatto, dom_norm)
+
+
+def _gia_registrato_esteso_wd(registry_country: Any, registry_id: Any,
+                              nome_item: Any, trade_name: Any,
+                              legal_name: Any, dominio_esatto: Any,
+                              dom_norm: Any) -> bool:
+    # RIUSA pdl_merge (decisione 3)
+    return pdl_merge._gia_registrato_esteso_udf(
+        registry_country, registry_id, nome_item, trade_name, legal_name,
+        dominio_esatto, dom_norm)
 
 
 def _nome_combacia_3(nome_item: Any, trade_name: Any, legal_name: Any) -> bool:
+    """Forma base della guardia 7 (senza decisione 3): nome item contro i
+    nomi attuali del Golden. Nel match vale `_nome_combacia_esteso_wd`."""
     return pdl_merge.nomi_combaciano(nome_item, trade_name, legal_name)
-
-
-def _gia_registrato(registry_country: Any, registry_id: Any,
-                    nome_item: Any, trade_name: Any, legal_name: Any) -> bool:
-    return pdl_merge.golden_gia_registrato(
-        registry_country, registry_id, nome_item, trade_name, legal_name)
 
 
 def nome_monoparola(nome: Any) -> bool:
@@ -710,10 +730,12 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
         ("nivult_wd_non_impresa_lei", item_non_impresa_lei, [str], bool),
         ("nivult_wd_sito_condiviso", sito_condiviso, [str], bool),
         ("nivult_wd_lei_non_coincide", lei_non_coincide, [str] * 2, bool),
-        ("nivult_wd_gia_registrato", _gia_registrato, [str] * 5, bool),
+        ("nivult_wd_gia_registrato", _gia_registrato_esteso_wd,
+         [str] * 5 + [bool, str], bool),
         ("nivult_wd_ente_pubblico", gleif_merge._dominio_ente_pubblico, [str], bool),
-        ("nivult_wd_corrobora", dominio_corrobora_nome_wd, [str] * 2, bool),
-        ("nivult_wd_nome_combacia", _nome_combacia_3, [str] * 3, bool),
+        ("nivult_wd_corrobora", _corrobora_esteso_wd, [str] * 4 + [bool], bool),
+        ("nivult_wd_nome_combacia", _nome_combacia_esteso_wd,
+         [str] * 3 + [bool, str], bool),
         ("nivult_wd_monoparola", nome_monoparola, [str], bool),
         ("nivult_wd_cctld_paese", cctld_paese, [str], str),
     )
@@ -882,15 +904,23 @@ _SQL_MATCH_WD = [
                       'via_item_collegato', impresa_collegata,
                       'sito_condiviso', nivult_wd_sito_condiviso(sito),
                       'gia_registrato', nivult_wd_gia_registrato(
-                          registry_country, registry_id, nome, trade_name, legal_name),
+                          registry_country, registry_id, nome, trade_name,
+                          legal_name, scarti.dominio_esatto, scarti.dom_norm),
                       'ente_pubblico', nivult_wd_ente_pubblico(
                           coalesce(nivult_wd_company_domain(primary_domain),
                                    lower(trim(primary_domain)))),
-                      'dominio_corrobora', nivult_wd_corrobora(primary_domain, nome),
+                      'dominio_corrobora', nivult_wd_corrobora(
+                          primary_domain, nome, trade_name, legal_name,
+                          scarti.dominio_esatto),
                       'nome_combacia', nivult_wd_nome_combacia(
-                          nome, trade_name, legal_name))) AS evidence
+                          nome, trade_name, legal_name, scarti.dominio_esatto,
+                          scarti.dom_norm))) AS evidence
          FROM (
            SELECT b.*,
+                  (nivult_wd_company_domain(primary_domain) IS NOT NULL)
+                      AS dominio_esatto,
+                  coalesce(nivult_wd_company_domain(primary_domain),
+                           lower(trim(primary_domain))) AS dom_norm,
                   CASE
                     WHEN chiave = 'lei' AND nivult_wd_non_impresa_lei(p31)
                          THEN 'item_non_impresa'
@@ -903,7 +933,8 @@ _SQL_MATCH_WD = [
                          THEN 'sito_condiviso'
                     WHEN chiave = 'dominio'
                          AND nivult_wd_gia_registrato(registry_country, registry_id,
-                                                      nome, trade_name, legal_name)
+                                                      nome, trade_name, legal_name,
+                                                      dominio_esatto, dom_norm)
                          THEN 'golden_gia_registrato'
                     WHEN chiave = 'dominio'
                          AND hq_country IS NOT NULL AND paese IS NOT NULL
@@ -918,11 +949,15 @@ _SQL_MATCH_WD = [
                                             AND nivult_wd_ente_pubblico(dm.dominio)))
                          THEN 'entita_non_ordinaria'
                     WHEN chiave = 'dominio'
-                         AND NOT nivult_wd_corrobora(primary_domain, nome)
+                         AND NOT nivult_wd_corrobora(primary_domain, nome,
+                                                     trade_name, legal_name,
+                                                     dominio_esatto)
                          THEN 'dominio_non_corrobora'
                     WHEN chiave = 'dominio'
                          AND (trade_name IS NOT NULL OR legal_name IS NOT NULL)
-                         AND NOT nivult_wd_nome_combacia(nome, trade_name, legal_name)
+                         AND NOT nivult_wd_nome_combacia(nome, trade_name,
+                                                         legal_name,
+                                                         dominio_esatto, dom_norm)
                          THEN 'nome_attuale_non_corrobora'
                   END AS motivo
              FROM _base b
