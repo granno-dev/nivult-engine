@@ -499,3 +499,20 @@ def test_candidato_da_entita_formato_riga():
     assert c["descrizione"] == "test entity"
     # 17 chiavi: le 15 originarie + dipendenti_anno + lei_ambiguo
     assert len(c) == 17
+
+
+def test_qid_primo_formato_reale_p749_p159():
+    """P749/P159 hanno valori item (dict {'id': ...}) nel JSON reale:
+    capogruppo e sede devono uscire come QID, non None."""
+    ent = {
+        "labels": {"en": {"language": "en", "value": "Acme Subsidiary"}},
+        "claims": {
+            "P749": [_st(value={"entity-type": "item", "numeric-id": 1054692,
+                                "id": "Q1054692"})],
+            "P159": [_st(value={"entity-type": "item", "numeric-id": 84,
+                               "id": "Q84"})],
+        },
+    }
+    c = wikidata_merge.candidato_da_entita("Q2", ent)
+    assert c["capogruppo"] == "Q1054692"
+    assert c["sede"] == "Q84"

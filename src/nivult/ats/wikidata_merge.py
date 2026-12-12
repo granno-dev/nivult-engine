@@ -317,8 +317,16 @@ def _primo_valore(claims: Any, prop: str) -> str | None:
 
 
 def _qid_primo(claims: Any, prop: str) -> str | None:
-    valore = _primo_valore(claims, prop)
-    return valore if valore and valore.startswith("Q") else None
+    """Primo QID valido: nel JSON reale il valore item e' un dict con 'id'."""
+    for st in _statements(claims, prop):
+        if not _rank_valido(st):
+            continue
+        valore = _valore_st(st)
+        if isinstance(valore, dict) and str(valore.get("id") or "").startswith("Q"):
+            return str(valore["id"])
+        if isinstance(valore, str) and valore.strip().startswith("Q"):
+            return valore.strip()
+    return None
 
 
 def _qid_tutti(claims: Any, prop: str) -> str | None:
