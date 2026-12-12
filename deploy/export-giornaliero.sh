@@ -31,6 +31,16 @@ ENGINE="${NIVULT_ENGINE:-/opt/nivult/engine}"
 LOG_EXPORTA="${NIVULT_LOG_EXPORTA:-/var/log/nivult-esporta.log}"
 LOG_API_CLIENTI="${NIVULT_LOG_API_CLIENTI:-/var/log/nivult-api-clienti.log}"
 
+# PAUSA CATENA (12/12/2026): come ats-nightly.sh — con pausa attiva la catena
+# si salta qui, PRIMA di attendi-tech-sync e dell'export, con exit 0.
+. "${NIVULT_PAUSA_LIB:-$ENGINE/deploy/pausa-catena.sh}"
+if pausa_catena_attiva; then
+  printf '%s PAUSA CATENA fino a %s: salto la catena export\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(pausa_catena_iso "$(cat "$PAUSA_CATENA_FILE")")" >> "$LOG_EXPORTA"
+  exit 0
+fi
+
 cd "$ENGINE"
 
 PW=$(grep -E "^POSTGRES_PASSWORD=" /opt/nivult/.env | head -1 | cut -d= -f2-)
