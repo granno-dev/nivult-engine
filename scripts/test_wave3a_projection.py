@@ -57,10 +57,12 @@ def test_titolo_descrizione_e_dominio_ats_sono_identici_bulk_live():
 
 
 def test_corporate_e_valori_enum_invalidi_sono_identici_bulk_live():
-    r = _row(site_domain="https://www.adp.com/careers")
+    # dominio corporate non denylist: adp.com e' in _HOSTED_ATS dal 07/12
+    # (4b91476) e normalizza a None — non e' piu' un caso «corporate valido»
+    r = _row(site_domain="https://www.examplecorp.com/careers")
     r[10], r[11], r[20], r[21] = "unknown", "unknown", "unknown", "unknown"
     record = _confronta(r)
-    assert record["company_domain"] == "adp.com"
+    assert record["company_domain"] == "examplecorp.com"
     for campo in ("seniority", "remote", "employment_type", "category"):
         assert record[campo] is None
 
