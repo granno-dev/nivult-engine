@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import tempfile
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .company_resolution import (
+    WIKIDATA_MERGE_MARKER,
     domain_key,
     linkedin_url,
     normalize_lei,
@@ -21,6 +23,8 @@ from .company_resolution import (
     normalize_registry_id,
     normalize_wikidata_qid,
     stable_uuid,
+    wikidata_merge_entity_key,
+    wikidata_merge_entity_links,
 )
 
 NORMALIZATION_VERSION = "1.2.0"
@@ -518,6 +522,113 @@ def claims_from_wikidata(rows: Iterable[Mapping[str, Any]], snapshot: str | None
                 ("logo_url", row.get("logo_url"), None),
               ))
     return output
+
+
+def _evidence_mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return dict(parsed) if isinstance(parsed, Mapping) else {}
+    return {}
+
+
+def claims_from_wikidata_merge(
+    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
+) -> list[Claim]:
+    """Claim del merge Wikidata guardato (tabella wikidata_merge_values).
+
+    A differenza di `claims_from_wikidata` (canale `organizations`, agganciato
+    per dominio), l'`entity_key` e' `wikidata-merge:<golden_id>`: il build la
+    collega al Golden SOLO se quel golden_id e' ancora attivo e conserva
+    l'ancora decisa dal merge (vedi `wikidata_merge_entity_links`). Non emette
+    `primary_domain` (il sito P856 di un item agganciato per LEI puo' essere
+    un altro dominio del gruppo) ne' `size_range` (resta quella delle fonti
+    gia' presenti in SURVIVORSHIP). `hq_country` esce solo come ISO alpha-2.
+    """
+    output: list[Claim] = []
+    for row in rows:
+        golden_id = str(row.get("golden_id") or "")
+        record_id = str(row.get("qid") or "")
+        qid = normalize_wikidata_qid(record_id)
+        merge = str(row.get("merge") or WIKIDATA_MERGE_MARKER)
+        base_evidence = _evidence_mapping(row.get("evidence"))
+        base_evidence.update({
+            "merge": merge,
+            "golden_id": golden_id,
+            "chiave": row.get("chiave"),
+            "ancora": row.get("ancora"),
+            "fonte": row.get("fonte"),
+        })
+        paese = str(row.get("paese") or "").strip()
+        paese_iso = paese if re.fullmatch(r"[A-Z]{2}", paese) else None
+        if paese and not paese_iso:
+            base_evidence["paese_non_iso"] = paese
+        fondata = row.get("fondata")
+        fondata_testo = str(fondata).strip() if fondata is not None else ""
+        precisione = "year" if re.fullmatch(r"\d{4}", fondata_testo) else "day"
+        anno = row.get("dipendenti_anno")
+        if anno is not None and str(anno).strip():
+            anno = int(anno)
+        else:
+            anno = None
+        linkedin = str(row.get("linkedin") or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", linkedin):
+            linkedin = f"https://www.linkedin.com/company/{linkedin.lower()}"
+        linkedin_valido = linkedin if normalize_linkedin_slug(linkedin) else None
+        if linkedin and not linkedin_valido:
+            base_evidence["linkedin_non_valido"] = linkedin
+        entity_key = wikidata_merge_entity_key(golden_id)
+        _emit(
+            output, entity_key=entity_key, source="wikidata", record_id=record_id,
+            snapshot=snapshot or "postgres:wikidata_merge_values",
+            status="active" if qid and merge == WIKIDATA_MERGE_MARKER else "quarantined",
+            evidence=base_evidence, row=row, values=(
+                ("wikidata_qid", qid, None),
+                ("trade_name", row.get("nome"), None),
+                ("industry", row.get("settore"), None),
+                ("headcount", row.get("dipendenti"),
+                 {"scope": "group", "dipendenti_anno": anno}),
+                ("hq_country", paese_iso, {"paese_raw": paese} if paese else None),
+                ("founded_date", fondata, {"precision": precisione}),
+                ("description", row.get("descrizione"), None),
+                ("linkedin_url", linkedin_valido, None),
+            ),
+        )
+    return output
+
+
+def integra_wikidata_merge_nel_build(
+    con, path: str | Path, entities: Iterable[Any],
+    snapshot: str = "postgres:wikidata_merge_values",
+) -> tuple[dict[str, tuple[str, ...]], dict[str, Any]]:
+    """Condiviso da company_shadow (GoldenBuilder) e company_outcore: emette i
+    claim in `company_claims` e restituisce le entity_key extra per golden_id,
+    solo per i Golden attivi che conservano ancora l'ancora del merge."""
+    rows = list(iter_snapshot_rows(con, path))
+    claims = claims_from_wikidata_merge(rows, snapshot)
+    append_claims_to_duckdb(con, claims, "company_claims")
+    links, scarti = wikidata_merge_entity_links(entities, rows)
+    extra: dict[str, list[str]] = defaultdict(list)
+    for entity_key, gid in links:
+        extra[gid].append(entity_key)
+    motivi = Counter(s["motivo"] for s in scarti)
+    stats = {
+        "letti": len(rows),
+        "agganciati": len(links),
+        "claim_emessi": len(claims),
+        "scartati": len(scarti),
+        "scarti_per_motivo": dict(sorted(motivi.items())),
+        "paese_non_iso": sum(
+            1 for r in rows
+            if r.get("paese") and not re.fullmatch(r"[A-Z]{2}", str(r["paese"]).strip())
+        ),
+        "scarti_dettaglio": scarti[:50],
+    }
+    return {gid: tuple(keys) for gid, keys in extra.items()}, stats
 
 
 def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:

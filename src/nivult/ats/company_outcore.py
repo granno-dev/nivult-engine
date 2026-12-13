@@ -20,6 +20,7 @@ from .company_claims import (
     SURVIVORSHIP,
     create_domain_lookup,
     default_verification,
+    integra_wikidata_merge_nel_build,
 )
 from .company_resolution import (
     Subject,
@@ -671,7 +672,7 @@ def _insert_batches(con, sql: str, rows, batch_size: int = 5000) -> None:
     """)
 
 
-def _insert_resolution(con, resolution) -> None:
+def _insert_resolution(con, resolution, extra_entity_keys=None) -> None:
     seen = set()
     duplicates = []
     for entity in resolution.entities:
@@ -701,6 +702,16 @@ def _insert_resolution(con, resolution) -> None:
             for entity in resolution.entities for key in entity.entity_keys
         ),
     )
+    if extra_entity_keys:
+        _insert_batches(
+            con,
+            "INSERT INTO entity_map VALUES (?, ?)",
+            (
+                (key, golden_id)
+                for golden_id, keys in sorted(extra_entity_keys.items())
+                for key in keys
+            ),
+        )
     con.execute("""
         CREATE TABLE members (
           member_key VARCHAR, golden_id UUID, entity_key VARCHAR, ats_company_id UUID,
@@ -1101,7 +1112,13 @@ def run_outcore(
         resolution = _resolution(con, scope)
         if log:
             log("resolution", len(resolution.entities))
-        _insert_resolution(con, resolution)
+        wikidata_merge_stats = None
+        extra_entity_keys = None
+        if "wikidata_merge_values" in paths:
+            extra_entity_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
+                con, paths["wikidata_merge_values"], resolution.entities,
+            )
+        _insert_resolution(con, resolution, extra_entity_keys)
         del resolution
         gc.collect()
         _create_golden(con, golden_batch_size=golden_batch_size)
@@ -1111,6 +1128,8 @@ def run_outcore(
         report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
         report["input"]["claim_duplicates_removed"] = claim_duplicates_removed
         report["input"]["registro_senza_id"] = registro_senza_id
+        if wikidata_merge_stats is not None:
+            report["input"]["wikidata_merge"] = wikidata_merge_stats
         if log:
             log("report", report["input"]["claims"])
         exports = {}

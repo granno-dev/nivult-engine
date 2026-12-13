@@ -1,10 +1,12 @@
 """Merge Wikidata -> Golden Record: staging, match LEI/dominio, guardie, merge.
 
-Sprint 2 blocco Wikidata (12/12/2026), sul modello di pdl_merge/gleif_merge
+Sprint 2 blocco Wikidata (12-13/12/2026), sul modello di pdl_merge/gleif_merge
 con la stessa disciplina: DRY-RUN di default, scrittura solo con --conferma +
 --backup-file, rollback chirurgico con --annulla. ZERO scrittura su Postgres
-senza --conferma (connessione aperta read-only) e zero scrittura sulle
-tabelle del build in ogni caso.
+senza --conferma. Con --conferma scrive in UNICA transazione i candidati
+accettati (0135, audit) e i valori dell'UNICO QID scelto per Golden (0136,
+`wikidata_merge_values`), che il build shadow legge agganciando per golden_id
++ ancora decisa qui (mai un nuovo join per dominio).
 
 Fonte: Wikidata Query Service / API, licenza CC0 1.0 (pubblico dominio:
 nessuna attribuzione richiesta; la provenienza resta in `fonte`). I candidati
@@ -111,6 +113,7 @@ Fasi (default: staging -> match -> report):
     python -m nivult.ats.wikidata_merge --match
     python -m nivult.ats.wikidata_merge --report
     python -m nivult.ats.wikidata_merge --esporta-accettati
+    python -m nivult.ats.wikidata_merge --esporta-valori           # CSV offline per prova build
     python -m nivult.ats.wikidata_merge --applica                 # DRY-RUN
     python -m nivult.ats.wikidata_merge --applica --conferma --backup-file <path>
     python -m nivult.ats.wikidata_merge --annulla                 # DRY-RUN
@@ -119,24 +122,26 @@ Lettura a flusso: snapshot Golden + domini membri in UNICA transazione
 read-only verso Postgres (COPY), i candidati da file, matching in DuckDB,
 export a blocchi fetchmany: niente dataset intero in RAM.
 
-Nota di perimetro (stato di fatto, quantificato il 12/12 in
-.kimi-logs/gennaio/wikidata-preparazione-20261212.md): i claim wikidata
-che il build notturno genera oggi da `organizations` (7 righe, ferme al
-27/08) sono 13 claim su 2 entita', 0 Golden toccati — il canale esistente
-e' un rigagnolo senza guardie; questo modulo e' il quality gate sul
-perimetro vero (Golden con LEI: 547; item con P1278 su Wikidata: ~53.9k).
-Nessuna modifica al build.
+Nota di perimetro (13/12/2026): il canale storico `organizations` (7 righe,
+13 claim) resta invariato. Il canale nuovo (`wikidata_merge_values`) porta i
+valori dell'item sul Golden deciso dal merge: un solo QID per Golden (chiave
+LEI > dominio, poi piu' campi valorizzati, poi QID numerico piu' basso) e
+lista di esclusione manuale versionata (`wikidata_esclusioni.json`).
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import json
 import logging
 import os
+import re
 import resource
 import time
 import uuid
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -144,16 +149,35 @@ import duckdb
 import psycopg
 
 from nivult.ats import gleif_bulk, gleif_merge, pdl_merge
-from nivult.ats.company_resolution import normalize_lei
+from nivult.ats.company_resolution import (
+    WIKIDATA_MERGE_MARKER,
+    normalize_lei,
+    wikidata_merge_ancora,
+)
 from nivult.domain_guard import normalize_company_domain
 
 log = logging.getLogger("nivult.ats.wikidata_merge")
 
 WORKDIR_DEFAULT = "/mnt/HC_Volume_106941692/wikidata-staging"
 EXPORT_NOME = "export-accettati-wikidata.jsonl"
+VALORI_NOME = "valori-scrittura-wikidata.csv"
+ESCLUSIONI_DEFAULT = Path(__file__).with_name("wikidata_esclusioni.json")
 REPORT_NOME = "report-wikidata"
 FONTE = "Wikidata Query Service, CC0 1.0"
-MERGE_MARKER = "wikidata:merge"
+MERGE_MARKER = WIKIDATA_MERGE_MARKER
+
+# Campi dell'item contati per lo spareggio «piu' campi valorizzati» quando
+# piu' QID accettati puntano allo stesso Golden (proposta Giuseppe 13/12).
+CAMPI_ITEM = (
+    "nome", "sito", "p31", "settore", "dipendenti", "dipendenti_anno",
+    "fondata", "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
+)
+VALORI_COLONNE = (
+    "golden_id", "qid", "chiave", "ancora", "nome", "paese", "fondata",
+    "dipendenti", "dipendenti_anno", "settore", "isin", "linkedin",
+    "capogruppo", "sede", "descrizione", "sito", "p31", "n_candidati",
+    "fonte", "merge", "evidence", "aggiornato",
+)
 
 MOTIVO_LEI_NON_COINCIDE = "lei_non_coincide"
 MOTIVO_ITEM_NON_IMPRESA = "item_non_impresa"
@@ -1378,19 +1402,192 @@ def esporta_accettati(workdir: Path) -> dict:
     return meta
 
 
+# ── selezione 1 QID per Golden + lista di esclusione versionata ──────
+def carica_esclusioni(percorso: Path | None = None) -> dict[tuple[str, str], dict]:
+    path = percorso or ESCLUSIONI_DEFAULT
+    if not path.is_file():
+        if percorso is not None:
+            raise SystemExit(f"lista esclusioni non trovata: {path}")
+        return {}
+    voci = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(voci, list):
+        raise TypeError(f"lista esclusioni non valida (atteso array): {path}")
+    out: dict[tuple[str, str], dict] = {}
+    for voce in voci:
+        gid = str(uuid.UUID(str(voce["golden_id"])))
+        qid = str(voce["qid"])
+        if not re.fullmatch(r"Q[1-9][0-9]*", qid) or not str(voce.get("motivo") or "").strip():
+            raise ValueError(f"voce di esclusione incompleta/non valida: {voce}")
+        out[(gid, qid)] = dict(voce)
+    return out
+
+
+def campi_valorizzati(wd: Mapping[str, Any]) -> int:
+    return sum(1 for c in CAMPI_ITEM if wd.get(c) not in (None, "", []))
+
+
+def _chiave_ordinamento_qid(r: Mapping[str, Any]) -> tuple[int, int, int]:
+    """1) chiave LEI batte dominio; 2) piu' campi valorizzati; 3) QID numerico
+    piu' basso (deterministico, nessun pareggio possibile fra QID distinti)."""
+    return (
+        0 if r.get("chiave") == "lei" else 1,
+        -campi_valorizzati(r.get("wikidata") or {}),
+        int(str(r["qid"])[1:]),
+    )
+
+
+def seleziona_un_qid_per_golden(
+    righe: Iterable[dict], esclusioni: Mapping[tuple[str, str], dict] | None = None,
+) -> tuple[list[dict], dict[str, Any]]:
+    escl = carica_esclusioni() if esclusioni is None else esclusioni
+    per_golden: dict[str, list[dict]] = defaultdict(list)
+    esclusi: list[dict] = []
+    letti = 0
+    for r in righe:
+        letti += 1
+        gid = str(r["golden_id"])
+        qid = str(r["qid"])
+        if (gid, qid) in escl:
+            esclusi.append({
+                "golden_id": gid, "qid": qid,
+                "motivo": escl[(gid, qid)]["motivo"],
+            })
+            continue
+        per_golden[gid].append(r)
+    scelti: list[dict] = []
+    multi: list[dict] = []
+    for gid in sorted(per_golden):
+        candidati = sorted(per_golden[gid], key=_chiave_ordinamento_qid)
+        scelto = dict(candidati[0])
+        scelto["_n_candidati"] = len(candidati)
+        scelti.append(scelto)
+        if len(candidati) > 1:
+            multi.append({
+                "golden_id": gid,
+                "nome_golden": (scelto.get("golden") or {}).get("trade_name"),
+                "scelto": scelto["qid"],
+                "scartati": [c["qid"] for c in candidati[1:]],
+                "classifica": [
+                    {"qid": c["qid"], "chiave": c["chiave"],
+                     "campi_valorizzati": campi_valorizzati(c.get("wikidata") or {})}
+                    for c in candidati
+                ],
+            })
+    stats = {
+        "letti": letti,
+        "esclusi": esclusi,
+        "multi_qid": multi,
+        "abbinamenti": len(scelti),
+        "golden": len(per_golden),
+    }
+    return scelti, stats
+
+
+def riga_valore_da_export(m: Mapping[str, Any], *, aggiornato: str) -> dict[str, Any]:
+    gid = str(m["golden_id"])
+    qid = str(m["qid"])
+    if not re.fullmatch(r"Q[1-9][0-9]*", qid):
+        raise ValueError(f"QID non valido: {qid}")
+    chiave = m.get("chiave")
+    evidence = dict(m.get("evidence") or {})
+    ancora = wikidata_merge_ancora(
+        chiave, lei=evidence.get("lei_golden"),
+        dominio=(m.get("golden") or {}).get("primary_domain"),
+    )
+    if not ancora:
+        raise ValueError(f"ancora non derivabile per {gid}/{qid} (chiave={chiave})")
+    wd = m.get("wikidata") or {}
+    dip = wd.get("dipendenti")
+    anno = wd.get("dipendenti_anno")
+    evidence["n_candidati"] = int(m.get("_n_candidati") or 1)
+    if m.get("provenienza") is not None:
+        evidence["provenienza"] = m["provenienza"]
+    return {
+        "golden_id": gid,
+        "qid": qid,
+        "chiave": chiave,
+        "ancora": ancora,
+        "nome": wd.get("nome"),
+        "paese": wd.get("paese"),
+        "fondata": wd.get("fondata"),
+        "dipendenti": int(dip) if dip not in (None, "") else None,
+        "dipendenti_anno": int(anno) if anno not in (None, "") else None,
+        "settore": wd.get("settore"),
+        "isin": wd.get("isin"),
+        "linkedin": wd.get("linkedin"),
+        "capogruppo": wd.get("capogruppo"),
+        "sede": wd.get("sede"),
+        "descrizione": wd.get("descrizione"),
+        "sito": wd.get("sito"),
+        "p31": wd.get("p31"),
+        "n_candidati": int(m.get("_n_candidati") or 1),
+        "fonte": FONTE,
+        "merge": MERGE_MARKER,
+        "evidence": evidence,
+        "aggiornato": aggiornato,
+    }
+
+
+def prepara_valori_scelta(
+    righe: Iterable[dict], esclusioni: Mapping[tuple[str, str], dict] | None = None,
+    *, aggiornato: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    scelti, selezione = seleziona_un_qid_per_golden(righe, esclusioni)
+    ts = aggiornato or dt.datetime.now(dt.UTC).isoformat()
+    return [riga_valore_da_export(m, aggiornato=ts) for m in scelti], selezione
+
+
+def _itera_export(percorso: Path):
+    with percorso.open(encoding="utf-8") as f:
+        for riga in f:
+            if riga.strip():
+                yield json.loads(riga)
+
+
+def esporta_valori(workdir: Path, export_path: Path | None = None) -> dict:
+    """Materializza in CSV i valori 1-QID-per-Golden (stessa funzione usata
+    da --applica) per la prova a secco del build senza scrivere su Postgres."""
+    import hashlib
+
+    percorso = export_path or workdir / EXPORT_NOME
+    if not percorso.is_file():
+        raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
+    valori, selezione = prepara_valori_scelta(_itera_export(percorso))
+    out = workdir / VALORI_NOME
+    with out.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(VALORI_COLONNE))
+        writer.writeheader()
+        for v in valori:
+            writer.writerow({
+                **{k: ("" if v[k] is None else v[k]) for k in VALORI_COLONNE},
+                "evidence": json.dumps(v["evidence"], ensure_ascii=False, sort_keys=True),
+            })
+    meta = {
+        "file": VALORI_NOME,
+        "sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
+        **selezione,
+    }
+    (workdir / "valori-scrittura-wikidata.meta.json").write_text(
+        json.dumps(meta, indent=1, ensure_ascii=False))
+    log.info("valori scrittura wikidata: %s righe (%s esclusi, %s multi-QID)",
+             len(valori), len(selezione["esclusi"]), len(selezione["multi_qid"]))
+    return meta
+
+
 # ── merge: applica / annulla (DRY-RUN di default) ────────────────────
-_SQL_TABELLA_MERGE = """
-SELECT count(*) FROM information_schema.tables
- WHERE table_schema = 'public' AND table_name = 'wikidata_match_candidates'
+_SQL_TABELLE_MERGE = """
+SELECT to_regclass('public.wikidata_match_candidates') IS NOT NULL,
+       to_regclass('public.wikidata_merge_values') IS NOT NULL
 """
 
 
 def _verifica_schema_merge(cur) -> None:
-    cur.execute(_SQL_TABELLA_MERGE)
-    if cur.fetchone()[0] != 1:
+    cur.execute(_SQL_TABELLE_MERGE)
+    has_candidates, has_values = cur.fetchone()
+    if not has_candidates or not has_values:
         raise SystemExit(
-            "manca la tabella wikidata_match_candidates: applicare prima la "
-            "migrazione 0135 (`python -m nivult.migrate up --scope ats`)")
+            "mancano tabelle del merge Wikidata: applicare prima le migrazioni "
+            "0135 e 0136 (`python -m nivult.migrate up --scope ats`)")
 
 
 _SQL_INSERT_CANDIDATO = """
@@ -1401,60 +1598,85 @@ VALUES (%(golden_id)s, %(qid)s, %(chiave)s, %(status)s,
 ON CONFLICT (golden_id, qid) DO NOTHING
 """
 
+_SQL_INSERT_VALORE = """
+INSERT INTO wikidata_merge_values (
+    golden_id, qid, chiave, ancora, nome, paese, fondata, dipendenti,
+    dipendenti_anno, settore, isin, linkedin, capogruppo, sede, descrizione,
+    sito, p31, n_candidati, fonte, merge, evidence, aggiornato
+) VALUES (
+    %(golden_id)s, %(qid)s, %(chiave)s, %(ancora)s, %(nome)s, %(paese)s,
+    %(fondata)s, %(dipendenti)s, %(dipendenti_anno)s, %(settore)s, %(isin)s,
+    %(linkedin)s, %(capogruppo)s, %(sede)s, %(descrizione)s, %(sito)s,
+    %(p31)s, %(n_candidati)s, %(fonte)s, %(merge)s, %(evidence)s::jsonb,
+    %(aggiornato)s
+)
+"""
 
-def _itera_export(percorso: Path):
-    with percorso.open(encoding="utf-8") as f:
-        for riga in f:
-            if riga.strip():
-                yield json.loads(riga)
+
+def _lotti(valori: list[dict], batch_size: int):
+    for i in range(0, len(valori), batch_size):
+        yield valori[i:i + batch_size]
 
 
 def applica(workdir: Path, dsn: str, *, conferma: bool = False,
             backup_file: str | None = None, export_path: Path | None = None,
             batch_size: int = 5000) -> dict:
-    """DRY-RUN di default: conta cosa scriverebbe e basta. Con --conferma
-    (dopo verifica_backup + migrazione 0135) scrive i candidati accettati
-    in wikidata_match_candidates in UNICA transazione, a blocchi per non
-    tenere l'intero export in RAM."""
+    """DRY-RUN di default (nessuna connessione al DB): applica esclusioni e
+    regola 1-QID-per-Golden e conta le righe. Con --conferma (dopo
+    verifica_backup + migrazioni 0135/0136) scrive candidati e valori in
+    UNICA transazione; la riesecuzione sostituisce i valori 'wikidata:merge'
+    precedenti, cosi' un'esclusione aggiunta non lascia righe orfane."""
     if conferma:
         gleif_merge.verifica_backup(backup_file)
     percorso = export_path or workdir / EXPORT_NOME
     if not percorso.is_file():
         raise SystemExit(f"export non trovato: {percorso} — prima --esporta-accettati")
-    opzioni = None if conferma else "-c default_transaction_read_only=on"
+    valori, selezione = prepara_valori_scelta(_itera_export(percorso))
     da_scrivere: dict | None = None
     scritti: dict | None = None
     if not conferma:
-        # dry-run: conteggio dell'export, nessuna connessione al DB
-        da_scrivere = {"candidati": sum(1 for _ in _itera_export(percorso))}
+        da_scrivere = {"candidati": len(valori)}
     else:
-        with psycopg.connect(dsn, autocommit=True, options=opzioni) as con, \
-                con.cursor() as cur:
+        with psycopg.connect(dsn, autocommit=True) as con, con.cursor() as cur:
             _verifica_schema_merge(cur)
-            scritti = {"candidati": 0}
+            scritti = {"candidati": 0, "valori": 0, "valori_sostituiti": 0}
             with con.transaction():
-                lotti: list[dict] = []
-                for m in _itera_export(percorso):
-                    lotti.append({
-                        "golden_id": uuid.UUID(m["golden_id"]),
-                        "qid": m["qid"], "chiave": m["chiave"],
-                        "status": "accettato", "motivo": None,
-                        "confidence": 1.0,
-                        "evidence": json.dumps(m.get("evidence") or {},
-                                               ensure_ascii=False),
-                        "fonte": FONTE, "merge": MERGE_MARKER,
-                    })
-                    if len(lotti) >= batch_size:
-                        cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
-                        scritti["candidati"] += len(lotti)
-                        lotti = []
-                if lotti:
-                    cur.executemany(_SQL_INSERT_CANDIDATO, lotti)
-                    scritti["candidati"] += len(lotti)
+                scritti["valori_sostituiti"] = cur.execute(
+                    "DELETE FROM wikidata_merge_values WHERE merge = %s",
+                    (MERGE_MARKER,)).rowcount
+                for lotto in _lotti(valori, batch_size):
+                    cur.executemany(_SQL_INSERT_CANDIDATO, [
+                        {
+                            "golden_id": uuid.UUID(v["golden_id"]),
+                            "qid": v["qid"], "chiave": v["chiave"],
+                            "status": "accettato", "motivo": None,
+                            "confidence": 1.0,
+                            "evidence": json.dumps(
+                                v["evidence"], ensure_ascii=False),
+                            "fonte": v["fonte"], "merge": v["merge"],
+                        }
+                        for v in lotto
+                    ])
+                    scritti["candidati"] += len(lotto)
+                    cur.executemany(_SQL_INSERT_VALORE, [
+                        {**v, "golden_id": uuid.UUID(v["golden_id"]),
+                         "evidence": json.dumps(v["evidence"], ensure_ascii=False)}
+                        for v in lotto
+                    ])
+                    scritti["valori"] += len(lotto)
+                cur.execute(
+                    "SELECT count(*) FROM wikidata_merge_values WHERE merge = %s",
+                    (MERGE_MARKER,))
+                presenti = cur.fetchone()[0]
+                if presenti != len(valori):
+                    raise RuntimeError(
+                        f"wikidata_merge_values: attese {len(valori)} righe, "
+                        f"trovate {presenti} — rollback transazione")
     report = {
         "conferma": conferma, "backup_file": backup_file if conferma else None,
         "export": str(percorso),
-        "da_scrivere": da_scrivere, "scritti": scritti,
+        "da_scrivere": da_scrivere, "valori": len(valori),
+        "selezione": selezione, "scritti": scritti,
         "generato_at": dt.datetime.now(dt.UTC).isoformat(),
     }
     nome = "applica-wikidata-report.json" if conferma else "applica-wikidata-dryrun.json"
@@ -1464,20 +1686,24 @@ def applica(workdir: Path, dsn: str, *, conferma: bool = False,
     return report
 
 
-_SQL_ANNULLA_WD = "DELETE FROM wikidata_match_candidates WHERE merge = %s"
-
-
 def _conteggi_annulla(cur) -> dict:
     cur.execute("SELECT count(*) FROM wikidata_match_candidates WHERE merge = %s",
                 (MERGE_MARKER,))
-    return {"candidati": cur.fetchone()[0]}
+    candidati = cur.fetchone()[0]
+    cur.execute("SELECT to_regclass('public.wikidata_merge_values')")
+    valori = None
+    if cur.fetchone()[0] is not None:
+        cur.execute("SELECT count(*) FROM wikidata_merge_values WHERE merge = %s",
+                    (MERGE_MARKER,))
+        valori = cur.fetchone()[0]
+    return {"candidati": candidati, "valori": valori}
 
 
 def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
             backup_file: str | None = None) -> dict:
-    """Rollback chirurgico: DELETE dei candidati scritti dal merge
-    (marcatore merge='wikidata:merge'). DRY-RUN di default; con --conferma
-    scrive dopo verifica_backup e verifica che l'impronta torni a zero."""
+    """Rollback chirurgico: DELETE di candidati E valori scritti dal merge
+    (marcatore merge='wikidata:merge') in UNICA transazione. DRY-RUN di
+    default; con --conferma verifica backup e che entrambe tornino a zero."""
     if conferma:
         gleif_merge.verifica_backup(backup_file)
     opzioni = None if conferma else "-c default_transaction_read_only=on"
@@ -1489,8 +1715,14 @@ def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
         if conferma:
             _verifica_schema_merge(cur)
             with con.transaction():
-                eseguito = {"candidati": cur.execute(
-                    _SQL_ANNULLA_WD, (MERGE_MARKER,)).rowcount}
+                eseguito = {
+                    "candidati": cur.execute(
+                        "DELETE FROM wikidata_match_candidates WHERE merge = %s",
+                        (MERGE_MARKER,)).rowcount,
+                    "valori": cur.execute(
+                        "DELETE FROM wikidata_merge_values WHERE merge = %s",
+                        (MERGE_MARKER,)).rowcount,
+                }
             dopo = _conteggi_annulla(cur)
             if any(dopo.values()):
                 raise RuntimeError(
@@ -1524,6 +1756,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="CSV dei candidati Wikidata (default: snapshot/wikidata_candidates.csv)")
     ap.add_argument("--dsn", default=None)
     ap.add_argument("--esporta-accettati", action="store_true")
+    ap.add_argument("--esporta-valori", action="store_true")
     ap.add_argument("--applica", action="store_true")
     ap.add_argument("--annulla", action="store_true")
     ap.add_argument("--conferma", action="store_true")
@@ -1532,16 +1765,21 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    dsn = args.dsn or _dsn_ats()
     if args.esporta_accettati:
         esporta_accettati(workdir)
-    if args.applica:
-        applica(workdir, dsn, conferma=args.conferma,
-                backup_file=args.backup_file, batch_size=args.batch_size)
-    if args.annulla:
-        annulla(workdir, dsn, conferma=args.conferma, backup_file=args.backup_file)
-    if args.esporta_accettati or args.applica or args.annulla:
+    if args.esporta_valori:
+        esporta_valori(workdir)
+    if args.applica or args.annulla:
+        dsn = args.dsn or _dsn_ats()
+        if args.applica:
+            applica(workdir, dsn, conferma=args.conferma,
+                    backup_file=args.backup_file, batch_size=args.batch_size)
+        if args.annulla:
+            annulla(workdir, dsn, conferma=args.conferma, backup_file=args.backup_file)
         return 0
+    if args.esporta_accettati or args.esporta_valori:
+        return 0
+    dsn = args.dsn or _dsn_ats()
     tutte = not (args.staging or args.match or args.report)
     if args.staging or tutte:
         staging(workdir, dsn, refresh=args.refresh_snapshot,
