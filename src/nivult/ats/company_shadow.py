@@ -388,8 +388,9 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
         con, paths["company_domains"], "source.domain", where=domain_where,
         extra_select=", pdl.nome AS _pdl_nome, pdl.paese AS _pdl_paese",
         extra_join=(
-            f"LEFT JOIN {_csv(paths['aziende_pdl'])} pdl "
-            "ON pdl.dominio = replace(lookup.domain_key, 'domain:', '')"
+            f"LEFT JOIN (SELECT dl.domain_key, p.* FROM {_csv(paths['aziende_pdl'])} p "
+            "JOIN domain_lookup dl ON dl.raw_domain = p.dominio) pdl "
+            "ON pdl.domain_key = lookup.domain_key"
         ),
     )
     domain_subjects, domain_claims = _company_domain_inputs(domain_rows, cancello=cancello)

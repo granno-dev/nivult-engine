@@ -618,17 +618,18 @@ def integra_pdl_merge_nel_build(
 
     con.execute("""
         CREATE TEMP TABLE _pdl_ammessi (
-          golden_id VARCHAR, dominio VARCHAR, fascia_pdl_esclusa BOOLEAN,
-          linkedin_escluso BOOLEAN, controprova_identita VARCHAR,
-          paesi_offerte VARCHAR, hash_piano VARCHAR, fonte VARCHAR
+          golden_id VARCHAR, dominio VARCHAR, dominio_pdl VARCHAR,
+          fascia_pdl_esclusa BOOLEAN, linkedin_escluso BOOLEAN,
+          controprova_identita VARCHAR, paesi_offerte VARCHAR,
+          hash_piano VARCHAR, fonte VARCHAR
         )
     """)
     con.executemany(
-        "INSERT INTO _pdl_ammessi VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _pdl_ammessi VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            (v["golden_id"], v["dominio"], v["fascia_pdl_esclusa"],
-             v["linkedin_escluso"], v["controprova_identita"], v["paesi_offerte"],
-             v["hash_piano"], v["fonte"])
+            (v["golden_id"], v["dominio"], v.get("dominio_pdl") or v["dominio"],
+             v["fascia_pdl_esclusa"], v["linkedin_escluso"], v["controprova_identita"],
+             v["paesi_offerte"], v["hash_piano"], v["fonte"])
             for v in cancello.ammessi.values()
         ],
     )
@@ -648,7 +649,7 @@ def integra_pdl_merge_nel_build(
                          a.paesi_offerte, a.hash_piano, a.fonte,
                          p.id AS pdl_id, {', '.join(proiezione)}
                     FROM _pdl_ammessi a
-                    JOIN {rel_pdl} p ON p.dominio = a.dominio
+                    JOIN {rel_pdl} p ON p.dominio = a.dominio_pdl
               """)] for r in cur.fetchall()]
     con.execute("DROP TABLE _pdl_ammessi")
 

@@ -181,6 +181,7 @@ class CancelloPdl:
             ammessi[chiave] = {
                 "golden_id": gid,
                 "dominio": dom,
+                "dominio_pdl": str(riga.get("dominio") or "").strip(),
                 "pdl_id": riga.get("pdl_id"),
                 "nome": riga.get("nome"),
                 "fascia_pdl_esclusa": parse_bool(riga.get("fascia_pdl_esclusa")),

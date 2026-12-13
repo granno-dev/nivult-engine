@@ -368,6 +368,31 @@ def test_specchio_guardato_riallineato_a_pdl_anche_nellegacy_e_shadow(tmp_path, 
     assert row_vuota["size_range_source"] is None
 
 
+def test_dominio_pdl_sottodominio_normalizzato_non_si_perde(tmp_path, monkeypatch):
+    # caso reale emerso nella prova a secco: aziende_pdl.dominio e'
+    # 'research.eu.medical.canon', normalizzato eTLD+1 'medical.canon'
+    gid = stable_uuid("golden", "domain:medical.canon")
+    paths = _snapshot_paths(
+        tmp_path / "snap",
+        ats=[_riga_ats(CID_ACME, "canon", "research.eu.medical.canon", "Canon Medical",
+                       country="GB", country_source="pdl (free dataset)")],
+        pdl=[_riga_pdl("pdl-canon", "research.eu.medical.canon", "Canon Medical Research",
+                       paese="GB", paese_nome="united kingdom")],
+        gate=[_riga_gate(gid, "research.eu.medical.canon", "pdl-canon", "Canon Medical Research")],
+    )
+    golden, rep_out, _ = _golden_entrambi(paths, tmp_path, monkeypatch)
+    assert rep_out["input"]["pdl_merge"]["agganciati"] == 1
+    assert rep_out["input"]["pdl_merge"]["scartati"] == 0
+    g = golden[gid]
+    assert g["hq_country"] == "GB"
+    assert json.loads(g["lineage"])["hq_country"]["source"] == "pdl"
+    assert g["size_range"] == "51-200"
+    cancello = CancelloPdl.da_righe(
+        [_dict_gate(gid, "research.eu.medical.canon", "pdl-canon", "Canon")],
+        membri=[{"ats_company_id": CID_ACME, "golden_id": gid}], esclusioni=[])
+    assert cancello.per_tenant(CID_ACME, site_domain="research.eu.medical.canon").ammesso
+
+
 def test_fascia_esclusa_dal_piano_ammesso_ma_size_null(tmp_path, monkeypatch):
     paths = _snapshot_paths(
         tmp_path / "snap",

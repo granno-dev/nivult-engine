@@ -520,7 +520,10 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
       src_company_domains s
       LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
-      LEFT JOIN src_aziende_pdl p ON p.dominio = replace(d.domain_key, 'domain:', '')
+      LEFT JOIN (
+        SELECT dl.domain_key, p.*
+          FROM src_aziende_pdl p JOIN domain_lookup dl ON dl.raw_domain = p.dominio
+      ) p ON p.domain_key = d.domain_key
     """
     _write_claims(con, source="company_domains", family="company_domains",
                   from_sql=domain_from, record_expr="s.domain_id",
