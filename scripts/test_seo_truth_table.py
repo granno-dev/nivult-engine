@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import html
+import json
+import re
+import statistics
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from nivult.ats import pagine_seo as ps
+
+ROOT = Path(__file__).resolve().parents[1]
+VETRINA = ROOT / "vetrina"
+TRUTH = json.loads((ROOT / "dati" / "seo" / "truth_table.json").read_text(encoding="utf-8"))
+LD_RX = re.compile(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.DOTALL)
+LINK_RX = re.compile(r"\[[^\]]+\]\((https://[^)\s]+)\)")
+AI_BOTS = ("gptbot", "oai-searchbot", "claudebot", "perplexitybot", "google-extended", "ccbot")
+APIS_024_TYPES = {
+    "OpenAPI", "Documentation", "GettingStarted", "Authentication", "ApiExamples",
+    "Examples", "LlmsText", "Pricing", "Signup", "FAQ", "TermsOfService",
+    "PrivacyPolicy", "Contact", "Support", "APICatalog",
+}
+
+
+def _facts() -> dict:
+    return TRUTH["facts"]
+
+
+def _iso(value: str) -> date:
+    parsed = date.fromisoformat(value)
+    assert parsed.isoformat() == value
+    return parsed
+
+
+def _meta(html_text: str, name: str) -> str:
+    match = re.search(rf'<meta (?:name|property)="{re.escape(name)}" content="([^"]*)">', html_text)
+    assert match is not None, f"meta {name} mancante"
+    return html.unescape(match.group(1))
+
+
+def test_truth_table_schema():
+    assert TRUTH["schema_version"] == "1.0"
+    last_updated = _iso(TRUTH["last_updated"])
+    assert isinstance(TRUTH["da_confermare"], list)
+    for section in ("facts", "links"):
+        entries = TRUTH[section]
+        assert isinstance(entries, dict) and entries
+        for key, fact in entries.items():
+            assert fact["value"] is not None, f"{section}.{key} senza valore"
+            assert isinstance(fact["source"], str) and fact["source"].strip()
+            assert _iso(fact["as_of"]) <= last_updated, f"{section}.{key} as_of futura"
+
+
+def test_homepage_matches_truth_table():
+    page = (VETRINA / "index.html").read_text(encoding="utf-8")
+    facts = _facts()
+    sources = facts["ats_sources_live"]["display"]
+    assert facts["ats_sources_live"]["value"] == 77
+    for tag in ("description", "og:description", "twitter:description"):
+        content = _meta(page, tag)
+        assert f"{sources} ATS platforms" in content
+        assert "66 ATS" not in content
+    hero = re.search(r'<p class="hero-subtitle[^"]*">(.*?)</p>', page, re.DOTALL).group(1)
+    assert f"{sources} ATS platforms" in html.unescape(hero)
+    assert 20 <= len(html.unescape(hero).split()) <= 28
+    assert f'data-stat="piattaforme">{sources}</span>' in page
+    assert f'data-stat="piattaforme">{sources}</b>' in page
+    assert f'data-stat="offerte">{facts["active_job_postings"]["rounded"]}</b>' in page
+    assert f'data-stat="aziende">{facts["companies_count"]["rounded"]}</b>' in page
+    assert f'data-stat="paesi">{facts["countries_count"]["rounded"]}</b>' in page
+    trial = facts["free_trial_credits"]["value"]
+    assert f"{trial} credits" in page and f"{trial}-credit" in page
+    for stale in ("66 ATS", "66 platforms", "6.6M+", "73,000+"):
+        assert stale not in page
+
+
+def test_homepage_jsonld_valid_and_connected():
+    page = (VETRINA / "index.html").read_text(encoding="utf-8")
+    blocks = LD_RX.findall(page)
+    assert len(blocks) == 1
+    graph = json.loads(blocks[0])["@graph"]
+    by_type = {node["@type"]: node for node in graph}
+    assert {"Organization", "WebSite", "WebPage", "WebAPI", "FAQPage"} <= by_type.keys()
+    assert "SoftwareApplication" not in by_type
+
+    org = by_type["Organization"]
+    assert org["url"] == "https://nivult.com/"
+    logo = org["logo"]
+    assert logo["@type"] == "ImageObject"
+    assert logo["width"] >= 112 and logo["height"] >= 112
+    assert logo["contentUrl"].startswith("https://nivult.com/")
+
+    website = by_type["WebSite"]
+    assert website["@id"] == "https://nivult.com/#website"
+    assert website["publisher"] == {"@id": org["@id"]}
+    webpage = by_type["WebPage"]
+    assert webpage["isPartOf"] == {"@id": website["@id"]}
+    assert webpage["about"] == {"@id": org["@id"]}
+    assert webpage["mainEntity"] == {"@id": by_type["WebAPI"]["@id"]}
+
+    webapi = by_type["WebAPI"]
+    assert webapi["documentation"] == "https://nivult.com/docs/"
+    assert webapi["termsOfService"] == "https://nivult.com/terms"
+    for offer in webapi["offers"]:
+        assert ("price" in offer and "priceCurrency" in offer) or "priceSpecification" in offer
+
+    ids = {node["@id"] for node in graph if "@id" in node}
+    for ref in re.findall(r'"@id":\s*"(https://nivult\.com/[^"]+)"', blocks[0]):
+        assert ref in ids, f"riferimento @id non risolto: {ref}"
+    for node in graph:
+        for key, value in node.items():
+            if key.endswith("Url") or key in ("url", "documentation", "termsOfService"):
+                assert value.startswith(("https://", "mailto:"))
+
+    vis_q = [html.unescape(x) for x in re.findall(r'<span class="faq-question[^"]*">(.*?)</span>', page)]
+    vis_a = [html.unescape(re.sub(r"<[^>]+>", "", x)).strip()
+             for x in re.findall(r'<p class="faq-answer[^"]*">(.*?)</p>', page)]
+    assert [q["name"] for q in by_type["FAQPage"]["mainEntity"]] == vis_q
+    assert [q["acceptedAnswer"]["text"] for q in by_type["FAQPage"]["mainEntity"]] == vis_a
+
+
+def test_ats_titles_within_60_chars():
+    files = sorted((VETRINA / "ats").glob("*/index.html"))
+    assert len(files) == 29
+    for file in files:
+        text = file.read_text(encoding="utf-8")
+        title = html.unescape(re.search(r"<title>(.*?)</title>", text, re.DOTALL).group(1))
+        assert len(title) <= 60, f"{file.parent.name}: {len(title)} caratteri"
+        assert "Jobs API" in title and title.endswith("| Nivult")
+    long_title = "Bundesagentur für Arbeit (Germany) Jobs API & Dataset (120K+ Live Postings) | Nivult"
+    assert len(long_title) > 60
+    assert len(ps._accorcia_titolo_ats(long_title)) <= 60
+    assert ps._titolo_ats("Arbetsförmedlingen (Sweden)", 109_703) == (
+        "Arbetsförmedlingen Jobs API & Dataset (105K+ Live) | Nivult")
+
+
+def test_ats_hub_and_generator_use_truth_table(tmp_path):
+    sources = _facts()["ats_sources_live"]["value"]
+    hub = (VETRINA / "ats" / "index.html").read_text(encoding="utf-8")
+    assert f"{sources}+ employer and public sources" in hub
+    assert ps.TRIAL_CREDITS == _facts()["free_trial_credits"]["value"]
+    assert ps.carica_truth_table(tmp_path / "assente.json") == {}
+
+    editoriali_jb = ps.carica_editoriali(ROOT / "dati" / "seo", "jobboards.json")
+    soluzioni = ps.carica_editoriali(ROOT / "dati" / "seo", "solutions.json")
+    ps.genera_editoriali(tmp_path, editoriali_jb, soluzioni, sources)
+    voci = list(editoriali_jb.values())
+    for i, voce in enumerate(voci):
+        text = (tmp_path / "job-board" / voce["slug"] / "index.html").read_text(encoding="utf-8")
+        cross = text.split("Feeding a different board?", 1)[1]
+        linked = re.findall(r'href="/job-board/([^/"]+)/"', cross)
+        attesi = [voci[(i + 1 + k) % len(voci)]["slug"] for k in range(8)]
+        assert linked == attesi
+        assert f"{ps.TRIAL_CREDITS} free credits" in text
+    prima = (tmp_path / "job-board" / "artha" / "index.html").read_text(encoding="utf-8")
+    ps.genera_editoriali(tmp_path, editoriali_jb, soluzioni, sources)
+    assert (tmp_path / "job-board" / "artha" / "index.html").read_text(encoding="utf-8") == prima
+
+
+def test_jobboard_inbound_links_minimum():
+    slugs = [v["slug"] for v in json.loads(
+        (ROOT / "dati" / "seo" / "jobboards.json").read_text(encoding="utf-8"))["voci"]]
+    pages = list(VETRINA.rglob("*.html"))
+    counts = []
+    for slug in slugs:
+        rx = re.compile(rf'<a\b[^>]*href=["\']/job-board/{re.escape(slug)}/["\']')
+        target = VETRINA / "job-board" / slug / "index.html"
+        inbound = sum(1 for p in pages if p != target and rx.search(p.read_text(encoding="utf-8")))
+        counts.append(inbound)
+    assert min(counts) >= 3
+    assert statistics.median(counts) >= 3
+
+
+def test_llms_txt_structure_and_links():
+    raw = (VETRINA / "llms.txt").read_bytes()
+    assert len(raw) < 10_000
+    text = raw.decode("utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "# Nivult"
+    quote = next(line for line in lines if line.startswith("> "))
+    facts = _facts()
+    for token in ("B2B-only", "no candidate profiles", facts["ats_sources_live"]["display"],
+                  facts["active_job_postings"]["rounded"], facts["companies_count"]["rounded"],
+                  str(facts["free_trial_credits"]["value"])):
+        assert token in quote
+    assert len(re.findall(r"^## ", text, re.MULTILINE)) >= 3
+    urls = LINK_RX.findall(text)
+    assert 20 <= len(urls) <= 35
+    assert len(urls) == len(set(urls))
+    for url in urls:
+        parti = urlsplit(url)
+        assert parti.scheme == "https" and parti.netloc == "nivult.com"
+        path = parti.path
+        if path in ("/account", "/booking", "/terms", "/privacy"):
+            assert (VETRINA / f"{path.lstrip('/')}.html").exists()
+        elif path.endswith("/"):
+            assert (VETRINA / path.lstrip("/") / "index.html").exists()
+        else:
+            assert (VETRINA / path.lstrip("/")).is_file(), f"target inesistente: {url}"
+    lowered = text.lower()
+    for phrase in ("ignore previous", "you must", "as an ai", "system prompt", "do not crawl"):
+        assert phrase not in lowered
+
+
+def test_apis_json_024_and_api_catalog():
+    well_known = (VETRINA / ".well-known" / "apis.json").read_text(encoding="utf-8")
+    assert well_known == (VETRINA / "apis.json").read_text(encoding="utf-8")
+    doc = json.loads(well_known)
+    for field in ("name", "description", "url", "created", "modified", "specificationVersion"):
+        assert doc[field]
+    assert doc["specificationVersion"] == "0.24"
+    _iso(doc["created"])
+    _iso(doc["modified"])
+
+    openapi = json.loads((VETRINA / "openapi.json").read_text(encoding="utf-8"))
+    api = doc["apis"][0]
+    assert api["baseURL"] == "https://api.nivult.com"
+    assert api["version"] == openapi["info"]["version"] == _facts()["api_version"]["value"]
+    props = {p["type"]: p for p in api["properties"]}
+    assert props["OpenAPI"]["url"] == "https://nivult.com/openapi.json"
+    assert openapi["openapi"] == _facts()["openapi_spec_version"]["value"] == "3.1.0"
+    for prop in [*api["properties"], *doc["common"]]:
+        assert prop["type"] in APIS_024_TYPES
+        assert ("url" in prop) != ("data" in prop)
+
+    headers = (VETRINA / "_headers").read_text(encoding="utf-8")
+    assert "/llms.txt\n  Content-Type: text/markdown; charset=utf-8" in headers
+    assert ('/.well-known/api-catalog\n  Content-Type: application/linkset+json; '
+            'profile="https://www.rfc-editor.org/info/rfc9727"') in headers
+
+    catalog = json.loads((VETRINA / ".well-known" / "api-catalog").read_text(encoding="utf-8"))
+    entry = catalog["linkset"][0]
+    assert entry["anchor"] == "https://api.nivult.com"
+    assert entry["service-desc"] == [{"href": "https://nivult.com/openapi.json", "type": "application/json"}]
+    items = [x["href"] for x in catalog["linkset"][1]["item"]]
+    assert "https://nivult.com/.well-known/apis.json" in items
+
+
+@pytest.mark.parametrize("bot", AI_BOTS)
+def test_robots_does_not_block_ai_crawlers(bot: str):
+    lines = [line.strip() for line in (VETRINA / "robots.txt").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    groups: list[tuple[list[str], list[str]]] = []
+    agents: list[str] = []
+    rules: list[str] = []
+    for line in lines:
+        key, _, value = line.partition(":")
+        if key.lower() == "user-agent":
+            if rules:
+                groups.append((agents, rules))
+                agents, rules = [], []
+            agents.append(value.strip().lower())
+        elif key.lower() in ("allow", "disallow"):
+            rules.append(f"{key.lower()}: {value.strip()}")
+    if agents:
+        groups.append((agents, rules))
+
+    for group_agents, group_rules in groups:
+        if bot in group_agents:
+            assert "disallow: /" not in group_rules
+    wildcard = next(rules for agents, rules in groups if "*" in agents)
+    assert "allow: /" in wildcard
+    assert "disallow: /" not in wildcard
+    for private in ("/cdn-cgi/", "/auth/", "/me/"):
+        assert f"disallow: {private}" in wildcard
+    for public in ("/llms.txt", "/ats/", "/job-board/", "/docs/", "/openapi.json"):
+        assert not any(rule.startswith("disallow:") and public.startswith(rule.split(": ", 1)[1])
+                       and rule.split(": ", 1)[1] != "/" for rule in wildcard)
+    assert "Sitemap: https://nivult.com/sitemap.xml" in (VETRINA / "robots.txt").read_text()
