@@ -821,7 +821,7 @@ _SQL_MATCH_PDL = [
               CASE WHEN linkedin_discorde_flag THEN NULL ELSE pdl_linkedin_url END
                    AS pdl_linkedin_url,
               pdl_fonte, dom_norm, n_golden_dominio, dominio_esatto,
-              linkedin_url_source, industry_source,
+              linkedin_url_source, industry_source, linkedin_discorde_flag,
               li_golden_migliore, settore_golden_migliore,
               CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
                    WHEN motivo_scarto IS NOT NULL THEN 'scartato'
