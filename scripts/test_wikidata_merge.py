@@ -54,6 +54,7 @@ CANDIDATI_COLS = (
     "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti",
     "dipendenti_anno", "fondata", "paese", "capogruppo", "isin", "linkedin",
     "sede", "descrizione", "provenienza", "p31_label", "impresa_collegata",
+    "via_collegato",
 )
 
 
@@ -85,10 +86,11 @@ def _golden(gid: str, dominio: str, trade: str | None = None,
 def _wd(qid: str, sito: str | None = None, nome: str = "Acme",
         lei: str | None = None, p31: str = "Q783794",
         paese: str | None = "IT", impresa_collegata: str | None = None,
-        dipendenti_anno: str | None = None) -> tuple:
-    return (qid, lei, sito, nome, p31, None, None, dipendenti_anno, None,
+        dipendenti_anno: str | None = None, fondata: str | None = None,
+        via_collegato: str | None = None) -> tuple:
+    return (qid, lei, sito, nome, p31, None, None, dipendenti_anno, fondata,
             paese, None, None, None, None, None, "test", None,
-            impresa_collegata)
+            impresa_collegata, via_collegato)
 
 
 @pytest.fixture
@@ -352,6 +354,206 @@ def test_risolvi_via_item_collegato_domini_diversi_non_prova():
         "P749": [{"mainsnak": {"datavalue": {"value": {"id": "Q10"}}}}]}}}
     _, collegati = wikidata_merge.risolvi_classe_impresa(candidati, entita, {})
     assert collegati == {}
+
+
+def test_news_aggregator_ponte_service_provider_non_impresa(con_banco):
+    # NewsBreak: Q128164716 (news aggregator) arriva a enterprise SOLO via
+    # aggregator -> service provider -> enterprise: NON deve passare.
+    # Q133869882 (website;mobile app;technology company) ha technology company
+    # -> enterprise diretto: e' l'item-impresa che vince sullo stesso Golden.
+    # Le scuole (educational institution -> service provider -> enterprise)
+    # NON devono essere danneggiate dal blocco del ponte.
+    def q(qid):
+        return _st(value={"entity-type": "item", "id": qid})
+
+    entita = {
+        "Q128164716": {"claims": {"P31": [q("Q498267")],
+                                  "P856": [_st(value="https://www.newsbreak.com/")]}},
+        "Q133869882": {"claims": {"P31": [q("Q35127"), q("Q620615"), q("Q18388277")],
+                                   "P856": [_st(value="https://www.newsbreak.com/")]}},
+    }
+    ausiliarie = {
+        "Q498267": {"claims": {"P279": [q("Q393351"), q("Q166142")]}},
+        "Q393351": {"claims": {"P279": [q("Q2169973")]}},
+        "Q2169973": {"claims": {"P279": [q("Q6881511")]}},
+        "Q166142": {"claims": {"P279": [q("Q7397")]}},
+        "Q35127": {"claims": {"P279": [q("Q7397")]}},
+        "Q620615": {"claims": {"P279": [q("Q166142")]}},
+        "Q18388277": {"claims": {"P279": [q("Q6881511")]}},
+        "Q2385804": {"claims": {"P279": [q("Q2169973")]}},
+    }
+    entita["Q_school"] = {"claims": {"P31": [q("Q2385804")]}}
+    candidati = [wikidata_merge.arricchisci_candidato(
+        wikidata_merge.candidato_da_entita(k, v), {**ausiliarie, **entita})
+        for k, v in entita.items()]
+    chiusura, _ = wikidata_merge.risolvi_classe_impresa(
+        candidati, entita, ausiliarie)
+    assert "Q6881511" not in chiusura["Q498267"]
+    assert wikidata_merge.item_impresa("Q498267") is False
+    assert wikidata_merge.item_impresa("Q35127;Q620615") is False
+    assert wikidata_merge.item_impresa("Q35127;Q620615;Q18388277") is True
+    # scuole/istituti via service provider restano ammesse
+    assert "Q6881511" in chiusura["Q2385804"]
+    assert wikidata_merge.item_impresa("Q2385804") is True
+
+    con = con_banco(
+        [_golden("g-nb", "newsbreak.com", trade="Newsbreak", paese="US")],
+        [_wd("Q128164716", sito="https://www.newsbreak.com/", nome="NewsBreak",
+             p31="Q498267", paese=None),
+         _wd("Q133869882", sito="https://www.newsbreak.com/", nome="NewsBreak",
+             p31="Q35127;Q620615;Q18388277", paese="US")])
+    esiti = _esiti(con)
+    assert esiti["g-nb/Q128164716"] == ("scartato", "item_non_impresa")
+    assert esiti["g-nb/Q133869882"] == ("accettato", None)
+    con.close()
+
+
+def _catalogo_stoxx(paese_impresa="Q39", nome_impresa="Stoxx Limited"):
+    def q(qid):
+        return _st(value={"entity-type": "item", "id": qid})
+
+    entita = {
+        "Q981010": {
+            "labels": {"en": {"value": "EURO STOXX 50"}},
+            "claims": {
+                "P31": [q("Q223371"), q("Q135236673")],
+                "P1278": [_st(value="529900G27B01O3PYWN37")],
+                "P856": [_st(value="https://www.stoxx.com/index-details?symbol=sx5e")],
+                "P127": [q("Q681317")],
+                "P137": [q("Q681317")],
+                "P17": [q("Q183")],
+                "P571": [_st(value={"time": "+1998-02-26T00:00:00Z", "precision": 11})],
+            },
+        },
+        "Q681317": {
+            "labels": {"en": {"value": nome_impresa}},
+            "claims": {
+                "P31": [q("Q4830453"), q("Q11691")],
+                "P856": [_st(value="https://www.stoxx.com/")],
+                "P17": [q(paese_impresa)],
+                "P571": [_st(value={"time": "+1997-00-00T00:00:00Z", "precision": 9})],
+            },
+        },
+    }
+    ausiliarie = {
+        "Q39": {"labels": {"en": {"value": "Switzerland"}},
+                "claims": {"P297": [_st(value="CH")]}},
+        "Q183": {"labels": {"en": {"value": "Germany"}},
+                 "claims": {"P297": [_st(value="DE")]}},
+        "Q223371": {"labels": {"en": {"value": "stock market index"}},
+                    "claims": {"P279": [q("Q1167393")]}},
+        "Q1167393": {"labels": {"en": {"value": "economic indicator"}},
+                     "claims": {"P279": [q("Q25351891")]}},
+        "Q25351891": {"labels": {"en": {"value": "business service"}},
+                      "claims": {"P279": [q("Q7406919")]}},
+        "Q7406919": {"labels": {"en": {"value": "service"}}, "claims": {}},
+        "Q135236673": {"labels": {"en": {"value": "Pentacontad"}}, "claims": {}},
+        "Q11691": {"labels": {"en": {"value": "stock exchange"}},
+                   "claims": {"P279": [q("Q4830453")]}},
+        "Q4830453": {"labels": {"en": {"value": "business"}}, "claims": {}},
+    }
+    return entita, ausiliarie
+
+
+def test_euro_stoxx_50_indice_scartato_impresa_collegata_autonoma(tmp_path):
+    # Caso reale 13/12: Q981010 (indice EURO STOXX 50) porta il LEI di STOXX AG
+    # e vinceva sulla chiave LEI scrivendo paese=DE e fondata=1998 dell'INDICE.
+    # Regola: il prodotto/indice e' SEMPRE scartato con rinvio; l'impresa
+    # Q681317 (Stoxx Limited) e' candidato autonomo e scrive CH/1997 solo se
+    # supera da sola dominio eTLD+1 + nome + paese.
+    entita, ausiliarie = _catalogo_stoxx()
+    catalogo = {**ausiliarie, **entita}
+    candidati = [wikidata_merge.arricchisci_candidato(
+        wikidata_merge.candidato_da_entita("Q981010", entita["Q981010"]), catalogo)]
+    _, collegati = wikidata_merge.risolvi_classe_impresa(
+        candidati, entita, ausiliarie)
+    assert collegati == {"Q981010": "Q681317"}
+    for c in candidati:
+        c["impresa_collegata"] = collegati.get(c["qid"])
+    candidati = wikidata_merge.materializza_imprese_collegate(
+        candidati, entita, ausiliarie, collegati)
+    assert {c["qid"] for c in candidati} == {"Q981010", "Q681317"}
+    imp = next(c for c in candidati if c["qid"] == "Q681317")
+    assert imp["via_collegato"] == "true" and imp["paese"] == "CH"
+
+    colonne = list(wikidata_merge.CANDIDATI_COLONNE[:7]) + ["dipendenti_anno"] + \
+        list(wikidata_merge.CANDIDATI_COLONNE[7:]) + ["lei_ambiguo"]
+    (tmp_path / "snapshot").mkdir(parents=True, exist_ok=True)
+    _scrivi_csv(tmp_path / "snapshot" / "golden.csv", GOLDEN_COLS, [
+        _golden("g-stoxx", "stoxx.com", trade="Stoxx Limited", paese="CH",
+                lei="529900G27B01O3PYWN37")])
+    _scrivi_csv(tmp_path / "snapshot" / "domini_membri.csv",
+                ("golden_id", "dominio"), [])
+    cand_path = tmp_path / "snapshot" / "cand.csv"
+    with cand_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=colonne)
+        w.writeheader()
+        for c in candidati:
+            w.writerow({k: ("" if c.get(k) is None else c.get(k)) for k in colonne})
+    wikidata_merge.staging(tmp_path, "", candidati=cand_path)
+    esiti = wikidata_merge.match(tmp_path)
+    assert esiti["scartato/item_non_impresa"] == 1
+    assert esiti["accettato/-"] == 1
+    con = wikidata_merge._apri_duckdb(tmp_path)
+    righe = {q: (ch, st, mo, vc) for g, q, ch, st, mo, vc in con.execute(
+        "SELECT golden_id, qid, chiave, status, motivo, "
+        "json_extract_string(evidence, '$.guardie.via_collegato') "
+        "FROM wikidata_match_candidates").fetchall()}
+    con.close()
+    assert righe["Q981010"] == ("lei", "scartato", "item_non_impresa", "false")
+    assert righe["Q681317"] == ("dominio", "accettato", None, "true")
+    meta = wikidata_merge.esporta_accettati(tmp_path)
+    assert meta["righe"] == 1
+    scritto = json.loads(
+        (tmp_path / wikidata_merge.EXPORT_NOME).read_text().strip())
+    assert scritto["qid"] == "Q681317"
+    assert scritto["wikidata"]["paese"] == "CH"
+    assert scritto["wikidata"]["fondata"] == "1997"
+    assert scritto["wikidata"]["nome"] == "Stoxx Limited"
+
+
+def test_euro_stoxx_50_impresa_collegata_fallisce_le_proprie_guardie(con_banco):
+    # Se l'impresa collegata NON supera da sola le guardie (qui paese DE != CH,
+    # oppure nome diverso), NESSUNA delle due righe si scrive: mai ripiegare
+    # sull'indice o sulla scorciatoia LEI.
+    entita, ausiliarie = _catalogo_stoxx(paese_impresa="Q183", nome_impresa="Altra")
+    catalogo = {**ausiliarie, **entita}
+    candidati = [wikidata_merge.arricchisci_candidato(
+        wikidata_merge.candidato_da_entita("Q981010", entita["Q981010"]), catalogo)]
+    _, collegati = wikidata_merge.risolvi_classe_impresa(
+        candidati, entita, ausiliarie)
+    for c in candidati:
+        c["impresa_collegata"] = collegati.get(c["qid"])
+    candidati = wikidata_merge.materializza_imprese_collegate(
+        candidati, entita, ausiliarie, collegati)
+    # anche se l'impresa collegata avesse il LEI dell'indice, via_collegato
+    # le vieta la scorciatoia LEI: deve passare dalle guardie dominio
+    for c in candidati:
+        if c["qid"] == "Q681317":
+            c["lei"] = "529900G27B01O3PYWN37"
+    con = con_banco(
+        [_golden("g-stoxx", "stoxx.com", trade="Stoxx Limited", paese="CH",
+                 lei="529900G27B01O3PYWN37")],
+        [tuple(c.get(k) for k in CANDIDATI_COLS) for c in candidati])
+    esiti = _esiti(con)
+    assert esiti["g-stoxx/Q981010"] == ("scartato", "item_non_impresa")
+    assert esiti["g-stoxx/Q681317"] == ("scartato", "paese_non_coincide")
+    con.close()
+
+
+def test_figma_rinvio_coerente_prodotto_scartato_impresa_accettata(con_banco):
+    # Coerenza di lettura del campione: la riga del PRODOTTO e' scartata con
+    # rinvio; la riga dell'IMPRESA (stesso dominio, nome, paese) e' accettata.
+    con = con_banco(
+        [_golden("g-figma", "figma.com", trade="Figma", paese="US")],
+        [_wd("Q96186334", sito="https://figma.com", nome="Figma",
+             p31="Q35127;Q1155404", paese="US", impresa_collegata="Q138548226"),
+         _wd("Q138548226", sito="https://figma.com", nome="Figma Inc",
+             p31="Q4830453", paese="US", fondata="2012", via_collegato="true")])
+    esiti = _esiti(con)
+    assert esiti["g-figma/Q96186334"] == ("scartato", "item_non_impresa")
+    assert esiti["g-figma/Q138548226"] == ("accettato", None)
+    con.close()
 
 
 def test_guardia_sito_condiviso_social(con_banco):

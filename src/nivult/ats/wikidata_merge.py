@@ -74,11 +74,15 @@ nessuna copia — la parita' e' verificata dai test):
   1b. controllo negativo sulla chiave LEI: il LEI esatto e' gia' prova di
      entita' legale — si respinge e segnala solo persona/luogo/opera/
      prodotto dichiarati (P31 diretta). Atteso ~0 casi;
-  1c. via_item_collegato (caso «prodotto e azienda stesso sito», Figma):
-     l'item-prodotto e' sempre escluso, ma se ha P178/P127/P176/P137/P749
-     verso un item-impresa il cui P856 ha lo stesso eTLD+1, la colonna
-     `impresa_collegata` propone l'aggancio all'ITEM IMPRESA (gruppo a
-     parte del campione). Se non e' dimostrabile, resta escluso;
+  1c. via_item_collegato (caso «prodotto/indice e azienda stesso sito»,
+     Figma / EURO STOXX 50): l'item NON impresa e' sempre escluso — su
+     OGNI chiave, LEI incluso (un indice non scrive mai paese/fondazione
+     dell'indice sul Golden dell'azienda) — e la colonna `impresa_collegata`
+     lo rinvia all'ITEM IMPRESA (P178/P127/P176/P137/P749 con stesso eTLD+1).
+     L'item-impresa e' materializzato come candidato autonomo
+     (`via_collegato='true'`, vedi `materializza_imprese_collegate`) e deve
+     superare DA SOLO tutte le guardie dominio (eTLD+1 uguale, nome, paese),
+     senza scorciatoia LEI. Se il link non e' dimostrabile, resta escluso;
   2. sito_condiviso: il P856 dell'item e' dominio condiviso/piattaforma/
      social (stessa denylist + domain_guard di PDL: un item il cui «sito
      ufficiale» e' linkedin.com o un hosted ATS non prova identita' per
@@ -252,6 +256,18 @@ P31_ESCLUSI_CHIUSURA = frozenset({
     "Q11032", "Q41298",  # testate (opere)
 })
 P31_ESCLUSI_NON_IMPRESA = P31_ESCLUSI_DIRETTI | P31_ESCLUSI_CHIUSURA
+
+# Nodi P279 che NON si attraversano per arrivare a un'ancora impresa: sono
+# il varco «solo servizio/sito/app» (NewsBreak Q128164716: news aggregator
+# Q498267 -> aggregator Q393351 -> service provider Q2169973 -> enterprise
+# Q6881511). Non blocchiamo Q2169973 (service provider) perche' su Wikidata
+# ci passano anche datori di lavoro veri (educational institution -> service
+# provider -> enterprise: scuole/collegi; agency -> service provider ->
+# enterprise: agenzie marketing/recruiting). aggregator Q393351 e' il varco
+# specifico: nella chiusura dei candidati compare SOLO sotto news aggregator.
+P31_PONTI_NON_IMPRESA = frozenset({
+    "Q393351",   # aggregator
+})
 
 # Controllo negativo SOLO sulla chiave LEI (P1278 esatto): il LEI e' gia'
 # prova di entita' legale, quindi si respinge solo l'evidente NON-entita'
@@ -639,6 +655,8 @@ def risolvi_classe_impresa(candidati: list[dict], entita: dict, ausiliarie: dict
             for q, f in frontiere.items():
                 genitori = set()
                 for a in f:
+                    if a in P31_PONTI_NON_IMPRESA:
+                        continue
                     genitori |= _p279_diretti(catalogo.get(a) or {})
                 nuovi = genitori - chiusura[q]
                 chiusura[q] |= nuovi
@@ -689,6 +707,90 @@ def risolvi_classe_impresa(candidati: list[dict], entita: dict, ausiliarie: dict
                 break
     imposta_classe_impresa(chiusura)
     return chiusura, collegati
+
+
+def _tabelle_etichette(catalogo: dict[str, dict]) -> tuple[dict, dict]:
+    label: dict[str, Any] = {}
+    iso: dict[str, str] = {}
+    for q, e in catalogo.items():
+        label[q] = ((e.get("labels") or {}).get("en") or {}).get("value")
+        for st in (e.get("claims") or {}).get("P297") or []:
+            v = ((st.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+            if isinstance(v, str) and len(v.strip()) == 2:
+                iso[q] = v.strip().upper()
+    return label, iso
+
+
+def _mappa_qid(valore: Any, tabella: dict) -> str | None:
+    if not valore:
+        return None
+    return ";".join(tabella.get(p.strip()) or p.strip()
+                    for p in str(valore).split(";"))
+
+
+def arricchisci_candidato(r: dict, catalogo: dict[str, dict]) -> dict:
+    """Risolve QID ausiliari in label en / ISO-2 (P297) su una riga
+    candidato grezza da `candidato_da_entita` (stessa mappatura del fetch)."""
+    label, iso = _tabelle_etichette(catalogo)
+    out = dict(r)
+    out["settore"] = _mappa_qid(out.get("settore"), label)
+    out["paese"] = _mappa_qid(out.get("paese"), iso)
+    out["sede"] = _mappa_qid(out.get("sede"), label)
+    out["capogruppo"] = _mappa_qid(out.get("capogruppo"), label)
+    out["p31_label"] = _mappa_qid(out.get("p31"), label)
+    return out
+
+
+def materializza_imprese_collegate(candidati: list[dict], entita: dict,
+                                   ausiliarie: dict, collegati: dict[str, str],
+                                   fetch=None) -> list[dict]:
+    """Un item non-impresa NON si scrive mai: la proposta via_item_collegato
+    diventa una riga candidato autonoma per l'ITEM IMPRESA (aggiunta se non
+    gia' nei candidati), marcata via_collegato='true' perche' deve superare
+    da sola TUTTE le guardie (dominio eTLD+1 uguale, nome, paese) senza la
+    scorciatoia LEI dell'item-prodotto/indice (caso EURO STOXX 50 Q981010 ->
+    Stoxx Limited Q681317: il LEI dell'indice non deve scrivere DE/1998)."""
+    per_qid = {str(c.get("qid") or ""): dict(c) for c in candidati}
+    q_impresa = set(collegati.values())
+    if not q_impresa:
+        return [dict(c) for c in candidati]
+    catalogo: dict[str, dict] = {**ausiliarie, **entita}
+
+    def entita_per(qids: set[str]) -> None:
+        mancanti = sorted(q for q in qids if q and q not in catalogo)
+        while mancanti:
+            blocco, mancanti = mancanti[:50], mancanti[50:]
+            if fetch is None:
+                continue
+            catalogo.update(fetch(blocco) or {})
+
+    entita_per(q_impresa)
+    aus_qids = {a for q in q_impresa
+                for p in ("P17", "P452", "P31", "P159", "P749")
+                for a in _qid_claim((catalogo.get(q) or {}).get("claims"), p)}
+    entita_per(aus_qids)
+    label, iso = _tabelle_etichette(catalogo)
+    out: list[dict] = []
+    for c in candidati:
+        r = dict(c)
+        qid = str(r.get("qid") or "")
+        r["via_collegato"] = "true" if qid in q_impresa else (r.get("via_collegato") or None)
+        out.append(r)
+    presenti = set(per_qid)
+    for q in sorted(q_impresa - presenti):
+        ent = catalogo.get(q)
+        if not ent:
+            continue
+        r = candidato_da_entita(q, ent)
+        r["settore"] = _mappa_qid(r["settore"], label)
+        r["paese"] = _mappa_qid(r["paese"], iso)
+        r["sede"] = _mappa_qid(r["sede"], label)
+        r["capogruppo"] = _mappa_qid(r["capogruppo"], label)
+        r["p31_label"] = _mappa_qid(r["p31"], label)
+        r["impresa_collegata"] = None
+        r["via_collegato"] = "true"
+        out.append(r)
+    return out
 
 
 def salva_classe_impresa(workdir: Path, chiusura: dict[str, set[str]]) -> Path:
@@ -785,8 +887,9 @@ CANDIDATI_COLONNE = (
     "paese", "capogruppo", "isin", "linkedin", "sede", "descrizione",
     "provenienza",
     # aggiunte (mai rinominate/tolte): p31 resta QID; p31_label e' per
-    # l'occhio umano; impresa_collegata = QID proposto via_item_collegato.
-    "p31_label", "impresa_collegata",
+    # l'occhio umano; impresa_collegata = QID proposto via_item_collegato;
+    # via_collegato='true' sull'item-impresa materializzato (niente scorciatoia LEI).
+    "p31_label", "impresa_collegata", "via_collegato",
 )
 
 
@@ -817,6 +920,11 @@ def staging(workdir: Path, dsn: str, refresh: bool = False,
                     f"SELECT * FROM read_csv('{s / 'domini_membri.csv'}', header=true, all_varchar=true)")
         con.execute(f"CREATE OR REPLACE TABLE wikidata_candidates AS "
                     f"SELECT * FROM read_csv('{percorso_candidati}', header=true, all_varchar=true)")
+        colonne_cand = {r[1] for r in con.execute(
+            "PRAGMA table_info('wikidata_candidates')").fetchall()}
+        for col in ("p31_label", "impresa_collegata", "via_collegato"):
+            if col not in colonne_cand:
+                con.execute(f"ALTER TABLE wikidata_candidates ADD COLUMN {col} VARCHAR")
         conteggi_db = {
             t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
             for t in ("golden_snapshot", "domini_membri", "wikidata_candidates")}
@@ -848,7 +956,8 @@ _SQL_MATCH_WD = [
     # sull'host grezzo: il match entra e la guardia sito_condiviso lo scarta
     # con motivo, invece di sparire invisibile).
     """CREATE OR REPLACE TEMP TABLE _cand AS
-       SELECT *, nivult_wd_norm_lei(lei) AS lei_norm,
+       SELECT *, lower(coalesce(via_collegato, '')) = 'true' AS via_collegata_flag,
+                  nivult_wd_norm_lei(lei) AS lei_norm,
                   nivult_wd_company_domain(sito) AS sito_norm,
                   nullif(lower(trim(regexp_replace(
                       regexp_extract(sito, '^[a-zA-Z][a-zA-Z0-9+.-]*://([^/]+)', 1),
@@ -865,12 +974,13 @@ _SQL_MATCH_WD = [
               c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
-              c.impresa_collegata,
+              c.impresa_collegata, c.via_collegata_flag,
               'lei' AS chiave
          FROM golden_snapshot g JOIN _cand c
            ON nivult_wd_norm_lei(g.lei) IS NOT NULL
           AND nivult_wd_norm_lei(g.lei) = c.lei_norm
         WHERE g.entity_kind = 'company'
+          AND NOT c.via_collegata_flag
        UNION ALL
        SELECT golden_id, canonical_key, trade_name, legal_name,
               primary_domain, hq_country, hq_city, hq_region,
@@ -880,7 +990,7 @@ _SQL_MATCH_WD = [
               c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
-              c.impresa_collegata,
+              c.impresa_collegata, c.via_collegata_flag,
               'dominio' AS chiave
          FROM golden_snapshot g
          JOIN _cand c ON coalesce(c.sito_norm, c.sito_host) = coalesce(
@@ -941,6 +1051,7 @@ _SQL_MATCH_WD = [
                       'item_impresa', nivult_wd_impresa(p31),
                       'item_non_impresa_lei', nivult_wd_non_impresa_lei(p31),
                       'via_item_collegato', impresa_collegata,
+                      'via_collegato', via_collegata_flag,
                       'sito_condiviso', nivult_wd_sito_condiviso(sito),
                       'gia_registrato', nivult_wd_gia_registrato(
                           registry_country, registry_id, nome, trade_name,
@@ -961,7 +1072,9 @@ _SQL_MATCH_WD = [
                   coalesce(nivult_wd_company_domain(primary_domain),
                            lower(trim(primary_domain))) AS dom_norm,
                   CASE
-                    WHEN chiave = 'lei' AND nivult_wd_non_impresa_lei(p31)
+                    WHEN chiave = 'lei' AND (nivult_wd_non_impresa_lei(p31)
+                         OR (impresa_collegata IS NOT NULL
+                             AND NOT nivult_wd_impresa(p31)))
                          THEN 'item_non_impresa'
                     WHEN chiave = 'dominio'
                          AND nivult_wd_lei_non_coincide(golden_lei, lei)
