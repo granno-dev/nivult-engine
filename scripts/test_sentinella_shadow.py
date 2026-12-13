@@ -118,6 +118,19 @@ def test_report_assente_o_rotto_nessun_allarme_shadow(tmp_path, monkeypatch):
                                 "shadow build calo", "scarti registro"}
 
 
+def test_macchina_nuova_senza_report_ne_stato_nessun_incidente_ne_eccezione(
+        tmp_path, monkeypatch, capsys):
+    # chiamata diretta (senza il try/except di _controlli): qualunque
+    # eccezione su file mancanti farebbe fallire qui il test
+    assert sentinella._controlli_shadow(None) == []
+    assert sentinella._controlli_shadow(time.time() + 3600) == []
+
+    cond = _ambiente(tmp_path, monkeypatch)
+    assert not _chiavi(cond) & {"shadow build fermo", "shadow build errore",
+                                "shadow build calo", "scarti registro"}
+    assert "controllo build shadow fallito" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("eta_h,suona", [
     (10, False),
     (25.9, False),
