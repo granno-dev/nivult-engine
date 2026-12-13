@@ -35,8 +35,12 @@ dei Golden. Formato candidato (una riga per item):
   - paese:     P17 come ISO 3166-1 alpha-2 (il fetch risolve il QID). Per
                la RIGA VALORE l'hq_country preferisce pero' il paese
                (P17->P297) della localita' P159 quando dichiarata
-               (decisione Giuseppe 13/12): colonna 'paese_sede' calcolata
-               in `arricchisci_candidato`; il P17 vale solo se P159 manca.
+               (decisione Giuseppe 13/12): colonna 'paese_sede'; il P17 vale
+               solo se P159 manca. Regola sede multipla (sempre 13/12): se
+               l'item ha PIU' P159 in paesi DIVERSI la sede e' ambigua e il
+               claim hq_country NON si emette — l'export ricomputa paese_sede
+               su TUTTE le P159 dalla cache grezza (`paesi_da_sede`) e marca
+               la riga 'paese_sede_ambiguo'; piu' P159 concordi si emettono.
   - capogruppo: P749 (qid) / isin: P946 / linkedin: P4264 / sede: P159 (label)
 
 I valori arrivano dal parser `candidato_da_entita()` (piu' sotto), che
@@ -544,29 +548,53 @@ def filiale_blocca_hq_country(motivi: list[str]) -> bool:
             or {"item_con_capogruppo", "paese_item_diverso"} <= set(motivi))
 
 
+def _iso_paese_di_luogo(luogo: str, catalogo: Mapping[str, dict]) -> str | None:
+    """ISO alpha-2 (P17->P297) di UNA localita'; prima catena risolvibile."""
+    entita_luogo = catalogo.get(luogo.strip()) or {}
+    for st in (entita_luogo.get("claims") or {}).get("P17") or []:
+        valore = ((st.get("mainsnak") or {}).get("datavalue")
+                  or {}).get("value")
+        if not (isinstance(valore, dict)
+                and str(valore.get("id") or "").startswith("Q")):
+            continue
+        entita_paese = catalogo.get(str(valore["id"])) or {}
+        for stp in (entita_paese.get("claims") or {}).get("P297") or []:
+            iso = ((stp.get("mainsnak") or {}).get("datavalue")
+                   or {}).get("value")
+            if isinstance(iso, str) and re.fullmatch(r"[A-Za-z]{2}",
+                                                    iso.strip()):
+                return iso.strip().upper()
+    return None
+
+
+def paesi_da_sede(sede_qid: Any, catalogo: Mapping[str, dict]
+                  ) -> tuple[str | None, bool]:
+    """(ISO alpha-2, ambiguo) del paese/i della/e localita' P159, valutate
+    TUTTE (decisione Giuseppe 13/12): piu' P159 che portano a paesi DIVERSI =
+    sede ambigua -> (None, True) e il claim hq_country non si emette (caso
+    Sanity: Oslo NO + San Francisco US); stesso paese, o una sola localita'
+    risolvibile -> (paese, False); nessuna risolvibile -> (None, False).
+    Catena per localita': P17 della localita' -> P297 del paese."""
+    if not sede_qid:
+        return None, False
+    visti: dict[str, None] = {}
+    for luogo in str(sede_qid).split(";"):
+        iso = _iso_paese_di_luogo(luogo, catalogo)
+        if iso:
+            visti.setdefault(iso)
+    if len(visti) > 1:
+        return None, True
+    return next(iter(visti), None), False
+
+
 def paese_da_sede(sede_qid: Any, catalogo: Mapping[str, dict]) -> str | None:
     """ISO alpha-2 del paese (P17->P297) della localita' P159 (decisione
     Giuseppe 13/12: hq_country = paese della sede in P159 quando presente;
-    solo se P159 manca si usa il P17 dell'item). Prima localita' con catena
-    risolvibile, in ordine di documento; None se nessuna risolve."""
-    if not sede_qid:
-        return None
-    for luogo in str(sede_qid).split(";"):
-        entita_luogo = catalogo.get(luogo.strip()) or {}
-        for st in (entita_luogo.get("claims") or {}).get("P17") or []:
-            valore = ((st.get("mainsnak") or {}).get("datavalue")
-                      or {}).get("value")
-            if not (isinstance(valore, dict)
-                    and str(valore.get("id") or "").startswith("Q")):
-                continue
-            entita_paese = catalogo.get(str(valore["id"])) or {}
-            for stp in (entita_paese.get("claims") or {}).get("P297") or []:
-                iso = ((stp.get("mainsnak") or {}).get("datavalue")
-                       or {}).get("value")
-                if isinstance(iso, str) and re.fullmatch(r"[A-Za-z]{2}",
-                                                        iso.strip()):
-                    return iso.strip().upper()
-    return None
+    solo se P159 manca si usa il P17 dell'item). Piu' P159 concordi danno il
+    paese comune; P159 in paesi diversi danno None (sede ambigua, vedi
+    `paesi_da_sede`)."""
+    paese, _ = paesi_da_sede(sede_qid, catalogo)
+    return paese
 
 
 def pulisci_settore(settore: Any) -> str | None:
@@ -891,7 +919,10 @@ def arricchisci_candidato(r: dict, catalogo: dict[str, dict]) -> dict:
     Aggiunge 'paese_sede': ISO alpha-2 del paese della localita' P159
     (P17->P297 della sede), calcolato sul QID grezzo prima della mappatura
     a label di 'sede' (decisione Giuseppe 13/12: l'hq_country della riga
-    valore preferisce la sede P159; il P17 resta in 'paese')."""
+    valore preferisce la sede P159; il P17 resta in 'paese'). Qui 'sede' e'
+    la PRIMA P159: la regola sede multipla (piu' P159 in paesi diversi ->
+    ambigua, nessun hq_country) viene applicata in `esporta_accettati` su
+    tutte le P159 dell'item dalla cache grezza."""
     label, iso = _tabelle_etichette(catalogo)
     out = dict(r)
     out["paese_sede"] = paese_da_sede(out.get("sede"), catalogo)
@@ -1484,8 +1515,26 @@ Generato: {r['generato_at']} — fonte: {r['fonte']}
 
 
 # ── esporta accettati ────────────────────────────────────────────────
+def _catalogo_workdir(workdir: Path) -> dict[str, dict] | None:
+    """Cache grezza wbgetentities del workdir (entita.json + ausiliarie.json),
+    la stessa sorgente con cui il fetch arricchisce i candidati: qui l'export
+    la riusa per risolvere TUTTE le P159 di un item (regola sede multipla).
+    None se i file mancano: l'export torna alle colonne gia' in DuckDB."""
+    entita_p, aus_p = workdir / "entita.json", workdir / "ausiliarie.json"
+    if not (entita_p.is_file() and aus_p.is_file()):
+        return None
+    ausiliarie = json.loads(aus_p.read_text(encoding="utf-8"))
+    entita = json.loads(entita_p.read_text(encoding="utf-8"))
+    return {**ausiliarie, **entita}
+
+
 def esporta_accettati(workdir: Path) -> dict:
     con = _apri_duckdb(workdir)
+    catalogo = _catalogo_workdir(workdir)
+    if catalogo is None:
+        log.warning("esporta accettati: cache entita/ausiliarie assente in %s "
+                    "— paese_sede non ricomputato (regola P159 multipla non "
+                    "applicata)", workdir)
     percorso = workdir / EXPORT_NOME
     provenienza = {"fonte": FONTE,
                    "esportato_at": dt.datetime.now(dt.UTC).isoformat()}
@@ -1517,16 +1566,33 @@ def esporta_accettati(workdir: Path) -> dict:
                     if chiave_export in viste:
                         raise RuntimeError(f"export non 1:1: coppia duplicata {chiave_export}")
                     viste.add(chiave_export)
+                    # regola sede multipla (decisione Giuseppe 13/12):
+                    # paese_sede viene ricomputato su TUTTE le P159 dell'item
+                    # dalla cache grezza; piu' P159 in paesi diversi -> sede
+                    # ambigua: paese_sede None + flag (nessun claim
+                    # hq_country dalla riga valore). Senza cache: colonne
+                    # DuckDB del match (prima P159), regola non applicata.
+                    paese_sede_export = paese_sede
+                    ambiguo_export = False
+                    if catalogo is not None:
+                        item_ent = catalogo.get(str(qid)) or {}
+                        p159 = _qid_tutti(item_ent.get("claims") or {}, "P159")
+                        if p159:
+                            paese_sede_export, ambiguo_export = paesi_da_sede(
+                                p159, catalogo)
+                    wd_export = {"nome": nome, "sito": sito, "p31": p31,
+                                 "settore": settore, "dipendenti": dipendenti,
+                                 "dipendenti_anno": dipendenti_anno,
+                                 "fondata": fondata, "paese": paese,
+                                 "capogruppo": capogruppo, "isin": isin,
+                                 "linkedin": linkedin, "sede": sede,
+                                 "descrizione": descrizione,
+                                 "paese_sede": paese_sede_export}
+                    if ambiguo_export:
+                        wd_export["paese_sede_ambiguo"] = True
                     f.write(json.dumps({
                         "golden_id": golden_id, "qid": qid, "chiave": chiave,
-                        "wikidata": {"nome": nome, "sito": sito, "p31": p31,
-                                     "settore": settore, "dipendenti": dipendenti,
-                                     "dipendenti_anno": dipendenti_anno,
-                                     "fondata": fondata, "paese": paese,
-                                     "capogruppo": capogruppo, "isin": isin,
-                                     "linkedin": linkedin, "sede": sede,
-                                     "descrizione": descrizione,
-                                     "paese_sede": paese_sede},
+                        "wikidata": wd_export,
                         "golden": {"trade_name": trade_name, "legal_name": legal_name,
                                    "primary_domain": primary_domain,
                                    "hq_country": hq_country,
@@ -1701,17 +1767,23 @@ def riga_valore_da_export(m: Mapping[str, Any], *, aggiornato: str) -> dict[str,
     # ── paese della riga valore (decisione Giuseppe 13/12/2026): hq_country
     # = paese (P17->P297) della localita' in P159 quando l'item la dichiara;
     # solo se P159 manca si usa il P17 dell'item (logica attuale: singola
-    # ISO-2, stringhe multi-paese o non ISO non emettono claim). P159
-    # presente ma non risolvibile (localita' fuori cache): nessun paese —
-    # «nel dubbio: non scrivere». Il P17 grezzo resta in evidence.
+    # ISO-2, stringhe multi-paese o non ISO non emettono claim). Piu' P159
+    # in paesi DIVERSI = sede ambigua: nessun paese, nessun claim hq_country
+    # (flag dall'export, calcolato su tutte le P159). P159 presente ma non
+    # risolvibile (localita' fuori cache): nessun paese — «nel dubbio: non
+    # scrivere». Il P17 grezzo resta in evidence.
     paese_p17 = wd.get("paese")
     sede_presente = bool(str(wd.get("sede") or "").strip())
     paese_sede = str(wd.get("paese_sede") or "").strip() or None
     if sede_presente:
         evidence["paese_regola"] = "p159"
-        paese_valore = paese_sede
-        if not paese_valore:
-            evidence["paese_p159_non_risolto"] = True
+        if wd.get("paese_sede_ambiguo"):
+            evidence["paese_p159_ambiguo"] = True
+            paese_valore = None
+        else:
+            paese_valore = paese_sede
+            if not paese_valore:
+                evidence["paese_p159_non_risolto"] = True
     else:
         evidence["paese_regola"] = "p17"
         paese_valore = paese_p17

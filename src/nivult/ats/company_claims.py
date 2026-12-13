@@ -575,7 +575,9 @@ def claims_from_wikidata_merge(
       sul Golden della filiale;
     - `industry`: i token rimasti grezzi ^Q\\d+$ (etichetta P452 assente su
       Wikidata) si scartano; se non resta nulla, nessun claim;
-    - `hq_country`: la regola P159-vs-P17 e la soppressione ESEF/filiale con
+    - `hq_country`: la regola P159-vs-P17 (con sede multipla ambigua gia'
+      risolta in `wikidata_merge.riga_valore_da_export`: P159 in paesi diversi
+      -> riga senza paese, nessun claim) e la soppressione ESEF/filiale con
       paese gia' presente vivono nella riga valore e in
       `integra_wikidata_merge_nel_build` (servono il contesto del Golden).
     """

@@ -19,13 +19,19 @@ Copre i 5 requisiti del verbo di scrittura:
      mai contraddetto se ESEF (soppresso solo se divergente o ESEF discordi,
      emesso se concorde) ne' sulle filiali con paese gia' presente;
      industry senza token grezzi ^Q\\d+$ (scartati, non resta nulla -> niente
-     claim).
+     claim);
+  7. regola sede multipla (13/12, Fix 4 — caso Sanity Oslo NO + San
+     Francisco US): piu' P159 dell'item in paesi DIVERSI = sede ambigua,
+     il claim hq_country non si emette (né riempire né sovrascrivere);
+     piu' P159 concordi si emettono. L'export la ricalcola su tutte le
+     P159 dalla cache grezza e marca 'paese_sede_ambiguo'.
 """
 from __future__ import annotations
 
 import csv
 import datetime as dt
 import json
+import shutil
 import socket
 import uuid
 from pathlib import Path
@@ -923,6 +929,172 @@ def test_hq_country_esef_divergente_soppresso_concorde_emesso_discorde_soppresso
     assert stats["hq_country_soppressi_esef"] == 1
     assert stats["hq_country_soppressi_esef_discordi"] == 1
     assert stats["hq_country_concordi_esef"] == 0
+
+
+# ── 7. regola sede multipla (Fix 4, caso Sanity: Oslo NO + SF US) ───────
+
+
+def test_paesi_da_sede_regola_multipla_ambigua_e_concordi():
+    """Piu' P159 che portano a paesi DIVERSI = sede ambigua -> (None, True),
+    nessun hq_country; piu' P159 nello stesso paese -> (paese, False); una
+    sola risolvibile fra piu' P159 -> quella, non ambigua."""
+    catalogo = {
+        "Q1000": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1001"}}}}]}},
+        "Q1001": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "fi"}}}]}},
+        "Q1002": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1003"}}}}]}},
+        "Q1003": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "NO"}}}]}},
+        "Q1004": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1005"}}}}]}},
+        "Q1005": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "FI"}}}]}},
+    }
+    # singola P159
+    assert wikidata_merge.paesi_da_sede("Q1000", catalogo) == ("FI", False)
+    # piu' P159 concordi (stesso paese, case diverso): si emette
+    assert wikidata_merge.paesi_da_sede("Q1000;Q1004", catalogo) == ("FI", False)
+    # Sanity: Oslo NO + San Francisco US -> ambigua
+    assert wikidata_merge.paesi_da_sede("Q1002;Q1004", catalogo) == (None, True)
+    assert wikidata_merge.paesi_da_sede("Q1004;Q1002", catalogo) == (None, True)
+    # una non risolvibile fra piu' P159: vale l'unica risolta, non ambigua
+    assert wikidata_merge.paesi_da_sede("Q1000;Q9999", catalogo) == ("FI", False)
+    # nessuna risolvibile
+    assert wikidata_merge.paesi_da_sede("Q9999", catalogo) == (None, False)
+    assert wikidata_merge.paesi_da_sede(None, catalogo) == (None, False)
+    # wrapper a singolo valore: stessa semantica di prima
+    assert wikidata_merge.paese_da_sede("Q1000;Q1004", catalogo) == "FI"
+    assert wikidata_merge.paese_da_sede("Q1002;Q1004", catalogo) is None
+
+
+def test_riga_valore_sede_multipla_ambigua_nessun_paese():
+    """Riga valore con flag 'paese_sede_ambiguo' (dall'export): paese None,
+    evidence dedicata, nessun claim hq_country ne' a riempire ne' a
+    sovrascrivere; il caso concorde resta invariato."""
+    ambigua = _riga_valore_minima(nome="Sanity", paese=None, sede="Oslo",
+                                  paese_sede=None, paese_sede_ambiguo=True)
+    assert ambigua["paese"] is None
+    assert ambigua["evidence"]["paese_regola"] == "p159"
+    assert ambigua["evidence"]["paese_p159_ambiguo"] is True
+    assert "paese_p159_non_risolto" not in ambigua["evidence"]
+    # il claim hq_country NON si emette dalla riga ambigua (gli altri campi si)
+    claim = claims_from_wikidata_merge([{**ambigua, "merge": "wikidata:merge"}])
+    assert [c.attribute for c in claim if c.attribute == "hq_country"] == []
+    assert [c.attribute for c in claim] == ["wikidata_qid", "trade_name"]
+
+    # export senza il flag (cache assente): comportamento del giro 2
+    legacy = _riga_valore_minima(nome="Sanity", paese=None, sede="Oslo",
+                                 paese_sede="NO")
+    assert legacy["paese"] == "NO"
+    assert "paese_p159_ambiguo" not in legacy["evidence"]
+
+
+def test_export_accettati_ricomputa_sede_multipla_dalla_cache(tmp_path):
+    """L'export ricalcola paese_sede su TUTTE le P159 della cache grezza:
+    item a P159 multi-paese esce con paese_sede None + flag; item a P159
+    singola/concorde esce col paese, flag assente; senza cache restano le
+    colonne DuckDB del match."""
+    (tmp_path / "entita.json").write_text(json.dumps({
+        "Q42": {"claims": {"P159": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1000"}}}},
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1002"}}}},
+        ]}},
+        "Q43": {"claims": {"P159": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1000"}}}},
+        ]}},
+    }), encoding="utf-8")
+    (tmp_path / "ausiliarie.json").write_text(json.dumps({
+        "Q1000": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1001"}}}}]}},
+        "Q1001": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "NO"}}}]}},
+        "Q1002": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1003"}}}}]}},
+        "Q1003": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "US"}}}]}},
+    }), encoding="utf-8")
+    con = duckdb.connect(str(tmp_path / "wikidata.duckdb"))
+    con.execute("""CREATE TABLE wikidata_match_candidates (
+        golden_id VARCHAR, qid VARCHAR, chiave VARCHAR, status VARCHAR,
+        nome VARCHAR, sito VARCHAR, p31 VARCHAR, settore VARCHAR,
+        dipendenti VARCHAR, dipendenti_anno VARCHAR, fondata VARCHAR,
+        paese VARCHAR, capogruppo VARCHAR, isin VARCHAR, linkedin VARCHAR,
+        sede VARCHAR, descrizione VARCHAR, provenienza VARCHAR,
+        paese_sede VARCHAR, evidence VARCHAR, trade_name VARCHAR,
+        legal_name VARCHAR, primary_domain VARCHAR, hq_country VARCHAR,
+        founded_date VARCHAR, industry VARCHAR, size_range VARCHAR,
+        linkedin_url VARCHAR)""")
+    con.executemany("""INSERT INTO wikidata_match_candidates VALUES
+        (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+        (GID_ACME, "Q42", "dominio", "accettato", "Sanity", None, None, None,
+         None, None, None, None, None, None, None, "Oslo", None, None,
+         "NO", None, "Sanity", None, "sanity.io", "US", None, None, None, None),
+        (GID_BETA, "Q43", "dominio", "accettato", "Norsk", None, None, None,
+         None, None, None, None, None, None, None, "Oslo", None, None,
+         "NO", None, "Norsk", None, "norsk.no", "NO", None, None, None, None),
+    ])
+    con.close()
+    meta = wikidata_merge.esporta_accettati(tmp_path)
+    assert meta["righe"] == 2
+    righe = {r["qid"]: r for r in (
+        json.loads(x) for x in (tmp_path / wikidata_merge.EXPORT_NOME)
+        .read_text(encoding="utf-8").splitlines())}
+    # P159 multi-paese: sede ambigua, nessun paese, flag presente
+    assert righe["Q42"]["wikidata"]["paese_sede"] is None
+    assert righe["Q42"]["wikidata"]["paese_sede_ambiguo"] is True
+    # P159 singola: paese ricomputato concorde col vecchio, flag assente
+    assert righe["Q43"]["wikidata"]["paese_sede"] == "NO"
+    assert "paese_sede_ambiguo" not in righe["Q43"]["wikidata"]
+
+    # senza cache nel workdir: fallback alle colonne del match (giro 2)
+    senza_cache = tmp_path / "senza_cache"
+    senza_cache.mkdir()
+    shutil.copy(tmp_path / "wikidata.duckdb", senza_cache / "wikidata.duckdb")
+    meta2 = wikidata_merge.esporta_accettati(senza_cache)
+    assert meta2["righe"] == 2
+    righe2 = {r["qid"]: r for r in (
+        json.loads(x) for x in (senza_cache / wikidata_merge.EXPORT_NOME)
+        .read_text(encoding="utf-8").splitlines())}
+    assert righe2["Q42"]["wikidata"]["paese_sede"] == "NO"
+    assert "paese_sede_ambiguo" not in righe2["Q42"]["wikidata"]
+
+
+def test_hq_country_sede_multipla_ambigua_nel_build(tmp_path):
+    """Build reale outcore (caso Sanity): Golden con paese ATS US e riga
+    valore a sede multipla ambigua -> hq_country resta US (il claim
+    wikidata non si emette); col valore p159 non ambiguo invece US->NO."""
+    res = resolve_subjects(subjects_from_ats_rows([{
+        "company_id": CID_ACME, "platform_id": "greenhouse", "slug": "acme",
+        "company_name": "Acme ATS", "site_domain": "acme.com", "country": "US",
+        "source_type": "direct",
+    }]))
+    gid = res.entities[0].golden_id
+
+    # 1) sede multipla ambigua: nessun claim hq_country wikidata, US resta
+    valori, _ = wikidata_merge.prepara_valori_scelta([_item_export(
+        gid, "Q42", "dominio", dominio="acme.com",
+        nome="Acme Wikidata", paese=None, sede="Oslo", paese_sede=None,
+        paese_sede_ambiguo=True,
+    )], aggiornato="2026-12-13T10:00:00+00:00")
+    assert valori[0]["paese"] is None
+    paths = _snapshot_paths(tmp_path / "snap_amb", valori=valori, country="US")
+    g = _golden_reale(paths, tmp_path / "run_amb")
+    assert g["hq_country"] == "US"
+    assert json.loads(g["lineage"])["hq_country"]["source"] == "ats"
+
+    # 2) controllo: stesso item col paese della prima P159 (giro 2):
+    # il claim wikidata si emette e corregge US -> NO
+    valori2, _ = wikidata_merge.prepara_valori_scelta([_item_export(
+        gid, "Q42", "dominio", dominio="acme.com",
+        nome="Acme Wikidata", paese=None, sede="Oslo", paese_sede="NO",
+    )], aggiornato="2026-12-13T10:00:00+00:00")
+    paths2 = _snapshot_paths(tmp_path / "snap_conc", valori=valori2,
+                             country="US")
+    g2 = _golden_reale(paths2, tmp_path / "run_conc")
+    assert g2["hq_country"] == "NO"
+    assert json.loads(g2["lineage"])["hq_country"]["source"] == "wikidata"
 
 
 def test_scelte_manuali_vincono_e_validazione_fail_closed():
