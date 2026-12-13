@@ -54,7 +54,7 @@ CANDIDATI_COLS = (
     "qid", "lei", "sito", "nome", "p31", "settore", "dipendenti",
     "dipendenti_anno", "fondata", "paese", "capogruppo", "isin", "linkedin",
     "sede", "descrizione", "provenienza", "p31_label", "impresa_collegata",
-    "via_collegato",
+    "via_collegato", "paese_sede",
 )
 
 
@@ -65,6 +65,13 @@ def _reset_classe_impresa():
     wikidata_merge.imposta_classe_impresa(None)
     yield
     wikidata_merge.imposta_classe_impresa(None)
+
+
+@pytest.fixture(autouse=True)
+def _no_scelte_file(monkeypatch):
+    """I test sintetici non usano il file reale delle scelte manuali (i suoi
+    Golden non esistono nei dati finti e la validazione e' fail-closed)."""
+    monkeypatch.setattr(wikidata_merge, "carica_scelte", lambda *a, **k: {})
 
 
 def _scrivi_csv(percorso: Path, colonne: tuple[str, ...], righe: list[tuple]) -> None:
@@ -90,7 +97,7 @@ def _wd(qid: str, sito: str | None = None, nome: str = "Acme",
         via_collegato: str | None = None) -> tuple:
     return (qid, lei, sito, nome, p31, None, None, dipendenti_anno, fondata,
             paese, None, None, None, None, None, "test", None,
-            impresa_collegata, via_collegato)
+            impresa_collegata, via_collegato, None)
 
 
 @pytest.fixture

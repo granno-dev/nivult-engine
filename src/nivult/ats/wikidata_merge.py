@@ -32,7 +32,11 @@ dei Golden. Formato candidato (una riga per item):
   - settore:   P452 (label) / dipendenti: P1128 (intero) / fondata: P571
   - dipendenti_anno: l'anno P585 (point in time) del valore P1128 scelto,
                conservato accanto al numero
-  - paese:     P17 come ISO 3166-1 alpha-2 (il fetch risolve il QID)
+  - paese:     P17 come ISO 3166-1 alpha-2 (il fetch risolve il QID). Per
+               la RIGA VALORE l'hq_country preferisce pero' il paese
+               (P17->P297) della localita' P159 quando dichiarata
+               (decisione Giuseppe 13/12): colonna 'paese_sede' calcolata
+               in `arricchisci_candidato`; il P17 vale solo se P159 manca.
   - capogruppo: P749 (qid) / isin: P946 / linkedin: P4264 / sede: P159 (label)
 
 I valori arrivano dal parser `candidato_da_entita()` (piu' sotto), che
@@ -162,6 +166,7 @@ WORKDIR_DEFAULT = "/mnt/HC_Volume_106941692/wikidata-staging"
 EXPORT_NOME = "export-accettati-wikidata.jsonl"
 VALORI_NOME = "valori-scrittura-wikidata.csv"
 ESCLUSIONI_DEFAULT = Path(__file__).with_name("wikidata_esclusioni.json")
+SCELTE_DEFAULT = Path(__file__).with_name("wikidata_scelte.json")
 REPORT_NOME = "report-wikidata"
 FONTE = "Wikidata Query Service, CC0 1.0"
 MERGE_MARKER = WIKIDATA_MERGE_MARKER
@@ -446,6 +451,133 @@ def nome_monoparola(nome: Any) -> bool:
 
 def cctld_paese(cc: Any) -> str | None:
     return pdl_merge.cctld_paese(cc)
+
+
+# ── criterio deterministico «filiale/ramo nazionale» (decisione Giuseppe
+# 13/12/2026): il claim headcount NON si genera su questi Golden (mai i
+# dipendenti di gruppo di un item sul Golden di una filiale) e per loro il
+# claim hq_country NON si genera quando il Golden ha gia' un paese (Wikidata
+# non deve sostituire il paese locale dichiarato con quello della
+# capogruppo). Tre indizi INDIPENDENTI, ciascuno sufficiente per il
+# headcount; per il hq_country vale la regola stretta spiegata sotto.
+# «Nel dubbio: non scrivere».
+#
+# F1 nome_unita_nazionale: trade_name o legal_name del Golden contiene un
+#    marcatore di unita' nazionale/regionale come token separato o tra
+#    parentesi («Tenneco (Belgium)», «Universal Music France», «Sibelco
+#    Nordic»). Lista versionata qui sotto: nomi di paesi (en + principali
+#    locali), macro-regioni d'impiego comuni e qualificatori tipo «UK».
+#    MAI token ambigui che possano far parte del marchio: «US» escluso
+#    («US Foods» e' il gruppo), «France» e' ammesso perche' come token
+#    separato indica l'unita' nazionale («Air France» non e' un Golden del
+#    piano con dipendenti: verificato sui 924).
+# F2 paese_item_diverso: hq_country del Golden (ISO-2) noto e diverso dal
+#    paese ISO dell'item (P17): l'item descrive un soggetto con sede in
+#    un altro paese (capogruppo estera o golden con paese dichiarato
+#    scorretto — in entrambi i casi i «dipendenti di gruppo» sull'entita'
+#    puntata non sono quelli del Golden).
+# F3 item_con_capogruppo: l'item dichiara un genitore P749 DIVERSO da se'
+#    stesso (label/QID normalizzato diverso dal nome item): il P1128 con
+#    scope 'group' rischia di essere il consolidato del gruppo del genitore.
+#    P749 che punta all'item stesso (WS Audiology -> WS Audiology) NON
+#    conta: l'item e' la testa del gruppo.
+#
+# Effetto misurato sui 924 del piano (13/12): l'unione F1|F2|F3 prende
+# tutti i 61 del primo giro piu' 109 Golden senza dipendenti (nessun
+# effetto pratico sul headcount); per WS Audiology (auto-genitore) l'effetto
+# e' nullo perche' il suo P1128 non ha anno (decisione «dato recente»).
+
+UNITA_NAZIONALI_RX = re.compile(
+    r"(?:\b|\()(?:"
+    r"canada|germany|deutschland|sweden|sverige|italy|italia|france(?!s)|"
+    r"spain|espana|espanha|united kingdom|uk|netherlands|nederland|"
+    r"belgium|belgique|belgien|austria|osterreich|switzerland|schweiz|"
+    r"suisse|svizzera|norway|norge|denmark|danmark|finland|suomi|poland|"
+    r"polska|portugal|australia|india|japan|mexico|brazil|brasil|"
+    r"singapore|ireland|israel|emea|apac|latam|north america|nordic|"
+    r"nordics|scandinavia|benelux|dach|new zealand|usa|türkiye|turkey|"
+    r"china|korea|hong kong|taiwan|thailand|malaysia|indonesia|"
+    r"philippines|vietnam|argentina|chile|colombia|peru|uruguay|"
+    r"south africa|czech|slovakia|slovenia|hungary|magyar|romania|"
+    r"bulgaria|greece|frankreich|espagne|vereinigtes|england|scotland|"
+    r"wales"
+    r")(?:\b|\))", re.IGNORECASE)
+
+
+def _norm_testo(valore: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(valore or "").lower())
+
+
+def indizi_filiale(golden: Mapping[str, Any] | None,
+                   wd: Mapping[str, Any]) -> list[str]:
+    """Indizi di filiale/ramo nazionale fra il Golden e l'item scelto.
+    Ritorna la lista dei motivi (vuota = Golden «capogruppo», nessun
+    vincolo). Determinismo: solo questi tre indizi, dati gia' nel match."""
+    motivi: list[str] = []
+    g = golden or {}
+    nome_golden = f"{g.get('trade_name') or ''} {g.get('legal_name') or ''}"
+    if UNITA_NAZIONALI_RX.search(nome_golden):
+        motivi.append("nome_unita_nazionale")
+    hq = str(g.get("hq_country") or "").strip().upper()
+    paese_item = str(wd.get("paese") or "").strip()
+    paese_iso = (paese_item if re.fullmatch(r"[A-Z]{2}", paese_item)
+                 else None)
+    if hq and paese_iso and hq != paese_iso:
+        motivi.append("paese_item_diverso")
+    capo = str(wd.get("capogruppo") or "").strip()
+    if capo and _norm_testo(capo) != _norm_testo(wd.get("nome")):
+        motivi.append("item_con_capogruppo")
+    return motivi
+
+
+def filiale_blocca_hq_country(motivi: list[str]) -> bool:
+    """Per quali filiali il claim hq_country NON si genera se il Golden ha
+    gia' un paese: il Golden E' una unita' locale (nome marcato) oppure
+    l'item e' controllata E descrive un paese diverso (caso «paese della
+    capogruppo»). Il solo paese diverso senza altri indizi (es. Zumtobel
+    Group con hq BE dichiarato scorretto, item AT) NON basta: la' il fix
+    del paese e' voluto. Il solo capogruppo senza paese diverso (item
+    controllata ma coerente col Golden) non basta: il P17 dell'item e'
+    quello dell'entita' stessa."""
+    return ("nome_unita_nazionale" in motivi
+            or {"item_con_capogruppo", "paese_item_diverso"} <= set(motivi))
+
+
+def paese_da_sede(sede_qid: Any, catalogo: Mapping[str, dict]) -> str | None:
+    """ISO alpha-2 del paese (P17->P297) della localita' P159 (decisione
+    Giuseppe 13/12: hq_country = paese della sede in P159 quando presente;
+    solo se P159 manca si usa il P17 dell'item). Prima localita' con catena
+    risolvibile, in ordine di documento; None se nessuna risolve."""
+    if not sede_qid:
+        return None
+    for luogo in str(sede_qid).split(";"):
+        entita_luogo = catalogo.get(luogo.strip()) or {}
+        for st in (entita_luogo.get("claims") or {}).get("P17") or []:
+            valore = ((st.get("mainsnak") or {}).get("datavalue")
+                      or {}).get("value")
+            if not (isinstance(valore, dict)
+                    and str(valore.get("id") or "").startswith("Q")):
+                continue
+            entita_paese = catalogo.get(str(valore["id"])) or {}
+            for stp in (entita_paese.get("claims") or {}).get("P297") or []:
+                iso = ((stp.get("mainsnak") or {}).get("datavalue")
+                       or {}).get("value")
+                if isinstance(iso, str) and re.fullmatch(r"[A-Za-z]{2}",
+                                                        iso.strip()):
+                    return iso.strip().upper()
+    return None
+
+
+def pulisci_settore(settore: Any) -> str | None:
+    """Dal settore «etichette;Q112165xxx;...» toglie i token rimasti grezzi
+    ^Q\\d+$ (decisione Giuseppe 13/12: un settore senza etichetta non si
+    scrive; se non resta nulla -> nessun claim industry). Ritorna la lista
+    pulita separata da ';' o None se vuota."""
+    if not settore:
+        return None
+    tenuti = [t.strip() for t in str(settore).split(";")
+              if t.strip() and not re.fullmatch(r"Q[1-9][0-9]*", t.strip())]
+    return ";".join(tenuti) or None
 
 
 # ── parser dei claim (JSON di wbgetentities/SPARQL che il modulo usa) ──
@@ -754,9 +886,14 @@ def _mappa_qid(valore: Any, tabella: dict) -> str | None:
 
 def arricchisci_candidato(r: dict, catalogo: dict[str, dict]) -> dict:
     """Risolve QID ausiliari in label en / ISO-2 (P297) su una riga
-    candidato grezza da `candidato_da_entita` (stessa mappatura del fetch)."""
+    candidato grezza da `candidato_da_entita` (stessa mappatura del fetch).
+    Aggiunge 'paese_sede': ISO alpha-2 del paese della localita' P159
+    (P17->P297 della sede), calcolato sul QID grezzo prima della mappatura
+    a label di 'sede' (decisione Giuseppe 13/12: l'hq_country della riga
+    valore preferisce la sede P159; il P17 resta in 'paese')."""
     label, iso = _tabelle_etichette(catalogo)
     out = dict(r)
+    out["paese_sede"] = paese_da_sede(out.get("sede"), catalogo)
     out["settore"] = _mappa_qid(out.get("settore"), label)
     out["paese"] = _mappa_qid(out.get("paese"), iso)
     out["sede"] = _mappa_qid(out.get("sede"), label)
@@ -806,6 +943,7 @@ def materializza_imprese_collegate(candidati: list[dict], entita: dict,
         if not ent:
             continue
         r = candidato_da_entita(q, ent)
+        r["paese_sede"] = paese_da_sede(r.get("sede"), catalogo)
         r["settore"] = _mappa_qid(r["settore"], label)
         r["paese"] = _mappa_qid(r["paese"], iso)
         r["sede"] = _mappa_qid(r["sede"], label)
@@ -912,8 +1050,10 @@ CANDIDATI_COLONNE = (
     "provenienza",
     # aggiunte (mai rinominate/tolte): p31 resta QID; p31_label e' per
     # l'occhio umano; impresa_collegata = QID proposto via_item_collegato;
-    # via_collegato='true' sull'item-impresa materializzato (niente scorciatoia LEI).
-    "p31_label", "impresa_collegata", "via_collegato",
+    # via_collegato='true' sull'item-impresa materializzato (niente scorciatoia LEI);
+    # paese_sede = ISO-2 del paese della localita' P159 (P17->P297 della sede),
+    # usato per l'hq_country della riga valore (P159 preferito al P17).
+    "p31_label", "impresa_collegata", "via_collegato", "paese_sede",
 )
 
 
@@ -946,7 +1086,7 @@ def staging(workdir: Path, dsn: str, refresh: bool = False,
                     f"SELECT * FROM read_csv('{percorso_candidati}', header=true, all_varchar=true)")
         colonne_cand = {r[1] for r in con.execute(
             "PRAGMA table_info('wikidata_candidates')").fetchall()}
-        for col in ("p31_label", "impresa_collegata", "via_collegato"):
+        for col in ("p31_label", "impresa_collegata", "via_collegato", "paese_sede"):
             if col not in colonne_cand:
                 con.execute(f"ALTER TABLE wikidata_candidates ADD COLUMN {col} VARCHAR")
         conteggi_db = {
@@ -998,7 +1138,7 @@ _SQL_MATCH_WD = [
               c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
-              c.impresa_collegata, c.via_collegata_flag,
+              c.impresa_collegata, c.via_collegata_flag, c.paese_sede,
               'lei' AS chiave
          FROM golden_snapshot g JOIN _cand c
            ON nivult_wd_norm_lei(g.lei) IS NOT NULL
@@ -1014,7 +1154,7 @@ _SQL_MATCH_WD = [
               c.dipendenti_anno,
               c.fondata, c.paese, c.capogruppo, c.isin, c.linkedin,
               c.sede, c.descrizione, c.provenienza, c.lei_norm, c.sito_norm,
-              c.impresa_collegata, c.via_collegata_flag,
+              c.impresa_collegata, c.via_collegata_flag, c.paese_sede,
               'dominio' AS chiave
          FROM golden_snapshot g
          JOIN _cand c ON coalesce(c.sito_norm, c.sito_host) = coalesce(
@@ -1044,7 +1184,7 @@ _SQL_MATCH_WD = [
               sito, nome, p31, impresa_collegata,
               settore, dipendenti, dipendenti_anno, fondata, paese,
               capogruppo, isin, linkedin,
-              sede, descrizione, provenienza,
+              sede, descrizione, provenienza, paese_sede,
               CASE WHEN cl.lei_norm IS NOT NULL
                      OR (chiave = 'dominio' AND dg.n_golden > 1)
                    THEN 'conflitto_n1'
@@ -1354,9 +1494,9 @@ def esporta_accettati(workdir: Path) -> dict:
         cur = con.execute("""
             SELECT golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
                    dipendenti_anno, fondata, paese, capogruppo, isin, linkedin,
-                   sede, descrizione, provenienza, evidence, trade_name,
-                   legal_name, primary_domain, hq_country, founded_date,
-                   industry, size_range, linkedin_url
+                   sede, descrizione, provenienza, paese_sede, evidence,
+                   trade_name, legal_name, primary_domain, hq_country,
+                   founded_date, industry, size_range, linkedin_url
               FROM wikidata_match_candidates
              WHERE status = 'accettato'
              ORDER BY golden_id, qid""")
@@ -1368,8 +1508,8 @@ def esporta_accettati(workdir: Path) -> dict:
                 for r in lotti:
                     (golden_id, qid, chiave, nome, sito, p31, settore, dipendenti,
                      dipendenti_anno, fondata, paese, capogruppo, isin, linkedin,
-                     sede, descrizione,
-                     _provenienza_c, evidence, trade_name, legal_name,
+                     sede, descrizione, _provenienza_c, paese_sede,
+                     evidence, trade_name, legal_name,
                      primary_domain, hq_country, founded_date, _industry,
                      _size_range, _linkedin_url) = r
                     chiave_export = (golden_id, qid)
@@ -1384,7 +1524,8 @@ def esporta_accettati(workdir: Path) -> dict:
                                      "fondata": fondata, "paese": paese,
                                      "capogruppo": capogruppo, "isin": isin,
                                      "linkedin": linkedin, "sede": sede,
-                                     "descrizione": descrizione},
+                                     "descrizione": descrizione,
+                                     "paese_sede": paese_sede},
                         "golden": {"trade_name": trade_name, "legal_name": legal_name,
                                    "primary_domain": primary_domain,
                                    "hq_country": hq_country,
@@ -1422,6 +1563,30 @@ def carica_esclusioni(percorso: Path | None = None) -> dict[tuple[str, str], dic
     return out
 
 
+def carica_scelte(percorso: Path | None = None) -> dict[str, dict]:
+    """Scelte di voce fissate a mano (golden_id -> QID), file versionato:
+    vincono sullo spareggio automatico (decisione Giuseppe 13/12/2026).
+    Una voce e' valida solo se il QID e' fra i candidati ACCETTATI di quel
+    Golden: qui si valida solo la forma; l'appartenenza ai candidati e'
+    verificata da `seleziona_un_qid_per_golden`, che fallisce chiuso."""
+    path = percorso or SCELTE_DEFAULT
+    if not path.is_file():
+        if percorso is not None:
+            raise SystemExit(f"file scelte manuali non trovato: {path}")
+        return {}
+    voci = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(voci, list):
+        raise TypeError(f"file scelte non valido (atteso array): {path}")
+    out: dict[str, dict] = {}
+    for voce in voci:
+        gid = str(uuid.UUID(str(voce["golden_id"])))
+        qid = str(voce["qid"])
+        if not re.fullmatch(r"Q[1-9][0-9]*", qid) or not str(voce.get("motivo") or "").strip():
+            raise ValueError(f"voce di scelta manuale incompleta/non valida: {voce}")
+        out[gid] = dict(voce)
+    return out
+
+
 def campi_valorizzati(wd: Mapping[str, Any]) -> int:
     return sum(1 for c in CAMPI_ITEM if wd.get(c) not in (None, "", []))
 
@@ -1438,8 +1603,10 @@ def _chiave_ordinamento_qid(r: Mapping[str, Any]) -> tuple[int, int, int]:
 
 def seleziona_un_qid_per_golden(
     righe: Iterable[dict], esclusioni: Mapping[tuple[str, str], dict] | None = None,
+    scelte: Mapping[str, dict] | None = None,
 ) -> tuple[list[dict], dict[str, Any]]:
     escl = carica_esclusioni() if esclusioni is None else esclusioni
+    scel = carica_scelte() if scelte is None else scelte
     per_golden: dict[str, list[dict]] = defaultdict(list)
     esclusi: list[dict] = []
     letti = 0
@@ -1454,29 +1621,57 @@ def seleziona_un_qid_per_golden(
             })
             continue
         per_golden[gid].append(r)
+    # scelte manuali (decisione Giuseppe 13/12/2026): vincono sullo
+    # spareggio automatico, ma SOLO se il QID scelto e' fra i candidati
+    # accettati di quel Golden: altrimenti fail-closed (meglio non scrivere
+    # che puntare alla voce sbagliata).
+    scelte_applicate: list[dict] = []
+    scelte_non_valide: list[dict] = []
+    scelta_riga: dict[str, dict] = {}
+    for gid, voce in sorted(scel.items()):
+        qid = str(voce["qid"])
+        candidati = per_golden.get(gid) or []
+        prescelto = next((c for c in candidati if str(c["qid"]) == qid), None)
+        if prescelto is not None:
+            scelta_riga[gid] = prescelto
+            scelte_applicate.append({"golden_id": gid, "qid": qid,
+                                     "motivo": voce["motivo"]})
+        else:
+            scelte_non_valide.append({
+                "golden_id": gid, "qid": qid,
+                "accettati_di_questo_golden": [str(c["qid"]) for c in candidati],
+            })
+    if scelte_non_valide:
+        raise SystemExit(
+            "scelta manuale Wikidata non valida (QID non fra gli accettati "
+            "del Golden): " + json.dumps(scelte_non_valide, ensure_ascii=False))
     scelti: list[dict] = []
     multi: list[dict] = []
     for gid in sorted(per_golden):
         candidati = sorted(per_golden[gid], key=_chiave_ordinamento_qid)
-        scelto = dict(candidati[0])
+        manuale = scelta_riga.get(gid)
+        scelto = dict(manuale) if manuale is not None else dict(candidati[0])
         scelto["_n_candidati"] = len(candidati)
         scelti.append(scelto)
         if len(candidati) > 1:
+            ordinati = ([manuale] + [c for c in candidati if c is not manuale]) \
+                if manuale is not None else candidati
             multi.append({
                 "golden_id": gid,
                 "nome_golden": (scelto.get("golden") or {}).get("trade_name"),
                 "scelto": scelto["qid"],
-                "scartati": [c["qid"] for c in candidati[1:]],
+                "scartati": [c["qid"] for c in ordinati[1:]],
                 "classifica": [
                     {"qid": c["qid"], "chiave": c["chiave"],
                      "campi_valorizzati": campi_valorizzati(c.get("wikidata") or {})}
-                    for c in candidati
+                    for c in ordinati
                 ],
             })
     stats = {
         "letti": letti,
         "esclusi": esclusi,
         "multi_qid": multi,
+        "scelte_manuali": scelte_applicate,
         "abbinamenti": len(scelti),
         "golden": len(per_golden),
     }
@@ -1502,17 +1697,47 @@ def riga_valore_da_export(m: Mapping[str, Any], *, aggiornato: str) -> dict[str,
     evidence["n_candidati"] = int(m.get("_n_candidati") or 1)
     if m.get("provenienza") is not None:
         evidence["provenienza"] = m["provenienza"]
+    # ── paese della riga valore (decisione Giuseppe 13/12/2026): hq_country
+    # = paese (P17->P297) della localita' in P159 quando l'item la dichiara;
+    # solo se P159 manca si usa il P17 dell'item (logica attuale: singola
+    # ISO-2, stringhe multi-paese o non ISO non emettono claim). P159
+    # presente ma non risolvibile (localita' fuori cache): nessun paese —
+    # «nel dubbio: non scrivere». Il P17 grezzo resta in evidence.
+    paese_p17 = wd.get("paese")
+    sede_presente = bool(str(wd.get("sede") or "").strip())
+    paese_sede = str(wd.get("paese_sede") or "").strip() or None
+    if sede_presente:
+        evidence["paese_regola"] = "p159"
+        paese_valore = paese_sede
+        if not paese_valore:
+            evidence["paese_p159_non_risolto"] = True
+    else:
+        evidence["paese_regola"] = "p17"
+        paese_valore = paese_p17
+    evidence["paese_item_p17"] = paese_p17
+    # ── settore: i token rimasti grezzi ^Q\d+$ (etichetta assente su
+    # Wikidata alla data del fetch autorizzato) si scartano; se non resta
+    # nulla il claim industry non si genera. Il grezzo resta in evidence.
+    settore_pulito = pulisci_settore(wd.get("settore"))
+    if settore_pulito != (wd.get("settore") or None):
+        evidence["settore_raw"] = wd.get("settore")
+    # ── indizi di filiale/ramo nazionale (headcount mai; hq_country solo
+    # col Golden gia' provvisto di paese e secondo la regola stretta).
+    motivi_filiale = indizi_filiale(m.get("golden"), wd)
+    if motivi_filiale:
+        evidence["filiale"] = motivi_filiale
+        evidence["filiale_blocca_hq_country"] = filiale_blocca_hq_country(motivi_filiale)
     return {
         "golden_id": gid,
         "qid": qid,
         "chiave": chiave,
         "ancora": ancora,
         "nome": wd.get("nome"),
-        "paese": wd.get("paese"),
+        "paese": paese_valore,
         "fondata": wd.get("fondata"),
         "dipendenti": int(dip) if dip not in (None, "") else None,
         "dipendenti_anno": int(anno) if anno not in (None, "") else None,
-        "settore": wd.get("settore"),
+        "settore": settore_pulito,
         "isin": wd.get("isin"),
         "linkedin": wd.get("linkedin"),
         "capogruppo": wd.get("capogruppo"),
@@ -1530,9 +1755,10 @@ def riga_valore_da_export(m: Mapping[str, Any], *, aggiornato: str) -> dict[str,
 
 def prepara_valori_scelta(
     righe: Iterable[dict], esclusioni: Mapping[tuple[str, str], dict] | None = None,
+    scelte: Mapping[str, dict] | None = None,
     *, aggiornato: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    scelti, selezione = seleziona_un_qid_per_golden(righe, esclusioni)
+    scelti, selezione = seleziona_un_qid_per_golden(righe, esclusioni, scelte)
     ts = aggiornato or dt.datetime.now(dt.UTC).isoformat()
     return [riga_valore_da_export(m, aggiornato=ts) for m in scelti], selezione
 

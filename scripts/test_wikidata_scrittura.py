@@ -3,12 +3,20 @@
 Copre i 5 requisiti del verbo di scrittura:
   1. aggancio per golden_id (mai join per dominio) con parita' fra i due
      motori reali (`run_shadow` outcore e `run_shadow_python` GoldenBuilder);
-  2. un solo QID per Golden (LEI > dominio, poi piu' campi, poi QID numerico);
+  2. un solo QID per Golden (LEI > dominio, poi piu' campi, poi QID numerico),
+     con scelte manuali versionate che vincono sullo spareggio e validazione
+     fail-closed (QID scelto fra gli accettati del Golden);
   3. lista di esclusione manuale versionata (Goldbelt non si scrive);
   4. rollback chirurgico (`--annulla`) che ripulisce candidati E valori in
      un'unica transazione, e dry-run che non apre alcuna connessione;
   5. Golden fuso, spezzato o sparito al giro successivo: il claim cade, non
-     migra mai su un'altra azienda.
+     migra mai su un'altra azienda;
+  6. decisioni Giuseppe 13/12/2026: headcount solo con dato recente
+     (dipendenti_anno > ANNO_LIMITE_WD=2023) e mai sulle filiali (indizi
+     deterministici); hq_country = paese della sede P159 quando presente,
+     mai sovrascritto se ESEF ne' sulle filiali con paese gia' presente;
+     industry senza token grezzi ^Q\\d+$ (scartati, non resta nulla -> niente
+     claim).
 """
 from __future__ import annotations
 
@@ -54,6 +62,14 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", blocked)
     monkeypatch.setattr(socket, "getaddrinfo", blocked)
     monkeypatch.setattr(socket.socket, "connect", blocked)
+
+
+@pytest.fixture(autouse=True)
+def no_scelte_file(monkeypatch):
+    """I test sintetici non usano il file reale delle scelte manuali (i suoi
+    Golden non esistono nei dati finti e la validazione e' fail-closed): le
+    scelte sono coperte dal test dedicato con mappa esplicita."""
+    monkeypatch.setattr(wikidata_merge, "carica_scelte", lambda *a, **k: {})
 
 
 GID_ACME = str(uuid.uuid5(uuid.NAMESPACE_DNS, "acme.test"))
@@ -540,10 +556,258 @@ def test_golden_spezzato_ancora_migra_su_altro_golden_il_claim_cade():
     assert scarti[0]["motivo"] == "ancora_non_piu_sul_golden"
 
 
-def test_migrazione_0136_scope_ats_e_numerazione_valida():
-    migrazioni = migrate.discover(Path(migrate.MIGRATIONS_DIR))
-    versioni = [m.version for m in migrazioni]
-    assert versioni == list(range(1, max(versioni) + 1))
-    m136 = next(m for m in migrazioni if m.version == 136)
-    assert m136.scope == "ats"
-    assert m136.name == "wikidata_merge_values"
+def test_migrazioni_wikidata_0135_0136_scope_ats_lock_e_nessuna_fk():
+    """Le due migrazioni Wikidata (audit candidati + valori letti dal build):
+    scope ats, lock_timeout 5s, nessun vincolo FOREIGN KEY/REFERENCES verso
+    tabelle esistenti (verifica testuale: funziona su entrambi i rami, con
+    e senza il buco di numerazione 0133->0135)."""
+    import re
+
+    percorso = Path(migrate.MIGRATIONS_DIR)
+    m135 = (percorso / "0135_wikidata_match_candidates.sql").read_text(encoding="utf-8")
+    m136 = (percorso / "0136_wikidata_merge_values.sql").read_text(encoding="utf-8")
+    for testo, tabella in ((m135, "wikidata_match_candidates"),
+                           (m136, "wikidata_merge_values")):
+        assert testo.startswith("-- nivult:scope ats")
+        assert f"CREATE TABLE IF NOT EXISTS {tabella}" in testo
+        assert "SET LOCAL lock_timeout = '5s'" in testo
+        assert not re.search(r"\bFOREIGN\s+KEY\b|\bREFERENCES\b", testo,
+                             re.IGNORECASE)
+    assert "PRIMARY KEY (golden_id, qid)" in m135
+    assert "golden_id UUID PRIMARY KEY" in m136
+
+
+# ── 6. decisioni Giuseppe 13/12/2026 ────────────────────────────────────
+
+
+def _riga_valore_minima(golden=None, **wd):
+    m = _item_export(GID_ACME, "Q42", "dominio", dominio="acme.com", **wd)
+    if golden:
+        m["golden"].update(golden)
+    return wikidata_merge.riga_valore_da_export(m, aggiornato="2026-12-13T10:00:00+00:00")
+
+
+def test_headcount_solo_con_dato_recente():
+    """Claim headcount solo se dipendenti_anno > ANNO_LIMITE_WD (2023):
+    2024+ si scrive; 2023, anni vecchi e anno assente non emettono claim
+    (l'evidence spiega il motivo)."""
+    recente = claims_from_wikidata_merge([{
+        "golden_id": GID_ACME, "qid": "Q1", "chiave": "dominio",
+        "ancora": "domain:acme.example", "dipendenti": "100",
+        "dipendenti_anno": "2024", "merge": "wikidata:merge"}])
+    head = [c for c in recente if c.attribute == "headcount"]
+    assert len(head) == 1 and head[0].value_num == 100
+
+    for anno in ("2023", "2019", None, ""):
+        riga = {"golden_id": GID_ACME, "qid": "Q1", "chiave": "dominio",
+                "ancora": "domain:acme.example", "dipendenti": "100",
+                "merge": "wikidata:merge"}
+        if anno is not None:
+            riga["dipendenti_anno"] = anno
+        claims = claims_from_wikidata_merge([riga])
+        assert not [c for c in claims if c.attribute == "headcount"], anno
+        traccia = [json.loads(c.evidence).get("headcount_omesso")
+                   for c in claims]
+        assert "dato_non_recente" in traccia
+
+
+def test_headcount_mai_sulle_filiale_e_indizi_deterministici():
+    """Nessun headcount quando la riga valore porta evidence `filiale`
+    (indizi: nome con unita' nazionale, paese item diverso dall'hq, item con
+    capogruppo diverso da se' stesso)."""
+    riga = {"golden_id": GID_ACME, "qid": "Q1", "chiave": "dominio",
+            "ancora": "domain:acme.example", "dipendenti": "500",
+            "dipendenti_anno": "2025", "merge": "wikidata:merge",
+            "evidence": {"filiale": ["nome_unita_nazionale"]}}
+    claims = claims_from_wikidata_merge([riga])
+    assert not [c for c in claims if c.attribute == "headcount"]
+    assert "filiale" in [json.loads(c.evidence).get("headcount_omesso")
+                         for c in claims]
+
+    # il criterio: marcatori geografici nel nome, mismatch di paese, P749
+    motivi = wikidata_merge.indizi_filiale(
+        {"trade_name": "Tenneco (Belgium)", "hq_country": "US"},
+        {"nome": "Tenneco", "paese": "US", "capogruppo": None})
+    assert motivi == ["nome_unita_nazionale"]
+    motivi = wikidata_merge.indizi_filiale(
+        {"trade_name": "Zumtobel Group", "hq_country": "BE"},
+        {"nome": "Zumtobel", "paese": "AT", "capogruppo": None})
+    assert motivi == ["paese_item_diverso"]
+    motivi = wikidata_merge.indizi_filiale(
+        {"trade_name": "Carlsberg", "hq_country": "DK"},
+        {"nome": "Carlsberg", "paese": "DK", "capogruppo": "Carlsberg Foundation"})
+    assert motivi == ["item_con_capogruppo"]
+    # P749 che punta all'item stesso NON e' indizio di filiale
+    assert wikidata_merge.indizi_filiale(
+        {"trade_name": "WS Audiology", "hq_country": "DK"},
+        {"nome": "WS Audiology", "paese": "DK", "capogruppo": "WS Audiology"}) == []
+    # regola stretta per hq_country: solo nome marcato oppure
+    # capogruppo+diverso insieme; il solo mismatch NON blocca (fix voluto)
+    assert wikidata_merge.filiale_blocca_hq_country(["paese_item_diverso"]) is False
+    assert wikidata_merge.filiale_blocca_hq_country(
+        ["nome_unita_nazionale"]) is True
+    assert wikidata_merge.filiale_blocca_hq_country(
+        ["item_con_capogruppo", "paese_item_diverso"]) is True
+
+
+def test_riga_valore_filiale_evidence_e_paese_p159():
+    """Riga valore: evidence filiale con la regola hq; paese = ISO della
+    sede P159 quando dichiarata (P17 resta in evidence), P17 quando la
+    sede manca; settore pulito dai token ^Q\\d+$ con il grezzo in evidence."""
+    riga = _riga_valore_minima(
+        nome="Zebra", paese="SE", sede="Stockholm", paese_sede="SE",
+        settore="software;Q112165238", capogruppo="Zebra Holding",
+        golden={"trade_name": "Zebra (Sweden)", "hq_country": "US",
+                "legal_name": None, "primary_domain": "acme.com"})
+    assert riga["evidence"]["filiale"] == [
+        "nome_unita_nazionale", "paese_item_diverso", "item_con_capogruppo"]
+    assert riga["evidence"]["filiale_blocca_hq_country"] is True
+    assert riga["evidence"]["paese_regola"] == "p159"
+    assert riga["paese"] == "SE"
+    assert riga["evidence"]["paese_item_p17"] == "SE"
+    assert riga["settore"] == "software"
+    assert riga["evidence"]["settore_raw"] == "software;Q112165238"
+
+    senza_sede = _riga_valore_minima(nome="Zebra", paese="FI",
+                                     sede=None, paese_sede=None)
+    assert senza_sede["evidence"]["paese_regola"] == "p17"
+    assert senza_sede["paese"] == "FI"
+
+    sede_non_risolta = _riga_valore_minima(nome="Zebra", paese="SE",
+                                           sede="Q25797", paese_sede=None)
+    assert sede_non_risolta["evidence"]["paese_regola"] == "p159"
+    assert sede_non_risolta["paese"] is None
+    assert sede_non_risolta["evidence"]["paese_p159_non_risolto"] is True
+
+    solo_qid = _riga_valore_minima(nome="Zebra", paese="SE",
+                                   settore="Q112165913")
+    assert solo_qid["settore"] is None
+    assert solo_qid["evidence"]["settore_raw"] == "Q112165913"
+
+
+def test_paese_da_sede_catena_p159_p17_p297():
+    catalogo = {
+        "Q1000": {"claims": {"P17": [
+            {"mainsnak": {"datavalue": {"value": {"id": "Q1001"}}}}]}},
+        "Q1001": {"claims": {"P297": [
+            {"mainsnak": {"datavalue": {"value": "fi"}}}]}},
+    }
+    assert wikidata_merge.paese_da_sede("Q1000", catalogo) == "FI"
+    assert wikidata_merge.paese_da_sede("Q1000;Q9999", catalogo) == "FI"
+    assert wikidata_merge.paese_da_sede("Q9999", catalogo) is None
+    assert wikidata_merge.paese_da_sede(None, catalogo) is None
+    # sede presente ma senza P17/paese senza P297: non risolve
+    assert wikidata_merge.paese_da_sede("Q1002", {"Q1002": {"claims": {}}}) is None
+
+
+def test_industry_token_qid_grezzi_scartati_a_livello_claim():
+    claims = claims_from_wikidata_merge([
+        {"golden_id": GID_ACME, "qid": "Q1", "chiave": "dominio",
+         "ancora": "domain:acme.example", "settore": "paper;Q112165238",
+         "merge": "wikidata:merge"},
+        {"golden_id": GID_BETA, "qid": "Q2", "chiave": "dominio",
+         "ancora": "domain:beta.example", "settore": "Q112165913",
+         "merge": "wikidata:merge"},
+    ])
+    per_g = {}
+    for c in claims:
+        per_g.setdefault(c.entity_key, {})[c.attribute] = c
+    acme = per_g[wikidata_merge_entity_key(GID_ACME)]
+    assert acme["industry"].value_text == "paper"
+    assert json.loads(acme["industry"].evidence)["industry_qid_scartati"] == "paper;Q112165238"
+    beta = per_g[wikidata_merge_entity_key(GID_BETA)]
+    assert "industry" not in beta
+
+
+def test_hq_country_esef_non_sovrascritto_e_filiale_con_paese_resta(tmp_path):
+    """Build reale outcore: un bilancio (fonte family esef) che scrive
+    hq_country non viene sovrascritto dal merge Wikidata; una filiale con
+    paese ATS dichiarato non viene sovrascritta; un Golden non filiale con
+    paese ATS viene invece corretto (regola generale invariata)."""
+    (tmp_path / "run2").mkdir()
+    (tmp_path / "run3").mkdir()
+    # ── caso ESEF: ATS senza paese, bilancio con paese FR, wikidata DE.
+    # Il LEI e' condiviso cosi' il claim del bilancio aggancia lo stesso
+    # Golden; senza la soppressione wikidata (980) batterebbe esef (0).
+    res = resolve_subjects(subjects_from_ats_rows([{
+        "company_id": CID_ACME, "platform_id": "greenhouse", "slug": "acme",
+        "company_name": "Acme ATS", "site_domain": "acme.com", "country": "",
+        "lei": LEI_ACME, "source_type": "direct",
+    }]))
+    gid = res.entities[0].golden_id
+    valori, _ = wikidata_merge.prepara_valori_scelta([_item_export(
+        gid, "Q42", "dominio", dominio="acme.com",
+        nome="Acme Wikidata", paese="DE", dipendenti=1250, dipendenti_anno=2025,
+    )], aggiornato="2026-12-13T10:00:00+00:00")
+    paths = _snapshot_paths(tmp_path / "snap", valori=valori, lei=LEI_ACME,
+                            country="")
+    _scrivi_csv(Path(paths["bilanci"]), (
+        "lei", "periodo_fine", "fonte", "nome", "paese", "dipendenti",
+        "dominio", "fxo_id", "observed_at"),
+        [(LEI_ACME, "2025-12-31", "bilanci", "Acme SE", "FR", None,
+          None, None, "2026-06-01T00:00:00Z")])
+    g = _golden_reale(paths, tmp_path)
+    # DE (wikidata, 980) vs FR (esef): il claim esef resta — mai sovrascritto
+    assert g["hq_country"] == "FR"
+    lineage = json.loads(g["lineage"])
+    assert lineage["hq_country"]["source"] == "esef"
+
+    # ── filiale (evidence filiale_blocca_hq_country) con paese ATS
+    # presente: il claim wikidata NON si emette e il paese ATS resta
+    res2 = resolve_subjects(subjects_from_ats_rows([{
+        "company_id": CID_ACME, "platform_id": "greenhouse", "slug": "acme",
+        "company_name": "Acme ATS", "site_domain": "acme.com", "country": "IT",
+        "source_type": "direct",
+    }]))
+    gid2 = res2.entities[0].golden_id
+    valori2, _ = wikidata_merge.prepara_valori_scelta([_item_export(
+        gid2, "Q42", "dominio", dominio="acme.com",
+        nome="Acme Wikidata", paese="DE",
+    )], aggiornato="2026-12-13T10:00:00+00:00")
+    for v in valori2:
+        v["evidence"]["filiale"] = ["nome_unita_nazionale"]
+        v["evidence"]["filiale_blocca_hq_country"] = True
+    paths2 = _snapshot_paths(tmp_path / "snap2", valori=valori2)
+    g2 = _golden_reale(paths2, tmp_path / "run2")
+    assert g2["hq_country"] == "IT"
+    assert json.loads(g2["lineage"])["hq_country"]["source"] == "ats"
+
+    # ── controllo positivo: senza filiale e senza esef, wikidata corregge
+    paths3 = _snapshot_paths(tmp_path / "snap3", valori=valori)
+    g3 = _golden_reale(paths3, tmp_path / "run3")
+    assert g3["hq_country"] == "DE"
+    assert json.loads(g3["lineage"])["hq_country"]["source"] == "wikidata"
+
+
+def test_scelte_manuali_vincono_e_validazione_fail_closed():
+    righe = [
+        _item_export(GID_ACME, "Q19653299", "lei", dominio="acme.com",
+                     lei=LEI_ACME, nome="Microgen", paese="GB"),
+        _item_export(GID_ACME, "Q115167612", "lei", dominio="acme.com",
+                     lei=LEI_ACME, nome="Aptitude Software Group", paese="GB"),
+    ]
+    scelti, stats = wikidata_merge.seleziona_un_qid_per_golden(
+        righe, esclusioni={}, scelte={GID_ACME: {
+            "qid": "Q115167612",
+            "motivo": "voce attuale, ex ragione sociale scartata"}})
+    assert [r["qid"] for r in scelti] == ["Q115167612"]
+    assert stats["scelte_manuali"][0]["qid"] == "Q115167612"
+
+    # fail-closed: il QID scelto non e' fra gli accettati del Golden
+    with pytest.raises(SystemExit, match="scelta manuale"):
+        wikidata_merge.seleziona_un_qid_per_golden(
+            righe, esclusioni={},
+            scelte={GID_ACME: {"qid": "Q999", "motivo": "inesistente"}})
+
+
+def test_scelte_file_versionato_contiene_i_tre_casi_giuseppe():
+    # legge il file direttamente: la fixture autouse isola carica_scelte()
+    voci = json.loads(wikidata_merge.SCELTE_DEFAULT.read_text(encoding="utf-8"))
+    scelte = {str(uuid.UUID(v["golden_id"])): str(v["qid"]) for v in voci}
+    attese = {
+        "e6aee201-0938-5861-b72e-d95f45fc0c36": "Q4698227",   # ATSG capogruppo
+        "1e411d37-76a3-5cee-9e46-2053e454f3c2": "Q115167612",  # Aptitude
+        "a5d635b0-6996-5b67-8745-c5ad4e5c2468": "Q6496310",   # Santander
+    }
+    assert scelte == attese
+    assert all(str(v.get("motivo") or "").strip() for v in voci)
