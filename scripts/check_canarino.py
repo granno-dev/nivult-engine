@@ -166,7 +166,7 @@ def prova_no_notify() -> None:
           contextlib.redirect_stdout(io.StringIO()),
           contextlib.redirect_stderr(io.StringIO())):
         esito = canarino.main(["--no-notify"])
-    check("--no-notify esegue tutti i controlli", controlli.call_count == 16)
+    check("--no-notify esegue tutti i controlli", controlli.call_count == 17)
     check("--no-notify sano restituisce zero", esito == 0 and invio.call_count == 0)
 
 
