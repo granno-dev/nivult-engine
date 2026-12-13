@@ -1,0 +1,46 @@
+# Nivult
+
+> Nivult is a B2B-only job postings and company intelligence platform with no candidate profiles. As of the 2026-12-12 daily export, the index holds 6.4M+ active job postings (6,466,024) and 74,000+ company records (74,208) across 240+ countries and territories (248), drawn from 77+ active ATS and public employment sources (66 sources carried live rows in that export). The index is refreshed daily, and a posting is marked closed when it leaves the source, never by age alone. API and exports are metered in credits (1 credit per job posting, 3 per company record, 0 on empty queries), with 500 one-time free trial credits and no credit card required.
+
+## API and developer resources
+
+- [API documentation](https://nivult.com/docs/): REST contract, authentication with X-Api-Key, pagination, credit metering and anonymous demo endpoints including GET /v1/demo/sample-export (JSONL samples).
+- [OpenAPI 3.1.0 specification](https://nivult.com/openapi.json): Machine-readable schema for Nivult API v1.4.2 (jobs, companies, delta feed, coverage, usage and public demo endpoints).
+- [APIs.json 0.24 manifest](https://nivult.com/.well-known/apis.json): API discovery document linking the OpenAPI specification, documentation, pricing and policies.
+- [RFC 9727 API catalog](https://nivult.com/.well-known/api-catalog): Linkset catalog pointing to the OpenAPI description, human documentation and service metadata.
+- [ATS source coverage](https://nivult.com/ats/): Live posting and company counts across 77+ employer and public sources, with dedicated source pages and real sample rows.
+- [Job board software feeds](https://nivult.com/job-board/): Import formats, native backfill behavior and integration notes for 14 job board platforms.
+- [Field coverage snapshot](https://nivult.com/#coverage): Published daily fill rates for job posting and company fields, plus 500-record JSONL sample downloads.
+- [Pricing and credit metering](https://nivult.com/#pricing): Self-serve monthly and annual plans from €49/month, credit top-ups and Enterprise terms.
+- [Frequently asked questions](https://nivult.com/#faq): Credits, delivery formats, daily refresh, closure semantics, missing-company requests and GDPR.
+
+## ATS source coverage
+
+- [Workday jobs API and dataset](https://nivult.com/ats/workday/): Live Workday postings, hiring companies and field fill rates.
+- [Greenhouse jobs API and dataset](https://nivult.com/ats/greenhouse/): Live Greenhouse postings, hiring companies and field fill rates.
+- [Ashby jobs API and dataset](https://nivult.com/ats/ashby/): Live Ashby postings, hiring companies and field fill rates.
+- [SmartRecruiters jobs API and dataset](https://nivult.com/ats/smartrecruiters/): Live SmartRecruiters postings, hiring companies and field fill rates.
+- [SAP SuccessFactors jobs API and dataset](https://nivult.com/ats/successfactors/): Live SAP SuccessFactors postings, hiring companies and field fill rates.
+- [Personio jobs API and dataset](https://nivult.com/ats/personio/): Live Personio postings, hiring companies and field fill rates.
+- [Bundesagentur für Arbeit jobs API and dataset](https://nivult.com/ats/bundesagentur/): German federal employment portal postings and access notes.
+- [Arbetsförmedlingen jobs API and dataset](https://nivult.com/ats/arbetsformedlingen/): Swedish public employment service postings and access notes.
+- [France Travail jobs API and dataset](https://nivult.com/ats/francetravail/): French public employment service postings and access notes.
+
+## Job board software feeds
+
+- [Niceboard backfill](https://nivult.com/job-board/niceboard/): Native backfill plans and XML/scraper intake for associations and communities.
+- [SmartJobBoard backfill](https://nivult.com/job-board/smartjobboard/): Aggregator plugins versus owned XML/API feed records.
+- [JBoard backfill](https://nivult.com/job-board/jboardio/): Indeed backfill, scraper and JSON/XML import options.
+- [WP Job Manager backfill](https://nivult.com/job-board/wp-job-manager/): WordPress import routes via WP All Import or REST API.
+
+## Solutions, account and policies
+
+- [B2B solutions overview](https://nivult.com/solutions/): Four workflows built on normalized hiring and company records.
+- [Technographics](https://nivult.com/solutions/technographics/): Technology adoption signals by employer and industry.
+- [B2B lead generation](https://nivult.com/solutions/b2b-lead-generation/): Account discovery and enrichment from hiring signals.
+- [Recruiting intelligence](https://nivult.com/solutions/recruiting-intelligence/): Talent demand, employer benchmarks and market mapping.
+- [Job market data API](https://nivult.com/solutions/job-market-data-api/): Programmatic access for data products and analytics pipelines.
+- [Trial API key and account](https://nivult.com/account): Create an account and receive a 500-credit one-time trial key.
+- [Book a walkthrough](https://nivult.com/booking): Schedule a 15-minute call with the Nivult team.
+- [Terms of service](https://nivult.com/terms): Business-only usage terms, credit metering, billing and data rights.
+- [Privacy policy](https://nivult.com/privacy): Data categories, sources, retention and GDPR rights.

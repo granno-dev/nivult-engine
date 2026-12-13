@@ -1,0 +1,50 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://api.nivult.com",
+      "service-desc": [
+        {
+          "href": "https://nivult.com/openapi.json",
+          "type": "application/json"
+        }
+      ],
+      "service-doc": [
+        {
+          "href": "https://nivult.com/docs/",
+          "type": "text/html"
+        }
+      ],
+      "service-meta": [
+        {
+          "href": "https://nivult.com/.well-known/apis.json",
+          "type": "application/json"
+        },
+        {
+          "href": "https://nivult.com/#pricing",
+          "type": "text/html"
+        },
+        {
+          "href": "https://nivult.com/terms",
+          "type": "text/html"
+        },
+        {
+          "href": "https://nivult.com/privacy",
+          "type": "text/html"
+        }
+      ]
+    },
+    {
+      "anchor": "https://nivult.com/.well-known/api-catalog",
+      "item": [
+        {
+          "href": "https://nivult.com/.well-known/apis.json",
+          "type": "application/json"
+        },
+        {
+          "href": "https://nivult.com/openapi.json",
+          "type": "application/json"
+        }
+      ]
+    }
+  ]
+}

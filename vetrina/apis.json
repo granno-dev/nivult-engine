@@ -1,0 +1,183 @@
+{
+  "aid": "nivult.com:apis",
+  "name": "Nivult API Collection",
+  "description": "Authoritative API discovery manifest for Nivult, a B2B-only job postings and company intelligence platform (no candidate profiles).",
+  "url": "https://nivult.com/.well-known/apis.json",
+  "created": "2026-12-13",
+  "modified": "2026-12-13",
+  "specificationVersion": "0.24",
+  "type": "Index",
+  "kind": "company",
+  "access": "public",
+  "image": "https://nivult.com/spotlight/spotlight-1.png",
+  "tags": [
+    "job-postings",
+    "company-intelligence",
+    "hiring-data",
+    "b2b",
+    "openapi-3.1"
+  ],
+  "maintainers": [
+    {
+      "FN": "Nivult",
+      "organizationName": "Nivult",
+      "email": "hello@nivult.com",
+      "url": "https://nivult.com/",
+      "photo": "https://nivult.com/brand/nivult-n.png",
+      "X-github": "granno-dev"
+    }
+  ],
+  "common": [
+    {
+      "type": "TermsOfService",
+      "url": "https://nivult.com/terms",
+      "mediaType": "text/html"
+    },
+    {
+      "type": "PrivacyPolicy",
+      "url": "https://nivult.com/privacy",
+      "mediaType": "text/html"
+    },
+    {
+      "type": "Pricing",
+      "url": "https://nivult.com/#pricing",
+      "mediaType": "text/html"
+    },
+    {
+      "type": "Contact",
+      "url": "mailto:hello@nivult.com"
+    },
+    {
+      "type": "LlmsText",
+      "url": "https://nivult.com/llms.txt",
+      "mediaType": "text/markdown"
+    },
+    {
+      "type": "APICatalog",
+      "url": "https://nivult.com/.well-known/api-catalog",
+      "mediaType": "application/linkset+json; profile=\"https://www.rfc-editor.org/info/rfc9727\""
+    }
+  ],
+  "apis": [
+    {
+      "aid": "nivult.com:api-v1",
+      "name": "Nivult Job Postings & Company Intelligence API",
+      "description": "Direct REST API for active job postings, company records, daily delta feed (new, updated and closed events), field-level coverage and credit usage.",
+      "image": "https://nivult.com/brand/nivult-n.png",
+      "created": "2026-09-23",
+      "modified": "2026-12-13",
+      "humanURL": "https://nivult.com/docs/",
+      "baseURL": "https://api.nivult.com",
+      "version": "1.4.2",
+      "tags": [
+        "jobs",
+        "companies",
+        "delta-feed",
+        "rest",
+        "api-key"
+      ],
+      "contact": [
+        {
+          "FN": "Nivult Support",
+          "organizationName": "Nivult",
+          "email": "hello@nivult.com",
+          "url": "https://nivult.com/booking"
+        }
+      ],
+      "properties": [
+        {
+          "type": "OpenAPI",
+          "name": "OpenAPI 3.1.0 specification",
+          "description": "OpenAPI 3.1.0 contract (API v1.4.2).",
+          "url": "https://nivult.com/openapi.json",
+          "mediaType": "application/json"
+        },
+        {
+          "type": "Documentation",
+          "name": "API documentation",
+          "url": "https://nivult.com/docs/",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "GettingStarted",
+          "name": "Authentication and request contract",
+          "description": "Send X-Api-Key in the request header; 500 one-time free trial credits, no card required.",
+          "url": "https://nivult.com/docs/",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "Authentication",
+          "name": "API key authentication (X-Api-Key)",
+          "url": "https://nivult.com/docs/",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "ApiExamples",
+          "name": "Free JSONL sample — job postings (500 records)",
+          "url": "https://api.nivult.com/v1/demo/sample-export?type=jobs",
+          "mediaType": "application/gzip"
+        },
+        {
+          "type": "ApiExamples",
+          "name": "Free JSONL sample — company records (500 records)",
+          "url": "https://api.nivult.com/v1/demo/sample-export?type=companies",
+          "mediaType": "application/gzip"
+        },
+        {
+          "type": "Examples",
+          "name": "Anonymous live query demo and field coverage",
+          "url": "https://nivult.com/#coverage",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "LlmsText",
+          "name": "llms.txt",
+          "url": "https://nivult.com/llms.txt",
+          "mediaType": "text/markdown"
+        },
+        {
+          "type": "Pricing",
+          "name": "Plans and credit metering",
+          "description": "1 credit per job posting, 3 per company record, 0 on empty queries.",
+          "url": "https://nivult.com/#pricing",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "Signup",
+          "name": "Create account and get a trial API key",
+          "url": "https://nivult.com/account",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "FAQ",
+          "name": "Frequently asked questions",
+          "url": "https://nivult.com/#faq",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "TermsOfService",
+          "name": "Terms of service",
+          "url": "https://nivult.com/terms",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "PrivacyPolicy",
+          "name": "Privacy policy",
+          "url": "https://nivult.com/privacy",
+          "mediaType": "text/html"
+        },
+        {
+          "type": "Contact",
+          "name": "Contact Nivult",
+          "url": "mailto:hello@nivult.com"
+        },
+        {
+          "type": "Support",
+          "name": "Book a 15-minute walkthrough",
+          "url": "https://nivult.com/booking",
+          "mediaType": "text/html"
+        }
+      ]
+    }
+  ]
+}
