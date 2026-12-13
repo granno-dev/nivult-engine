@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import tempfile
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from .company_resolution import (
+    WIKIDATA_MERGE_MARKER,
+    WIKIDATA_MERGE_PREFIX,
     domain_key,
     linkedin_url,
     normalize_lei,
@@ -21,6 +24,8 @@ from .company_resolution import (
     normalize_registry_id,
     normalize_wikidata_qid,
     stable_uuid,
+    wikidata_merge_entity_key,
+    wikidata_merge_entity_links,
 )
 
 NORMALIZATION_VERSION = "1.2.0"
@@ -30,7 +35,16 @@ SURVIVORSHIP: dict[str, tuple[str, ...]] = {
     "primary_domain": ("ats", "site", "gleif", "registry", "wikidata", "pdl"),
     "trade_name": ("ats", "site", "pdl", "wikidata", "registry"),
     "legal_name": ("gleif", "registry", "esef", "wikidata", "pdl", "ats"),
-    "hq_country": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
+    # hq_country (13/12/2026): entra `wikidata` (P17 del item, ISO via P297)
+    # dopo gleif/registry — le fonti di registro restano autoritative per la
+    # sede legale — e prima di pdl/site/ats/jobs: priorita' 980, la stessa
+    # fascia di founded_date, dove wikidata sta pure dopo le fonti di
+    # registro. Prima il campo era SENZA wikidata: priorità 0, mai vincente
+    # (prova a secco 12/12: 6 casi su 902 con hq_country vuoto che P17
+    # riempirebbe). Coerente con l'export: la scheda (aziende_dettagli) non
+    # usa wikidata per hq, quindi il grafo puo' vincere SOLO dove la scheda
+    # non ha scritto nulla — mai una sovrascrittura di export.
+    "hq_country": ("gleif", "registry", "wikidata", "pdl", "site", "ats", "jobs"),
     "hq_region": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
     "hq_city": ("gleif", "registry", "pdl", "site", "ats", "jobs"),
     "industry": ("registry", "wikidata", "site", "pdl", "jobs"),
@@ -44,6 +58,21 @@ SURVIVORSHIP: dict[str, tuple[str, ...]] = {
     "wikidata_qid": ("wikidata", "ats"),
     "registry_key": ("registry", "gleif", "ats"),
 }
+
+# Soglia di «dato recente» per il claim headcount da Wikidata (decisione
+# Giuseppe 13/12/2026): il claim P1128 si genera SOLO se l'anno P585
+# (dipendenti_anno) e' > ANNO_LIMITE_WD, cioe' 2024 o piu' recente; anno
+# assente o <= 2023 -> nessun claim. Stessa soglia di
+# `ANNO_LIMITE_WD` in aziende_dettagli.dipendenti(), estesa ora anche al
+# grafo Golden (prima il limite valeva solo per l'export legacy).
+ANNO_LIMITE_WD = 2023
+# Fonti (family) di hq_country che Wikidata non sovrascrive MAI
+# (decisione Giuseppe 13/12/2026): se nel build il Golden ha gia' un claim
+# hq_country attivo di questa family, il claim `wikidata` NON si emette.
+# Meccanismo minimo: nessun cambio di SURVIVORSHIP (effetto globale su
+# tutti i Golden), solo soppressione del claim del merge Wikidata, quindi
+# fuori dai Golden del piano i cambi restano ZERO per costruzione.
+HQ_COUNTRY_SOVRASCRITTURA_VIETATA = frozenset({"esef"})
 VERIFICATION_RANK = {
     "rejected": -1,
     "unverified": 10,
@@ -509,6 +538,203 @@ def claims_from_wikidata(rows: Iterable[Mapping[str, Any]], snapshot: str | None
                 ("logo_url", row.get("logo_url"), None),
               ))
     return output
+
+
+def _evidence_mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return dict(parsed) if isinstance(parsed, Mapping) else {}
+    return {}
+
+
+def claims_from_wikidata_merge(
+    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
+) -> list[Claim]:
+    """Claim del merge Wikidata guardato (tabella wikidata_merge_values).
+
+    A differenza di `claims_from_wikidata` (canale `organizations`, agganciato
+    per dominio), l'`entity_key` e' `wikidata-merge:<golden_id>`: il build la
+    collega al Golden SOLO se quel golden_id e' ancora attivo e conserva
+    l'ancora decisa dal merge (vedi `wikidata_merge_entity_links`). Non emette
+    `primary_domain` (il sito P856 di un item agganciato per LEI puo' essere
+    un altro dominio del gruppo) ne' `size_range` (resta quella delle fonti
+    gia' presenti in SURVIVORSHIP). `hq_country` esce solo come ISO alpha-2.
+    Regole per-riga (decisioni Giuseppe 13/12/2026):
+    - `headcount` SOLO con `dipendenti_anno` > ANNO_LIMITE_WD (2023): dato
+      recente, come in aziende_dettagli; anno assente/vecchio -> niente
+      claim; `headcount_scope` e' evidence dello stesso claim;
+    - `headcount` MAI sui Golden con indizi di filiale/ramo nazionale
+      (evidence `filiale` dalla riga valore): mai i dipendenti di gruppo
+      sul Golden della filiale;
+    - `industry`: i token rimasti grezzi ^Q\\d+$ (etichetta P452 assente su
+      Wikidata) si scartano; se non resta nulla, nessun claim;
+    - `hq_country`: la regola P159-vs-P17 e la soppressione ESEF/filiale con
+      paese gia' presente vivono nella riga valore e in
+      `integra_wikidata_merge_nel_build` (servono il contesto del Golden).
+    """
+    output: list[Claim] = []
+    for row in rows:
+        golden_id = str(row.get("golden_id") or "")
+        record_id = str(row.get("qid") or "")
+        qid = normalize_wikidata_qid(record_id)
+        merge = str(row.get("merge") or WIKIDATA_MERGE_MARKER)
+        base_evidence = _evidence_mapping(row.get("evidence"))
+        base_evidence.update({
+            "merge": merge,
+            "golden_id": golden_id,
+            "chiave": row.get("chiave"),
+            "ancora": row.get("ancora"),
+            "fonte": row.get("fonte"),
+        })
+        paese = str(row.get("paese") or "").strip()
+        paese_iso = paese if re.fullmatch(r"[A-Z]{2}", paese) else None
+        if paese and not paese_iso:
+            base_evidence["paese_non_iso"] = paese
+        fondata = row.get("fondata")
+        fondata_testo = str(fondata).strip() if fondata is not None else ""
+        precisione = "year" if re.fullmatch(r"\d{4}", fondata_testo) else "day"
+        anno = row.get("dipendenti_anno")
+        if anno is not None and str(anno).strip():
+            anno = int(anno)
+        else:
+            anno = None
+        filiale = base_evidence.get("filiale")
+        dipendenti = row.get("dipendenti")
+        if dipendenti not in (None, "") and (filiale or anno is None
+                                             or anno <= ANNO_LIMITE_WD):
+            # headcount soppresso (filiale o dato non recente): il perche'
+            # resta nell'evidence del claim che si genera comunque per gli
+            # altri campi della stessa riga.
+            if filiale:
+                base_evidence["headcount_omesso"] = "filiale"
+            else:
+                base_evidence["headcount_omesso"] = "dato_non_recente"
+            dipendenti = None
+        settore = row.get("settore")
+        if settore:
+            tenuti = [t.strip() for t in str(settore).split(";")
+                      if t.strip() and not re.fullmatch(r"Q[1-9][0-9]*", t.strip())]
+            if len(tenuti) != len([t for t in str(settore).split(";") if t.strip()]):
+                base_evidence["industry_qid_scartati"] = settore
+            settore = ";".join(tenuti) or None
+        linkedin = str(row.get("linkedin") or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", linkedin):
+            linkedin = f"https://www.linkedin.com/company/{linkedin.lower()}"
+        linkedin_valido = linkedin if normalize_linkedin_slug(linkedin) else None
+        if linkedin and not linkedin_valido:
+            base_evidence["linkedin_non_valido"] = linkedin
+        entity_key = wikidata_merge_entity_key(golden_id)
+        _emit(
+            output, entity_key=entity_key, source="wikidata", record_id=record_id,
+            snapshot=snapshot or "postgres:wikidata_merge_values",
+            status="active" if qid and merge == WIKIDATA_MERGE_MARKER else "quarantined",
+            evidence=base_evidence, row=row, values=(
+                ("wikidata_qid", qid, None),
+                ("trade_name", row.get("nome"), None),
+                ("industry", settore, None),
+                ("headcount", dipendenti,
+                 {"scope": "group", "dipendenti_anno": anno}),
+                ("hq_country", paese_iso, {"paese_raw": paese} if paese else None),
+                ("founded_date", fondata, {"precision": precisione}),
+                ("description", row.get("descrizione"), None),
+                ("linkedin_url", linkedin_valido, None),
+            ),
+        )
+    return output
+
+
+def _famiglie_hq_country_esistenti(con, entities) -> dict[str, set[str]]:
+    """Family delle fonti dei claim hq_country ATTIVI gia' presenti nel build
+    per golden_id (decisione Giuseppe 13/12/2026: Wikidata non sovrascrive
+    mai un hq_country ESEF; sulle filiali non sovrascrive un paese gia'
+    presente). La mappa e' entity_key -> golden_id solo per entita' attive;
+    se la tabella claims non esiste (test minimi) -> nessuna famiglia."""
+    import duckdb
+
+    chiave_a_golden = {
+        str(key): str(entity.golden_id)
+        for entity in entities
+        if getattr(entity, "status", None) == "active"
+        for key in (getattr(entity, "entity_keys", None) or ())
+    }
+    famiglie: dict[str, set[str]] = defaultdict(set)
+    try:
+        righe = con.execute(
+            "SELECT entity_key, source FROM company_claims "
+            "WHERE attribute = 'hq_country' AND status = 'active'").fetchall()
+    except duckdb.CatalogException:
+        return {}
+    for entity_key, source in righe:
+        gid = chiave_a_golden.get(str(entity_key))
+        if gid and source:
+            famiglie[gid].add(source_family(str(source)))
+    return {} if not famiglie else famiglie
+
+
+def integra_wikidata_merge_nel_build(
+    con, path: str | Path, entities: Iterable[Any],
+    snapshot: str = "postgres:wikidata_merge_values",
+) -> tuple[dict[str, tuple[str, ...]], dict[str, Any]]:
+    """Condiviso da company_shadow (GoldenBuilder) e company_outcore: emette i
+    claim in `company_claims` e restituisce le entity_key extra per golden_id,
+    solo per i Golden attivi che conservano ancora l'ancora del merge.
+    Soppressioni contestuali sul claim hq_country (decisioni Giuseppe
+    13/12/2026), calcolate PRIMA di accodare i claim Wikidata:
+    - il Golden ha gia' un hq_country di family ESEF -> il claim Wikidata NON
+      si emette (Wikidata non sovrascrive mai un paese ESEF); effetto
+      collaterale: nessuno, fuori dai Golden del piano i cambi restano 0 per
+      costruzione (si tolgono solo claim del merge);
+    - la riga valore e' marcata filiale con `filiale_blocca_hq_country` e il
+      Golden ha gia' QUALUNQUE hq_country attivo -> il claim NON si emette
+      (il paese locale dichiarato non viene sostituito col paese del gruppo).
+    """
+    rows = list(iter_snapshot_rows(con, path))
+    claims = claims_from_wikidata_merge(rows, snapshot)
+    famiglie_paese = _famiglie_hq_country_esistenti(con, list(entities))
+    tenuti: list[Claim] = []
+    soppressi_esef = 0
+    soppressi_filiale = 0
+    for claim in claims:
+        if claim.attribute != "hq_country":
+            tenuti.append(claim)
+            continue
+        gid = claim.entity_key.removeprefix(WIKIDATA_MERGE_PREFIX)
+        famiglie = famiglie_paese.get(gid) or set()
+        if famiglie & HQ_COUNTRY_SOVRASCRITTURA_VIETATA:
+            soppressi_esef += 1
+            continue
+        evidenza = json.loads(claim.evidence or "{}")
+        if evidenza.get("filiale_blocca_hq_country") and famiglie:
+            soppressi_filiale += 1
+            continue
+        tenuti.append(claim)
+    append_claims_to_duckdb(con, tenuti, "company_claims")
+    links, scarti = wikidata_merge_entity_links(entities, rows)
+    extra: dict[str, list[str]] = defaultdict(list)
+    for entity_key, gid in links:
+        extra[gid].append(entity_key)
+    motivi = Counter(s["motivo"] for s in scarti)
+    stats = {
+        "letti": len(rows),
+        "agganciati": len(links),
+        "claim_emessi": len(claims),
+        "claim_scritti": len(tenuti),
+        "hq_country_soppressi_esef": soppressi_esef,
+        "hq_country_soppressi_filiale": soppressi_filiale,
+        "scartati": len(scarti),
+        "scarti_per_motivo": dict(sorted(motivi.items())),
+        "paese_non_iso": sum(
+            1 for r in rows
+            if r.get("paese") and not re.fullmatch(r"[A-Z]{2}", str(r["paese"]).strip())
+        ),
+        "scarti_dettaglio": scarti[:50],
+    }
+    return {gid: tuple(keys) for gid, keys in extra.items()}, stats
 
 
 def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:

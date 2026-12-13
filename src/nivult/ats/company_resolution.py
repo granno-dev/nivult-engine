@@ -142,6 +142,55 @@ def domain_key(value: object) -> tuple[str | None, dict[str, Any]]:
     return f"domain:{result.domain}", evidence
 
 
+WIKIDATA_MERGE_MARKER = "wikidata:merge"
+WIKIDATA_MERGE_PREFIX = "wikidata-merge:"
+
+
+def wikidata_merge_entity_key(golden_id: object) -> str:
+    return f"{WIKIDATA_MERGE_PREFIX}{golden_id}"
+
+
+def wikidata_merge_ancora(
+    chiave: object, *, lei: object = None, dominio: object = None,
+) -> str | None:
+    if chiave == "lei":
+        normalized = normalize_lei(lei)
+        return f"lei:{normalized}" if normalized else None
+    if chiave == "dominio":
+        key, _ = domain_key(dominio)
+        return key
+    return None
+
+
+def wikidata_merge_entity_links(
+    entities: Iterable[ResolvedEntity], rows: Iterable[Mapping[str, Any]],
+) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+    """Aggancia i valori Wikidata del merge SOLO al golden_id deciso dal merge
+    guardato, e solo se l'ancora (domain:/lei:) appartiene ancora a quella
+    stessa entita' attiva. Mai un join per dominio o per QID: se il Golden
+    viene fuso/spezzato (golden_id cambiato) o l'ancora migra su un'altra
+    entita', il claim cade invece di finire su un'altra azienda."""
+    attive = {str(e.golden_id): e for e in entities if e.status == "active"}
+    links: list[tuple[str, str]] = []
+    scarti: list[dict[str, Any]] = []
+    for row in rows:
+        gid = str(row.get("golden_id") or "")
+        qid = row.get("qid")
+        ancora = row.get("ancora")
+        entity = attive.get(gid)
+        if entity is None:
+            scarti.append({"golden_id": gid, "qid": qid, "motivo": "golden_non_attivo"})
+            continue
+        if not ancora or ancora not in entity.entity_keys:
+            scarti.append({
+                "golden_id": gid, "qid": qid, "motivo": "ancora_non_piu_sul_golden",
+                "ancora": ancora,
+            })
+            continue
+        links.append((wikidata_merge_entity_key(gid), gid))
+    return links, scarti
+
+
 @dataclass(frozen=True, slots=True)
 class Subject:
     subject_key: str

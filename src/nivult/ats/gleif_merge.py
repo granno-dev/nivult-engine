@@ -301,6 +301,50 @@ PRECEDENZA_TIPO_ALTRO = {
 MIN_TOKEN_DOMINIO = 4
 MIN_SLD_COMPATTATO = 5
 MIN_ACRONIMO_DOMINIO = 3
+# Decisione 3 (12/12/2026, rilavorazione PDL): confronto nomi quando il
+# dominio eTLD+1 coincide GIA' esattamente. Soglie dei confronti in piu'
+# sulle forme normalizzate (NON sono soglie di similarita' piu' basse):
+# contenimento fra forme compatte (il piu' corto deve valere quanto la SLD
+# compattata della guardia 4), prefisso comune fra forme compatte.
+MIN_COMPATTO_CONTENUTO = 5
+MIN_PREFISSO_COMUNE = 6
+
+
+def compatto_nome(nome: Any) -> str:
+    """Forma compatta [a-z0-9] del nome: niente spazi, punteggiatura,
+    accenti — «add up» e «addup» coincidono, come «corebridge solutions» e
+    «corebridgesolutions» (decisione 3, 12/12/2026)."""
+    return re.sub(r"[^a-z0-9]+", "", str(nome or "").casefold())
+
+
+def nome_senza_suffissi_estesi(nome: Any) -> str:
+    """Il nome senza i suffissi marketing dopo `|` o ` - ` e senza i gruppi
+    tra parentesi (decorazioni tipo «talent(h)ify» che altrimenti romperebbero
+    la forma compatta: la parentesi interna a una parola si rimuove senza
+    lasciare spazio, le altre con uno spazio)."""
+    testo = re.sub(r"(\w)\([^)]*\)(\w)", r"\1\2", str(nome or ""))
+    testo = re.sub(r"\([^)]*\)", " ", testo)
+    return re.split(r"\|| - ", testo, maxsplit=1)[0]
+
+
+_RX_NOME_SEGNAPOSTO = re.compile(
+    r"^(careers?|jobs)\b|\b(icims|workday|greenhouse|lever|ashby|bamboohr|"
+    r"smartrecruiters|recruitee|successfactors|taleo|ultipro|adp|join|"
+    r"personio|teamtailor|jobvite|workable)\b[^\n]*\b(careers?|jobs?|portal)\b",
+    re.IGNORECASE)
+
+
+def nome_ats_segnaposto(nome: Any) -> bool:
+    """Nome segnaposto di un ATS («iCIMS Careers Portal», «Careers X» dallo
+    slug della bacheca): trattato come nome ASSENTE, non come nome
+    discordante (decisione 3). Pattern corti ed espliciti: prefisso
+    careers/jobs, oppure piattaforma ATS + careers/portal. Gli slug
+    schiacciati tipo BambooHR («Sistemaaccount») non sono elencati qui:
+    li riconoscono le forme compatte (uguaglianza/contenimento/prefisso)."""
+    testo = str(nome or "").strip()
+    if not testo:
+        return False
+    return _RX_NOME_SEGNAPOSTO.search(testo) is not None
 
 
 def tokens_nome_agganciato(nome_norm: Any) -> list[str]:

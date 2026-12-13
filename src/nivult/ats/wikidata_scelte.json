@@ -1,0 +1,17 @@
+[
+ {
+  "golden_id": "e6aee201-0938-5861-b72e-d95f45fc0c36",
+  "qid": "Q4698227",
+  "motivo": "Decisione Giuseppe 13/12/2026: il Golden «Atsg» e' la capogruppo Air Transport Services Group; lo spareggio automatico prendeva Q407859 (Air Transport International, filiale con un campo in piu') che resta scritto anche sul Golden duplicato a2439677 (ATI). Q4698227 e' fra gli accettati di questo Golden (chiave LEI)."
+ },
+ {
+  "golden_id": "1e411d37-76a3-5cee-9e46-2053e454f3c2",
+  "qid": "Q115167612",
+  "motivo": "Decisione Giuseppe 13/12/2026: il Golden «Aptitudesoftware1» e' Aptitude Software Group PLC (nome attuale); lo spareggio automatico prendeva Q19653299 (MICROGEN PLC, ex ragione sociale) per un campo (descrizione) in piu'. Q115167612 e' fra gli accettati di questo Golden (chiave LEI)."
+ },
+ {
+  "golden_id": "a5d635b0-6996-5b67-8745-c5ad4e5c2468",
+  "qid": "Q6496310",
+  "motivo": "Decisione Giuseppe 13/12/2026: sul Golden «Santander» conta la voce del gruppo con sede operativa (Banco Santander, stesso ISIN); lo spareggio automatico prendeva Q806215 (Santander Group, la capogruppo). Q6496310 e' fra gli accettati di questo Golden (chiave LEI)."
+ }
+]

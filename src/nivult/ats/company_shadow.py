@@ -35,6 +35,7 @@ from .company_claims import (
     claims_from_registry,
     claims_from_wikidata,
     create_domain_lookup,
+    integra_wikidata_merge_nel_build,
     iter_snapshot_rows,
     load_pdl_parquet,
     stream_claims_to_duckdb,
@@ -98,6 +99,15 @@ EXPORT_QUERIES = {
           FROM aziende_vendibili
     """,
 }
+
+WIKIDATA_MERGE_EXPORT_QUERY = """
+    SELECT golden_id::text AS golden_id, qid, chiave, ancora, nome, paese,
+           fondata, dipendenti, dipendenti_anno, settore, isin, linkedin,
+           capogruppo, sede, descrizione, sito, p31, n_candidati, fonte,
+           merge, evidence::text AS evidence, aggiornato
+      FROM wikidata_merge_values
+     WHERE merge = 'wikidata:merge'
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +208,12 @@ def extract_postgres_to_disk(
     target.mkdir(parents=True, exist_ok=True)
     paths = {}
     with psycopg.connect(ats_dsn) as conn, conn.cursor() as cur:
-        for name, query in EXPORT_QUERIES.items():
+        cur.execute("SELECT to_regclass('public.wikidata_merge_values')")
+        has_wikidata_merge = cur.fetchone()[0] is not None
+        queries = dict(EXPORT_QUERIES)
+        if has_wikidata_merge:
+            queries["wikidata_merge_values"] = WIKIDATA_MERGE_EXPORT_QUERY
+        for name, query in queries.items():
             if name == "ats_companies" and limit_tenants is not None:
                 query = f"{query} ORDER BY id LIMIT {limit_tenants}"
             path = target / f"{name}.csv"
@@ -511,7 +526,8 @@ def _diff(rows, projection: str, field_map: dict[str, str], members, golden):
 
 
 def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None,
-                scope: str, duckdb_settings: dict[str, Any]):
+                scope: str, duckdb_settings: dict[str, Any],
+                wikidata_merge: dict[str, Any] | None = None):
     golden = list(build.golden)
     active = [row for row in golden if row["status"] == "active"]
     quarantined = [row for row in golden if row["status"] == "quarantined"]
@@ -537,14 +553,17 @@ def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None,
             "pct": round(100 * present / len(active), 2) if active else 0.0,
             "winning_sources": dict(sorted(sources.items())),
         }
+    ingresso = {
+        "ats_companies": tenants, "claims": data["claims_count"],
+        "claims_by_source": data["source_claims"],
+        "pdl_parquet": pdl_parquet, "scope": scope,
+    }
+    if wikidata_merge is not None:
+        ingresso["wikidata_merge"] = wikidata_merge
     return {
         "report_version": "1.2.0",
         "dry_run": dry_run,
-        "input": {
-            "ats_companies": tenants, "claims": data["claims_count"],
-            "claims_by_source": data["source_claims"],
-            "pdl_parquet": pdl_parquet, "scope": scope,
-        },
+        "input": ingresso,
         "golden": {
             "total": golden_total, "active": len(active), "quarantined": len(quarantined),
             "merged": sum(row["status"] == "merged" for row in golden),
@@ -617,6 +636,30 @@ def run_shadow_python(
             settings = configure_duckdb(con, config)
             data = _build_data(con, paths, scope, pdl_parquet)
             resolution = resolve_subjects(data["subjects"])
+            wikidata_merge_stats = None
+            if "wikidata_merge_values" in paths:
+                extra_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
+                    con, paths["wikidata_merge_values"], resolution.entities,
+                )
+                if extra_keys:
+                    resolution = replace(
+                        resolution,
+                        entities=tuple(
+                            replace(
+                                e,
+                                entity_keys=e.entity_keys + extra_keys[str(e.golden_id)],
+                            )
+                            if str(e.golden_id) in extra_keys else e
+                            for e in resolution.entities
+                        ),
+                    )
+                data["claims_count"] = con.execute(
+                    "SELECT count(*) FROM company_claims"
+                ).fetchone()[0]
+                data["source_claims"] = dict(con.execute(
+                    "SELECT source, count(*) FROM company_claims "
+                    "GROUP BY source ORDER BY source"
+                ).fetchall())
             build = GoldenBuilder(con).build(
                 [], resolution, claims_table="company_claims",
             )
@@ -624,6 +667,7 @@ def run_shadow_python(
             report = make_report(
                 build, data, dry_run=dry_run, writes=_EMPTY_WRITES,
                 pdl_parquet=pdl_parquet, scope=scope, duckdb_settings=settings,
+                wikidata_merge=wikidata_merge_stats,
             )
         writes = _EMPTY_WRITES
         if not dry_run:
