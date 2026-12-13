@@ -187,14 +187,18 @@ def test_ats_nightly_con_pausa_esce_subito_con_riga_di_log(tmp_path):
 
 
 @pytest.mark.parametrize("contenuto", [UN_MESENZA_FA, None, "spazzatura"])
-def test_con_pausa_inattiva_la_catena_procede_come_prima(tmp_path, contenuto):
+def test_con_pausa_inattiva_la_catena_procede_come_prima(tmp_path, monkeypatch, contenuto):
     engine, log_exporta, log_clienti = _sandbox(tmp_path)
-    env_extra = {}
+    monkeypatch.delenv("PAUSA_CATENA_FILE", raising=False)
+    monkeypatch.delenv("NIVULT_PAUSA_LIB", raising=False)
     if contenuto is not None:
-        env_extra["PAUSA_CATENA_FILE"] = str(_scrivi_pausa(tmp_path, contenuto))
+        pausa = _scrivi_pausa(tmp_path, contenuto)
+    else:
+        pausa = tmp_path / "pausa-mai-creata"
     env = dict(os.environ, NIVULT_ENGINE=str(engine),
                NIVULT_LOG_EXPORTA=str(log_exporta),
-               NIVULT_LOG_API_CLIENTI=str(log_clienti), **env_extra)
+               NIVULT_LOG_API_CLIENTI=str(log_clienti),
+               PAUSA_CATENA_FILE=str(pausa))
     proc = subprocess.run(["bash", str(SCRIPT_EXPORTA)], check=False, env=env,
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr[-500:]
