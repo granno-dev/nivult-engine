@@ -1113,12 +1113,15 @@ _SQL_MATCH_PDL = [
                    THEN g.size_range_source ELSE g.size_fonte_non_pdl END
                 AS fascia_fonte_migliore,
               -- anti-circolarita' LinkedIn (contro-prova ii): 'ats' su
-              -- companies_golden e' lo specchio di pdl_linkedin_url
-              (g.linkedin_url_source IS NOT NULL
-               AND lower(g.linkedin_url_source) = 'ats'
-               AND EXISTS (SELECT 1 FROM _li_pdl_norm lp
-                            WHERE lp.golden_id = g.golden_id
-                              AND lp.li_norm = nivult_pdl_norm_linkedin(g.linkedin_url))
+              -- companies_golden e' lo specchio di pdl_linkedin_url, sia
+              -- quando il Golden ha gia' il valore 'ats' sia quando
+              -- li_golden_migliore ripiega su linkedin_url_ats
+              (EXISTS (SELECT 1 FROM _li_pdl_norm lp
+                        WHERE lp.golden_id = g.golden_id
+                          AND lp.li_norm = nivult_pdl_norm_linkedin(
+                              CASE WHEN g.linkedin_url_source IS NOT NULL
+                                        AND g.linkedin_url_source <> 'pdl'
+                                   THEN g.linkedin_url ELSE g.linkedin_url_ats END))
               ) AS li_specchio_pdl
          FROM golden_snapshot g
         WHERE g.entity_kind = 'company'

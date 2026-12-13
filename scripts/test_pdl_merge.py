@@ -975,6 +975,20 @@ def test_controprova_linkedin_non_pdl_e_circolarita(con_banco):
     con.close()
 
 
+def test_controprova_linkedin_ripiego_ats_specchio_pdl(con_banco):
+    # Golden senza linkedin_url proprio (source NULL): _g_cand ripiega su
+    # linkedin_url_ats (= pdl_linkedin_url del tenant) -> resta circolare
+    con = con_banco(
+        [_golden("g-school", "warwick.ac.uk", trade="University of Warwick",
+                 paese="GB", paese_source="pdl", li=None, li_source=None)],
+        [_pdl("warwick.ac.uk", "university of warwick", paese="GB",
+              linkedin="linkedin.com/school/university-of-warwick")],
+        offerte=[("g-school", "US", 2)],
+        linkedin_membri=[("g-school", "linkedin.com/school/university-of-warwick")])
+    assert _esiti(con)["g-school"] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    con.close()
+
+
 def test_controprova_hq_country_non_pdl_e_circolarita(con_banco):
     # (iii) hq_country da gleif/registry/site concorde col paese PDL salva;
     # 'pdl', 'company_domains' o 'ats' (circolari/deboli) NON salvano
