@@ -556,25 +556,24 @@ def test_golden_spezzato_ancora_migra_su_altro_golden_il_claim_cade():
     assert scarti[0]["motivo"] == "ancora_non_piu_sul_golden"
 
 
-def test_migrazioni_wikidata_0135_0136_scope_ats_lock_e_nessuna_fk():
+def test_migrazioni_wikidata_0134_0135_scope_ats_lock_e_nessuna_fk():
     """Le due migrazioni Wikidata (audit candidati + valori letti dal build):
     scope ats, lock_timeout 5s, nessun vincolo FOREIGN KEY/REFERENCES verso
-    tabelle esistenti (verifica testuale: funziona su entrambi i rami, con
-    e senza il buco di numerazione 0133->0135)."""
+    tabelle esistenti, numerazione contigua 0133->0134->0135."""
     import re
 
     percorso = Path(migrate.MIGRATIONS_DIR)
-    m135 = (percorso / "0135_wikidata_match_candidates.sql").read_text(encoding="utf-8")
-    m136 = (percorso / "0136_wikidata_merge_values.sql").read_text(encoding="utf-8")
-    for testo, tabella in ((m135, "wikidata_match_candidates"),
-                           (m136, "wikidata_merge_values")):
+    m134 = (percorso / "0134_wikidata_match_candidates.sql").read_text(encoding="utf-8")
+    m135 = (percorso / "0135_wikidata_merge_values.sql").read_text(encoding="utf-8")
+    for testo, tabella in ((m134, "wikidata_match_candidates"),
+                           (m135, "wikidata_merge_values")):
         assert testo.startswith("-- nivult:scope ats")
         assert f"CREATE TABLE IF NOT EXISTS {tabella}" in testo
         assert "SET LOCAL lock_timeout = '5s'" in testo
         assert not re.search(r"\bFOREIGN\s+KEY\b|\bREFERENCES\b", testo,
                              re.IGNORECASE)
-    assert "PRIMARY KEY (golden_id, qid)" in m135
-    assert "golden_id UUID PRIMARY KEY" in m136
+    assert "PRIMARY KEY (golden_id, qid)" in m134
+    assert "golden_id UUID PRIMARY KEY" in m135
 
 
 # ── 6. decisioni Giuseppe 13/12/2026 ────────────────────────────────────

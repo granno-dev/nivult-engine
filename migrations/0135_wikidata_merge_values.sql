@@ -1,6 +1,6 @@
 -- nivult:scope ats
 -- Sprint 2 Wikidata (13/12/2026): valori dell'item Wikidata scelto (UNO per
--- Golden) dal merge guardato (nivult.ats.wikidata_merge). Mentre la 0135
+-- Golden) dal merge guardato (nivult.ats.wikidata_merge). Mentre la 0134
 -- (wikidata_match_candidates) e' l'audit dei match e resta INERTE, questa
 -- tabella e' letta dal build shadow (company_outcore/company_shadow): il
 -- claim si aggancia per golden_id + ancora (domain:/lei: decisa dal merge),

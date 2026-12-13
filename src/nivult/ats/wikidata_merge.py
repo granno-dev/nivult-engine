@@ -4,7 +4,7 @@ Sprint 2 blocco Wikidata (12-13/12/2026), sul modello di pdl_merge/gleif_merge
 con la stessa disciplina: DRY-RUN di default, scrittura solo con --conferma +
 --backup-file, rollback chirurgico con --annulla. ZERO scrittura su Postgres
 senza --conferma. Con --conferma scrive in UNICA transazione i candidati
-accettati (0135, audit) e i valori dell'UNICO QID scelto per Golden (0136,
+accettati (0134, audit) e i valori dell'UNICO QID scelto per Golden (0135,
 `wikidata_merge_values`), che il build shadow legge agganciando per golden_id
 + ancora decisa qui (mai un nuovo join per dominio).
 
@@ -1813,7 +1813,7 @@ def _verifica_schema_merge(cur) -> None:
     if not has_candidates or not has_values:
         raise SystemExit(
             "mancano tabelle del merge Wikidata: applicare prima le migrazioni "
-            "0135 e 0136 (`python -m nivult.migrate up --scope ats`)")
+            "0134 e 0135 (`python -m nivult.migrate up --scope ats`)")
 
 
 _SQL_INSERT_CANDIDATO = """
@@ -1849,7 +1849,7 @@ def applica(workdir: Path, dsn: str, *, conferma: bool = False,
             batch_size: int = 5000) -> dict:
     """DRY-RUN di default (nessuna connessione al DB): applica esclusioni e
     regola 1-QID-per-Golden e conta le righe. Con --conferma (dopo
-    verifica_backup + migrazioni 0135/0136) scrive candidati e valori in
+    verifica_backup + migrazioni 0134/0135) scrive candidati e valori in
     UNICA transazione; la riesecuzione sostituisce i valori 'wikidata:merge'
     precedenti, cosi' un'esclusione aggiunta non lascia righe orfane."""
     if conferma:
