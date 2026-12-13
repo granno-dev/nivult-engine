@@ -87,15 +87,30 @@ per una fonte a dominio:
    conservativa: finanza/broker vs manifattura, costruzioni, logistica,
    energia, hospitality, PA, retail), oppure con macro diverse COMBINATE
    con un conflitto di paese o di LinkedIn;
-8. scheda_sospetta_fascia (13/12/2026, caso pdshealth.com): il Golden ha
-   una fascia dipendenti da fonte NON-PDL (dichiarato del tenant, sito,
-   registro, Wikidata, INSEE — lettura `aziende_dettagli` del membro
-   attivo con piu' annunci, come nel B2) e la fascia PDL dista >= 2
-   scaglioni sulle 8 fasce standard (`aziende_dettagli.FASCE`). La scheda
-   PDL e' sospetta (omonimo o sede locale) e il record viene scartato per
-   intero (`scartato`/`scheda_sospetta_fascia`): non riempie nulla. Il
-   confronto usa solo dati PRE-PDL: mai una fascia con fonte contenente
-   'pdl'.
+8. paese_pdl_fuori_dalle_offerte (13/12/2026, decisione Giuseppe opzione 1,
+   caso strategichr-me.com): il paese PDL e' valorizzato, il Golden ha
+   offerte attive con paese (ats_jobs.country dei tenant membri attivi) e
+   il paese PDL NON compare fra quei paesi, E non c'e' nessuna contro-prova
+   forte di identita' (registro/LEI concorde, LinkedIn da fonte davvero
+   non-PDL identico, oppure hq_country da gleif/registry/site uguale al
+   paese PDL). Golden senza offerte con paese: la guardia non scatta e il
+   caso viene contato a parte. Posizione: dopo paese_non_coincide (e dopo
+   le guardie nome/settore, cosi' i motivi precedenti restano invariati),
+   subito prima di scheda_sospetta_fascia;
+9. scheda_sospetta_fascia (13/12/2026, caso pdshealth.com; ammorbidita il
+   13/12 con opzione 1): il Golden ha una fascia dipendenti da fonte
+   NON-PDL (dichiarato del tenant, sito, registro, Wikidata, INSEE —
+   lettura `aziende_dettagli` del membro attivo con piu' annunci, come nel
+   B2) e la fascia PDL dista >= 2 scaglioni sulle 8 fasce standard
+   (`aziende_dettagli.FASCE`). A >= 2 scaglioni il record NON viene scartato
+   se c'e' una contro-prova forte di identita' (le stesse di
+   paese_pdl_fuori_dalle_offerte) OPPURE se la fascia Golden viene solo dal
+   dichiarato ATS ('dichiarato', scope self_declared) e il paese PDL sta
+   nei paesi delle offerte. Nei casi ammessi la fascia PDL resta comunque
+   esclusa (NULL) quando PDL e' la piu' PICCOLA di >= 2 scaglioni, cosi' una
+   scheda di sede locale non abbassa la fascia del gruppo. Negli altri casi
+   resta lo scarto (`scartato`/`scheda_sospetta_fascia`). Il confronto usa
+   solo dati PRE-PDL: mai una fascia con fonte contenente 'pdl'.
 
 Le guardie sono eseguite DENTRO DuckDB come UDF sulle funzioni Python
 condivise con GLEIF: un'unica fonte di verita', testabile senza DB. La
@@ -594,9 +609,157 @@ def _settore_incompatibile_udf(industry_golden: Any, fonte_golden: Any,
                                  paese_conflitto, linkedin_conflitto)
 
 
-# ── guardia scheda sospetta per fascia dipendenti (13/12/2026) ───────
+# ── contro-prove forti di identita' + guardie paese-offerte e fascia ──
+MOTIVO_PAESE_FUORI_OFFERTE = "paese_pdl_fuori_dalle_offerte"
 MOTIVO_SCHEDA_SOSPETTA_FASCIA = "scheda_sospetta_fascia"
 _SCAGLIONI_FASCIA = {etichetta: i for i, (_a, _b, etichetta) in enumerate(FASCE)}
+
+# Fonti del paese Golden ammesse come contro-prova (iii): gleif/registry/
+# site (piu' le fonti concrete di registro e bilanci). Esclusi per
+# circolarita' o debolezza: 'pdl*', 'company_domains' (riempita da PDL in
+# aziende_pdl.aggancia), 'ats' (pdl (free dataset) o dominante annunci) e
+# 'offerte'/'jobs' (luogo dell'annuncio, non sede legale).
+FONTI_PAESE_NON_PDL_FORTI = frozenset({
+    "gleif", "registry", "site", "esef", "bilanci", "xbrl",
+    "companies_house", "sirene", "brreg", "prh", "cvr", "corporations_canada",
+    "abn_lookup", "borme_openmercantil", "kbo", "finapu", "ares", "rpo",
+    "edgar",
+})
+# `aziende_dettagli.dipendenti`: size_da='dichiarato' <=> employees_scope
+# 'self_declared' (numero dichiarato sul tenant ATS).
+FONTE_FASCIA_DICHIARATO = "dichiarato"
+
+
+def controprova_registro(registry_id: Any, lei: Any = None,
+                         lei_source: Any = None) -> bool:
+    """(i) Registro concorde: il Golden ha un `registry_id` o un LEI da fonte
+    non-PDL (in `SURVIVORSHIP` ne' `registry_key` ne' `lei` includono `pdl`),
+    ed e' gia' passato il confronto nomi delle guardie 1/5 (canale
+    `dominio+nome+registro_concorde`)."""
+    if registry_id is not None and str(registry_id).strip():
+        return True
+    if lei is None or not str(lei).strip():
+        return False
+    fonte_lei = str(lei_source or "").strip().casefold()
+    return "pdl" not in fonte_lei and fonte_lei != "company_domains"
+
+
+def controprova_linkedin(linkedin_golden: Any, fonte_golden: Any,
+                         linkedin_pdl: Any, specchio_pdl: Any = False) -> bool:
+    """(ii) LinkedIn PDL uguale (normalizzato) al LinkedIn del Golden da
+    fonte NON-PDL. Anti-circolarita': `ats_companies` espone SOLO
+    `pdl_linkedin_url` (copiato dal dump PDL da `scripts/importa_pdl.py` e
+    riesportato come `linkedin_url` ATS in `company_shadow.py`): se il
+    LinkedIn del Golden con fonte 'ats' e' lo specchio di un
+    `pdl_linkedin_url` membro (`specchio_pdl=True`), NON e' una contro-prova."""
+    fonte = str(fonte_golden or "").strip().casefold()
+    if not fonte or "pdl" in fonte or fonte == "company_domains":
+        return False
+    g = norma_linkedin_guardia(linkedin_golden)
+    p = norma_linkedin_guardia(linkedin_pdl)
+    if not g or not p or g != p:
+        return False
+    return not (fonte == "ats" and bool(specchio_pdl))
+
+
+def controprova_paese_non_pdl(paese_pdl: Any, hq_country_golden: Any,
+                              fonte_paese_golden: Any) -> bool:
+    """(iii) Paese PDL uguale a `hq_country` del Golden proveniente da fonte
+    forte NON-PDL (gleif/registry/site). Un paese Golden scritto da PDL (o
+    da `company_domains`/`ats`) non e' una contro-prova."""
+    fonte = str(fonte_paese_golden or "").strip().casefold()
+    if fonte not in FONTI_PAESE_NON_PDL_FORTI:
+        return False
+    pp = str(paese_pdl or "").strip().upper()
+    hg = str(hq_country_golden or "").strip().upper()
+    return bool(pp and hg and pp == hg)
+
+
+def controprova_identita(paese_pdl: Any, hq_country_golden: Any,
+                         fonte_paese_golden: Any, registry_id: Any,
+                         lei: Any = None, lei_source: Any = None,
+                         linkedin_golden: Any = None,
+                         fonte_linkedin_golden: Any = None,
+                         linkedin_pdl: Any = None,
+                         specchio_pdl: Any = False) -> str | None:
+    """Prima contro-prova forte disponibile fra (i), (ii), (iii); None se
+    nessuna regge."""
+    if controprova_registro(registry_id, lei, lei_source):
+        return "registro_concorde"
+    if controprova_linkedin(linkedin_golden, fonte_linkedin_golden,
+                            linkedin_pdl, specchio_pdl):
+        return "linkedin_non_pdl"
+    if controprova_paese_non_pdl(paese_pdl, hq_country_golden,
+                                 fonte_paese_golden):
+        return "hq_country_non_pdl"
+    return None
+
+
+def _controprova_udf(paese_pdl: Any, hq_country_golden: Any,
+                     fonte_paese_golden: Any, registry_id: Any,
+                     lei: Any, lei_source: Any, linkedin_golden: Any,
+                     fonte_linkedin_golden: Any, linkedin_pdl: Any,
+                     specchio_pdl: Any) -> str | None:
+    return controprova_identita(
+        paese_pdl, hq_country_golden, fonte_paese_golden, registry_id,
+        lei, lei_source, linkedin_golden, fonte_linkedin_golden,
+        linkedin_pdl, specchio_pdl)
+
+
+def norma_linkedin_chiave(url: Any) -> str | None:
+    norm = norma_linkedin_guardia(url)
+    return f"{norm[0]}:{norm[1]}" if norm else None
+
+
+def _insieme_paesi_offerte(paesi_offerte: Any) -> set[str]:
+    """Accetta un iterabile di codici paese o una stringa 'US,DE' /
+    'US:65, DE:12' e restituisce l'insieme dei codici ISO2 maiuscoli."""
+    if paesi_offerte is None:
+        return set()
+    if isinstance(paesi_offerte, str):
+        pezzi = paesi_offerte.split(",")
+    else:
+        try:
+            pezzi = list(paesi_offerte)
+        except TypeError:
+            pezzi = [paesi_offerte]
+    out: set[str] = set()
+    for pezzo in pezzi:
+        codice = str(pezzo or "").split(":", 1)[0].strip().upper()
+        if codice:
+            out.add(codice)
+    return out
+
+
+def paese_nelle_offerte(paese_pdl: Any, paesi_offerte: Any) -> bool | None:
+    """True/False se il paese PDL e' fra i paesi delle offerte; None se manca
+    il paese PDL o il Golden non ha offerte con paese (niente evidenza)."""
+    pp = str(paese_pdl or "").strip().upper()
+    if not pp:
+        return None
+    insieme = _insieme_paesi_offerte(paesi_offerte)
+    if not insieme:
+        return None
+    return pp in insieme
+
+
+def _paese_nelle_offerte_udf(paese_pdl: Any, paesi_offerte: Any) -> bool | None:
+    return paese_nelle_offerte(paese_pdl, paesi_offerte)
+
+
+def paese_pdl_fuori_dalle_offerte(paese_pdl: Any, paesi_offerte: Any,
+                                  controprova: Any = None) -> bool:
+    """Guardia 8: paese PDL valorizzato, Golden con offerte geolocalizzate,
+    paese PDL assente da tutte le offerte e nessuna contro-prova forte."""
+    dentro = paese_nelle_offerte(paese_pdl, paesi_offerte)
+    if dentro is None:
+        return False
+    return not dentro and not bool(controprova)
+
+
+def _paese_fuori_offerte_udf(paese_pdl: Any, paesi_offerte: Any,
+                             controprova: Any) -> bool:
+    return paese_pdl_fuori_dalle_offerte(paese_pdl, paesi_offerte, controprova)
 
 
 def fascia_idx(fascia: Any) -> int | None:
@@ -622,21 +785,43 @@ def distanza_fasce(fascia_a: Any, fascia_b: Any) -> int | None:
     return abs(ia - ib) if (ia is not None and ib is not None) else None
 
 
+def fascia_pdl_da_escludere(fascia_golden: Any, fascia_pdl: Any) -> bool:
+    """True quando la fascia PDL e' piu' PICCOLA di >= 2 scaglioni rispetto
+    alla fascia Golden non-PDL (scheda di sede locale: non deve abbassare la
+    fascia del gruppo anche quando l'abbinamento viene ammesso)."""
+    ig, ip = fascia_idx(fascia_golden), fascia_idx(fascia_pdl)
+    return ig is not None and ip is not None and (ig - ip) >= 2
+
+
+def _escludi_fascia_pdl_udf(fascia_golden: Any, fascia_pdl: Any) -> bool:
+    return fascia_pdl_da_escludere(fascia_golden, fascia_pdl)
+
+
 def scheda_sospetta_fascia(fascia_golden: Any, fonte_golden: Any,
-                           fascia_pdl: Any) -> bool:
-    """Guardia 8: fascia PDL a >= 2 scaglioni da una fascia Golden da fonte
-    NON-PDL (dichiarato, sito, registro, Wikidata, INSEE — come nel B2).
-    Una fonte che contiene 'pdl' non e' un'ancora pre-PDL valida."""
+                           fascia_pdl: Any, controprova: Any = None,
+                           paese_in_offerte: Any = False) -> bool:
+    """Guardia 9 (ammorbidita 13/12, opzione 1): fascia PDL a >= 2 scaglioni
+    da una fascia Golden da fonte NON-PDL (dichiarato, sito, registro,
+    Wikidata, INSEE — come nel B2). Non scatta se c'e' una contro-prova
+    forte di identita' OPPURE se la fascia Golden viene solo dal dichiarato
+    ATS ('dichiarato', self_declared) e il paese PDL sta nei paesi delle
+    offerte. Una fonte che contiene 'pdl' non e' un'ancora pre-PDL valida."""
     fonte = str(fonte_golden or "").strip().casefold()
     if not fonte or "pdl" in fonte:
         return False
     dist = distanza_fasce(fascia_golden, fascia_pdl)
-    return dist is not None and dist >= 2
+    if dist is None or dist < 2:
+        return False
+    if controprova:
+        return False
+    return not (fonte == FONTE_FASCIA_DICHIARATO and bool(paese_in_offerte))
 
 
 def _scheda_sospetta_fascia_udf(fascia_golden: Any, fonte_golden: Any,
-                                fascia_pdl: Any) -> bool:
-    return scheda_sospetta_fascia(fascia_golden, fonte_golden, fascia_pdl)
+                                fascia_pdl: Any, controprova: Any,
+                                paese_in_offerte: Any) -> bool:
+    return scheda_sospetta_fascia(fascia_golden, fonte_golden, fascia_pdl,
+                                  controprova, paese_in_offerte)
 
 
 # ── snapshot: UNICA transazione read-only verso Postgres ─────────────
@@ -644,6 +829,7 @@ _COPY_PDL_GOLDEN = """
 COPY (
   SELECT golden_id::text, canonical_key, entity_kind, trade_name, legal_name,
          primary_domain, hq_country, hq_region, hq_city, lei,
+         lineage->'lei'->>'source' AS lei_source,
          registry_country, registry_id, founded_date::text,
          industry, size_range, linkedin_url,
          lineage->'linkedin_url'->>'source' AS linkedin_url_source,
@@ -708,19 +894,55 @@ COPY (
 ) TO STDOUT WITH (FORMAT csv, HEADER true)
 """
 
+# Stessa fonte dell'analisi «paese PDL non fra i paesi delle offerte» della
+# prova 3 (analisi_pdl_secco3_20261213._COPY_SEDI_OFFERTE + _sedi_golden):
+# ats_jobs.country grezzo (maiuscolo, trim) delle offerte attive dei tenant
+# membri attivi, aggregato per (golden_id, paese).
+_COPY_PDL_OFFERTE_PAESE = """
+COPY (
+  SELECT m.golden_id::text, upper(btrim(j.country)) AS paese, count(*) AS n_offerte
+    FROM company_entity_members m
+    JOIN companies_golden g ON g.golden_id = m.golden_id
+    JOIN ats_companies a ON a.id = m.ats_company_id
+    JOIN ats_jobs j ON j.platform_id = a.platform_id AND j.slug = a.slug
+   WHERE m.link_status = 'active'
+     AND g.status = 'active' AND g.merged_into IS NULL
+     AND g.entity_kind = 'company'
+     AND j.expired_at IS NULL
+     AND j.country IS NOT NULL AND btrim(j.country) <> ''
+   GROUP BY 1, 2
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
+# LinkedIn dei tenant membri attivi: `ats_companies` ha SOLO
+# `pdl_linkedin_url` (popolato da PDL). Serve a riconoscere quando il
+# LinkedIn del Golden con fonte 'ats' e' lo specchio del dato PDL.
+_COPY_PDL_LINKEDIN_MEMBRI = """
+COPY (
+  SELECT DISTINCT m.golden_id::text, a.pdl_linkedin_url AS linkedin_url
+    FROM company_entity_members m
+    JOIN ats_companies a ON a.id = m.ats_company_id
+   WHERE m.link_status = 'active'
+     AND a.pdl_linkedin_url IS NOT NULL AND btrim(a.pdl_linkedin_url) <> ''
+) TO STDOUT WITH (FORMAT csv, HEADER true)
+"""
+
 
 def estrai_snapshot(workdir: Path, dsn: str) -> dict:
-    """Golden + domini membri + aziende_pdl in UNA transazione read-only:
-    nessun lock resta aperto, nessuna scrittura possibile."""
+    """Golden + domini membri + aziende_pdl + offerte/LinkedIn membri in
+    UNA transazione read-only: nessun lock resta aperto, nessuna scrittura
+    possibile."""
     out = workdir / "snapshot"
     out.mkdir(parents=True, exist_ok=True)
     conteggi = {}
-    opzioni = "-c default_transaction_read_only=on -c statement_timeout=30000"
+    opzioni = "-c default_transaction_read_only=on -c statement_timeout=90000"
     with psycopg.connect(dsn, autocommit=False, options=opzioni) as con:
         with con.cursor() as cur:
             for nome, sql in (("golden", _COPY_PDL_GOLDEN),
                               ("domini_membri", _COPY_PDL_DOMINI_MEMBRI),
-                              ("aziende_pdl", _COPY_PDL_AZIENDE)):
+                              ("aziende_pdl", _COPY_PDL_AZIENDE),
+                              ("offerte_paesi", _COPY_PDL_OFFERTE_PAESE),
+                              ("linkedin_membri_pdl", _COPY_PDL_LINKEDIN_MEMBRI)):
                 percorso = out / f"{nome}.csv"
                 with cur.copy(sql) as copia, open(percorso, "wb") as f:
                     f.writelines(copia)
@@ -760,8 +982,16 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
         ("nivult_pdl_settore_incompatibile", _settore_incompatibile_udf,
          [str, str, str, bool, bool], bool),
         ("nivult_pdl_fascia_idx", fascia_idx, [str], int),
+        ("nivult_pdl_norm_linkedin", norma_linkedin_chiave, [str], str),
+        ("nivult_pdl_controprova", _controprova_udf, [str] * 9 + [bool], str),
+        ("nivult_pdl_paese_nelle_offerte", _paese_nelle_offerte_udf,
+         [str, str], bool),
+        ("nivult_pdl_paese_fuori_offerte", _paese_fuori_offerte_udf,
+         [str, str, str], bool),
+        ("nivult_pdl_escludi_fascia_pdl", _escludi_fascia_pdl_udf,
+         [str, str], bool),
         ("nivult_pdl_scheda_sospetta_fascia", _scheda_sospetta_fascia_udf,
-         [str] * 3, bool),
+         [str, str, str, str, bool], bool),
     )
     for nome, funzione, params, ritorno in udf:
         con.create_function(nome, funzione, parameters=params,
@@ -786,9 +1016,14 @@ def staging(workdir: Path, dsn: str, refresh: bool = False) -> dict:
                     f"SELECT * FROM read_csv('{s / 'aziende_pdl.csv'}', header=true, all_varchar=true)")
         con.execute(f"CREATE OR REPLACE TABLE domini_membri AS "
                     f"SELECT * FROM read_csv('{s / 'domini_membri.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE offerte_paesi AS "
+                    f"SELECT * FROM read_csv('{s / 'offerte_paesi.csv'}', header=true, all_varchar=true)")
+        con.execute(f"CREATE OR REPLACE TABLE linkedin_membri_pdl AS "
+                    f"SELECT * FROM read_csv('{s / 'linkedin_membri_pdl.csv'}', header=true, all_varchar=true)")
         conteggi_db = {
             t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-            for t in ("golden_snapshot", "aziende_pdl", "domini_membri")}
+            for t in ("golden_snapshot", "aziende_pdl", "domini_membri",
+                      "offerte_paesi", "linkedin_membri_pdl")}
     finally:
         con.close()
     stats = {"snapshot": conteggi, "duckdb": conteggi_db,
@@ -825,6 +1060,22 @@ _SQL_MATCH_PDL = [
     """CREATE OR REPLACE TEMP TABLE _p_dom AS
        SELECT p.*, nivult_company_domain(dominio) AS p_norm
          FROM aziende_pdl p""",
+    """CREATE OR REPLACE TEMP TABLE _off_golden AS
+       SELECT golden_id,
+              string_agg(paese, ',' ORDER BY paese) AS paesi_offerte,
+              string_agg(paese || ':' || n_offerte, ', '
+                         ORDER BY n_offerte DESC, paese) AS offerte_paesi_conteggi,
+              sum(n_offerte) AS n_offerte_con_paese
+         FROM (SELECT golden_id, upper(trim(paese)) AS paese,
+                      sum(try_cast(n_offerte AS INTEGER)) AS n_offerte
+                 FROM offerte_paesi
+                WHERE paese IS NOT NULL AND trim(paese) <> ''
+                GROUP BY 1, 2)
+        GROUP BY 1""",
+    """CREATE OR REPLACE TEMP TABLE _li_pdl_norm AS
+       SELECT DISTINCT golden_id, nivult_pdl_norm_linkedin(linkedin_url) AS li_norm
+         FROM linkedin_membri_pdl
+        WHERE nivult_pdl_norm_linkedin(linkedin_url) IS NOT NULL""",
     """CREATE OR REPLACE TEMP TABLE _g_cand AS
        SELECT g.*, nivult_company_domain(primary_domain) AS g_norm,
               -- ancore anti-contaminazione (decisione 2): il valore di
@@ -860,7 +1111,15 @@ _SQL_MATCH_PDL = [
                     AND position('pdl' in lower(g.size_range_source)) = 0
                     AND g.size_range IS NOT NULL AND trim(g.size_range) <> ''
                    THEN g.size_range_source ELSE g.size_fonte_non_pdl END
-                AS fascia_fonte_migliore
+                AS fascia_fonte_migliore,
+              -- anti-circolarita' LinkedIn (contro-prova ii): 'ats' su
+              -- companies_golden e' lo specchio di pdl_linkedin_url
+              (g.linkedin_url_source IS NOT NULL
+               AND lower(g.linkedin_url_source) = 'ats'
+               AND EXISTS (SELECT 1 FROM _li_pdl_norm lp
+                            WHERE lp.golden_id = g.golden_id
+                              AND lp.li_norm = nivult_pdl_norm_linkedin(g.linkedin_url))
+              ) AS li_specchio_pdl
          FROM golden_snapshot g
         WHERE g.entity_kind = 'company'
           AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
@@ -869,6 +1128,9 @@ _SQL_MATCH_PDL = [
               g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
               g.registry_country, g.registry_id, g.founded_date,
               g.industry, g.size_range, g.linkedin_url,
+              g.lei, g.lei_source, g.li_specchio_pdl,
+              o.paesi_offerte, o.offerte_paesi_conteggi,
+              coalesce(o.n_offerte_con_paese, 0) AS n_offerte_con_paese,
               g.linkedin_url_source, g.industry_source,
               g.li_golden_migliore, g.li_fonte_migliore,
               g.settore_golden_migliore, g.settore_fonte_migliore,
@@ -883,11 +1145,15 @@ _SQL_MATCH_PDL = [
          FROM _g_cand g
          JOIN _p_dom p ON g.g_norm IS NOT NULL AND p.p_norm = g.g_norm
          JOIN _dg d ON d.dom_norm = g.g_norm
+         LEFT JOIN _off_golden o ON o.golden_id = g.golden_id
        UNION ALL
        SELECT g.golden_id, g.canonical_key, g.trade_name, g.legal_name,
               g.primary_domain, g.hq_country, g.hq_city, g.hq_region,
               g.registry_country, g.registry_id, g.founded_date,
               g.industry, g.size_range, g.linkedin_url,
+              g.lei, g.lei_source, g.li_specchio_pdl,
+              o.paesi_offerte, o.offerte_paesi_conteggi,
+              coalesce(o.n_offerte_con_paese, 0) AS n_offerte_con_paese,
               g.linkedin_url_source, g.industry_source,
               g.li_golden_migliore, g.li_fonte_migliore,
               g.settore_golden_migliore, g.settore_fonte_migliore,
@@ -902,19 +1168,36 @@ _SQL_MATCH_PDL = [
          FROM _g_cand g
          JOIN _p_dom p ON g.g_norm IS NULL AND p.p_norm IS NULL
                       AND lower(trim(p.dominio)) = lower(trim(g.primary_domain))
-         JOIN _dg d ON d.dom_norm = lower(trim(g.primary_domain))""",
+         JOIN _dg d ON d.dom_norm = lower(trim(g.primary_domain))
+         LEFT JOIN _off_golden o ON o.golden_id = g.golden_id""",
+    """CREATE OR REPLACE TEMP TABLE _arricchito AS
+       SELECT b.*,
+              nivult_pdl_controprova(
+                  b.paese, b.hq_country, b.hq_country_source, b.registry_id,
+                  b.lei, b.lei_source, b.li_golden_migliore, b.li_fonte_migliore,
+                  b.pdl_linkedin_url, b.li_specchio_pdl) AS controprova,
+              nivult_pdl_paese_nelle_offerte(b.paese, b.paesi_offerte)
+                  AS paese_in_offerte,
+              nivult_pdl_escludi_fascia_pdl(b.fascia_golden_migliore, b.fascia)
+                  AS fascia_pdl_esclusa_flag
+         FROM _base b""",
     """CREATE OR REPLACE TABLE pdl_match_candidates AS
        SELECT golden_id, canonical_key, trade_name, legal_name, primary_domain,
               hq_country, hq_city, hq_region, registry_country, registry_id,
               founded_date, industry, size_range, linkedin_url,
-              dominio, pdl_id, nome, fondata, fascia, localita, regione, paese,
-              settore,
+              dominio, pdl_id, nome, fondata,
+              CASE WHEN fascia_pdl_esclusa_flag THEN NULL ELSE fascia END
+                   AS fascia,
+              localita, regione, paese, settore,
               CASE WHEN linkedin_discorde_flag THEN NULL ELSE pdl_linkedin_url END
                    AS pdl_linkedin_url,
               pdl_fonte, dom_norm, n_golden_dominio, dominio_esatto,
               linkedin_url_source, industry_source, linkedin_discorde_flag,
               li_golden_migliore, settore_golden_migliore,
               fascia_golden_migliore, fascia_fonte_migliore,
+              lei, lei_source, paesi_offerte, offerte_paesi_conteggi,
+              n_offerte_con_paese, paese_in_offerte,
+              controprova AS controprova_identita, fascia_pdl_esclusa_flag,
               CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
                    WHEN motivo_scarto IS NOT NULL THEN 'scartato'
                    ELSE 'accettato' END AS status,
@@ -944,12 +1227,31 @@ _SQL_MATCH_PDL = [
                       'nome_combacia', nivult_pdl_nome_combacia_esteso(
                           nome, trade_name, legal_name, dominio_esatto, dom_norm),
                       'dominio_esatto', dominio_esatto),
+                  'paesi_offerte', paesi_offerte,
+                  'offerte_paesi_conteggi', offerte_paesi_conteggi,
+                  'n_offerte_con_paese', n_offerte_con_paese,
+                  'golden_senza_offerte_con_paese', n_offerte_con_paese = 0,
+                  'paese_pdl_in_offerte', paese_in_offerte,
+                  'controprova_identita', controprova,
+                  'paese_pdl_fuori_dalle_offerte',
+                  nivult_pdl_paese_fuori_offerte(paese, paesi_offerte, controprova),
                   'scheda_sospetta_fascia', nivult_pdl_scheda_sospetta_fascia(
-                      fascia_golden_migliore, fascia_fonte_migliore, fascia),
+                      fascia_golden_migliore, fascia_fonte_migliore, fascia,
+                      controprova, paese_in_offerte),
                   'fascia_golden_non_pdl', fascia_golden_migliore,
                   'fonte_fascia_golden_non_pdl', fascia_fonte_migliore,
                   'distanza_fascia_scaglioni',
-                  nivult_pdl_fascia_idx(fascia) - nivult_pdl_fascia_idx(fascia_golden_migliore)
+                  nivult_pdl_fascia_idx(fascia) - nivult_pdl_fascia_idx(fascia_golden_migliore),
+                  'fascia_pdl_esclusa', fascia_pdl_esclusa_flag,
+                  'fascia_pdl_originale', fascia,
+                  'ammorbidimento_fascia',
+                  CASE WHEN fascia_pdl_esclusa_flag
+                        AND NOT nivult_pdl_scheda_sospetta_fascia(
+                            fascia_golden_migliore, fascia_fonte_migliore, fascia,
+                            controprova, paese_in_offerte)
+                       THEN CASE WHEN controprova IS NOT NULL THEN 'controprova_identita'
+                                 ELSE 'dichiarato_e_paese_in_offerte' END
+                  END
               ) AS evidence
          FROM (
            SELECT b.*,
@@ -981,8 +1283,12 @@ _SQL_MATCH_PDL = [
                              nivult_pdl_linkedin_discorde(
                                  li_golden_migliore, li_fonte_migliore, pdl_linkedin_url))
                          THEN 'settore_incompatibile'
+                    WHEN nivult_pdl_paese_fuori_offerte(
+                             paese, paesi_offerte, controprova)
+                         THEN 'paese_pdl_fuori_dalle_offerte'
                     WHEN nivult_pdl_scheda_sospetta_fascia(
-                             fascia_golden_migliore, fascia_fonte_migliore, fascia)
+                             fascia_golden_migliore, fascia_fonte_migliore, fascia,
+                             controprova, paese_in_offerte)
                          THEN 'scheda_sospetta_fascia'
                   END AS motivo_scarto,
                   -- conflitto LinkedIn col Golden (fonte migliore): non e'
@@ -998,7 +1304,7 @@ _SQL_MATCH_PDL = [
                   -- tutte le guardie, dominio-nome compreso).
                   CASE WHEN hq_country IS NULL OR trim(hq_country) = ''
                        THEN 'senza_paese_dominio_nome' END AS marca_senza_paese
-             FROM _base b
+             FROM _arricchito b
          ) scarti""",
 ]
 
@@ -1069,6 +1375,31 @@ def report(workdir: Path) -> dict:
              "linkedin_url", "hq_country", "hq_city", "disaccordo_paese",
              "senza_paese"),
             cop, strict=True))
+        gpf = con.execute("""
+            SELECT
+              count(*) FILTER (status = 'accettato' AND n_offerte_con_paese = 0),
+              count(*) FILTER (n_offerte_con_paese = 0 AND (
+                  status = 'accettato'
+                  OR motivo IN ('paese_pdl_fuori_dalle_offerte', 'scheda_sospetta_fascia'))),
+              count(*) FILTER (status = 'accettato' AND controprova_identita IS NOT NULL),
+              count(*) FILTER (status = 'accettato' AND controprova_identita = 'registro_concorde'),
+              count(*) FILTER (status = 'accettato' AND controprova_identita = 'linkedin_non_pdl'),
+              count(*) FILTER (status = 'accettato' AND controprova_identita = 'hq_country_non_pdl'),
+              count(*) FILTER (status = 'accettato' AND fascia_pdl_esclusa_flag),
+              count(*) FILTER (status = 'accettato'
+                               AND abs(nivult_pdl_fascia_idx(fascia_golden_migliore)
+                                       - nivult_pdl_fascia_idx(evidence->>'fascia_pdl_originale')) >= 2)
+            FROM pdl_match_candidates""").fetchone()
+        guardie_paese_fascia = dict(zip(
+            ("ammessi_senza_offerte_con_paese",
+             "valutati_dalle_nuove_guardie_senza_offerte_con_paese",
+             "ammessi_con_controprova",
+             "ammessi_controprova_registro_concorde",
+             "ammessi_controprova_linkedin_non_pdl",
+             "ammessi_controprova_hq_country_non_pdl",
+             "ammessi_con_fascia_pdl_esclusa",
+             "ammessi_dist_fascia_ge2"),
+            gpf, strict=True))
         campione = _campione(con)
     finally:
         con.close()
@@ -1079,6 +1410,7 @@ def report(workdir: Path) -> dict:
         "base": base,
         "match": per_status,
         "copertura": copertura,
+        "guardie_paese_fascia": guardie_paese_fascia,
         "campione": campione,
         "risorse": {"secondi": round(time.perf_counter() - inizio, 1),
                     "max_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024},
@@ -1190,12 +1522,17 @@ Generato: {r['generato_at']} — fonte: {r['fonte']}
 | disaccordo paese Golden!=PDL fra accettati | {cop['disaccordo_paese']} |
 | accettati con marca `senza_paese_dominio_nome` (Golden senza paese, dominio+nome ok) | {cop['senza_paese']} |
 
-## 4. Risorse
+## 4. Guardie paese-offerte e fascia ammorbidita
+```json
+{json.dumps(r['guardie_paese_fascia'], indent=1, ensure_ascii=False)}
+```
+
+## 5. Risorse
 ```json
 {json.dumps(r['risorse'], indent=1)}
 ```
 
-## 5. Campione di {len(r['campione'])} righe (selezione deterministica, giudizio in revisione)
+## 6. Campione di {len(r['campione'])} righe (selezione deterministica, giudizio in revisione)
 | strato | dominio | nome PDL | Golden trade/legal | paese PDL/Golden | fascia | fondata |
 |---|---|---|---|---|---|---|
 {campione_md}
@@ -1216,7 +1553,9 @@ def esporta_accettati(workdir: Path) -> dict:
         cur = con.execute("""
             SELECT golden_id, dominio, pdl_id, nome, fondata, fascia, localita,
                    regione, paese, settore, pdl_linkedin_url, pdl_fonte, evidence,
-                   trade_name, legal_name, primary_domain, hq_country, founded_date
+                   trade_name, legal_name, primary_domain, hq_country, founded_date,
+                   paesi_offerte, offerte_paesi_conteggi, controprova_identita,
+                   paese_in_offerte, fascia_pdl_esclusa_flag
               FROM pdl_match_candidates
              WHERE status = 'accettato'
              ORDER BY golden_id, dominio""")
@@ -1229,7 +1568,9 @@ def esporta_accettati(workdir: Path) -> dict:
                     (golden_id, dominio, pdl_id, nome, fondata, fascia, localita,
                      regione, paese, settore, pdl_linkedin_url, _pdl_fonte, evidence,
                      trade_name, legal_name, primary_domain, hq_country,
-                     founded_date) = r
+                     founded_date, paesi_offerte, offerte_paesi_conteggi,
+                     controprova_identita, paese_in_offerte,
+                     fascia_pdl_esclusa) = r
                     chiave = (golden_id, dominio)
                     if chiave in viste:
                         raise RuntimeError(f"export non 1:1: coppia duplicata {chiave}")
@@ -1243,6 +1584,13 @@ def esporta_accettati(workdir: Path) -> dict:
                                    "primary_domain": primary_domain,
                                    "hq_country": hq_country,
                                    "founded_date": founded_date},
+                        "offerte_paesi": {
+                            "paesi": paesi_offerte,
+                            "conteggi": offerte_paesi_conteggi,
+                            "paese_pdl_in_offerte": paese_in_offerte,
+                        },
+                        "controprova_identita": controprova_identita,
+                        "fascia_pdl_esclusa": fascia_pdl_esclusa,
                         "evidence": json.loads(evidence) if evidence else {},
                         "provenienza": provenienza,
                     }, ensure_ascii=False) + "\n")

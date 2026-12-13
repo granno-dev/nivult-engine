@@ -34,7 +34,7 @@ def no_network(monkeypatch):
 
 GOLDEN_COLS = (
     "golden_id", "canonical_key", "entity_kind", "trade_name", "legal_name",
-    "primary_domain", "hq_country", "hq_region", "hq_city", "lei",
+    "primary_domain", "hq_country", "hq_region", "hq_city", "lei", "lei_source",
     "registry_country", "registry_id", "founded_date", "industry",
     "size_range", "linkedin_url", "linkedin_url_source", "industry_source",
     "hq_country_source", "hq_city_source", "size_range_source",
@@ -64,10 +64,11 @@ def _golden(gid: str, dominio: str, trade: str | None = None,
             fascia_non_pdl: str | None = None,
             fascia_fonte_non_pdl: str | None = None,
             paese_source: str | None = None,
-            citta: str | None = None, citta_source: str | None = None) -> tuple:
+            citta: str | None = None, citta_source: str | None = None,
+            lei: str | None = None, lei_source: str | None = None) -> tuple:
     rc, ri = reg
     return (gid, f"domain:{dominio}", kind, trade, trade, dominio, paese,
-            None, citta, None, rc, ri, None, industry,
+            None, citta, lei, lei_source, rc, ri, None, industry,
             fascia, li, li_source, industry_source,
             paese_source, citta_source, fascia_source,
             industry_ats, None, fascia_non_pdl, fascia_fonte_non_pdl)
@@ -89,18 +90,27 @@ def con_banco(tmp_path):
     snap.mkdir()
 
     def prepara(golden: list[tuple], pdl: list[tuple],
-                membri: list[tuple] | None = None) -> duckdb.DuckDBPyConnection:
+                membri: list[tuple] | None = None,
+                offerte: list[tuple] | None = None,
+                linkedin_membri: list[tuple] | None = None) -> duckdb.DuckDBPyConnection:
         _scrivi_csv(snap / "golden.csv", GOLDEN_COLS, golden)
         _scrivi_csv(snap / "aziende_pdl.csv", PDL_COLS, pdl)
         _scrivi_csv(snap / "domini_membri.csv", ("golden_id", "dominio"),
                     membri or [])
+        _scrivi_csv(snap / "offerte_paesi.csv",
+                    ("golden_id", "paese", "n_offerte"), offerte or [])
+        _scrivi_csv(snap / "linkedin_membri_pdl.csv",
+                    ("golden_id", "linkedin_url"), linkedin_membri or [])
         con = pdl_merge._apri_duckdb(tmp_path)
-        con.execute(f"CREATE OR REPLACE TABLE golden_snapshot AS "
-                    f"SELECT * FROM read_csv('{snap / 'golden.csv'}', header=true, all_varchar=true)")
-        con.execute(f"CREATE OR REPLACE TABLE aziende_pdl AS "
-                    f"SELECT * FROM read_csv('{snap / 'aziende_pdl.csv'}', header=true, all_varchar=true)")
-        con.execute(f"CREATE OR REPLACE TABLE domini_membri AS "
-                    f"SELECT * FROM read_csv('{snap / 'domini_membri.csv'}', header=true, all_varchar=true)")
+        for tab, csv_nome in (
+                ("golden_snapshot", "golden.csv"),
+                ("aziende_pdl", "aziende_pdl.csv"),
+                ("domini_membri", "domini_membri.csv"),
+                ("offerte_paesi", "offerte_paesi.csv"),
+                ("linkedin_membri_pdl", "linkedin_membri_pdl.csv")):
+            con.execute(
+                f"CREATE OR REPLACE TABLE {tab} AS "
+                f"SELECT * FROM read_csv('{snap / csv_nome}', header=true, all_varchar=true)")
         return con
 
     return prepara
@@ -626,11 +636,16 @@ def test_base_hash_join_equivalente_storico(con_banco):
         _pdl("reg-only.com", "Reg"),                                          # match normale
     ]
     con = con_banco(golden, pdl)
-    con.execute(pdl_merge._SQL_MATCH_PDL[0])   # _dg
+
+    def stmt(tabella: str) -> str:
+        return next(s for s in pdl_merge._SQL_MATCH_PDL
+                    if f"TABLE {tabella} AS" in s)
+
+    for tabella in ("_dg", "_p_dom", "_off_golden", "_li_pdl_norm"):
+        con.execute(stmt(tabella))
     con.execute(_SQL_BASE_STORICO)
-    con.execute(pdl_merge._SQL_MATCH_PDL[1])   # _p_dom
-    con.execute(pdl_merge._SQL_MATCH_PDL[2])   # _g_cand
-    con.execute(pdl_merge._SQL_MATCH_PDL[3])   # _base (hash join)
+    con.execute(stmt("_g_cand"))
+    con.execute(stmt("_base"))
     colonne = ", ".join(_COLONNE_BASE)
     verso_1 = con.execute(
         f"SELECT count(*) FROM (SELECT {colonne} FROM _base EXCEPT ALL "
@@ -828,6 +843,245 @@ def test_guardia_scheda_sospetta_fascia_ignora_fascia_pdl_golden(con_banco):
         "201-500", "INSEE catégorie ETI (impresa, non unità legale)", "51-200") is False
     assert pdl_merge.scheda_sospetta_fascia(
         "1-10", "INSEE catégorie GE (impresa, non unità legale)", "5001-10000") is True
+    con.close()
+
+
+def test_guardia_paese_pdl_fuori_dalle_offerte_strategichr(con_banco):
+    # caso strategichr-me.com (NO-GO prova 3): tenant USA (65 offerte US,
+    # 1 BZ, 0 LB), Golden LB scritto da PDL, fascia a 1 solo scaglione
+    # (51-200 dichiarato vs 11-50 PDL): la nuova guardia paese lo ferma
+    con = con_banco(
+        [_golden("3c05dea8-0000-0000-0000-000000000000", "strategichr-me.com",
+                 trade="Strategic HR Client Job Openings", paese="LB",
+                 paese_source="pdl", fascia_non_pdl="51-200",
+                 fascia_fonte_non_pdl="dichiarato",
+                 li="https://www.linkedin.com/company/strategichr-human-resources-experts",
+                 li_source="ats")],
+        [_pdl("strategichr-me.com", "strategichr-human resources experts",
+              paese="LB", fascia="11-50", citta="râs el metn",
+              linkedin="linkedin.com/company/strategichr-human-resources-experts")],
+        offerte=[("3c05dea8-0000-0000-0000-000000000000", "US", 65),
+                 ("3c05dea8-0000-0000-0000-000000000000", "BZ", 1)],
+        linkedin_membri=[
+            ("3c05dea8-0000-0000-0000-000000000000",
+             "https://www.linkedin.com/company/strategichr-human-resources-experts")])
+    pdl_merge.esegui_match(con)
+    stato, motivo, ev = con.execute(
+        "SELECT status, motivo, evidence FROM pdl_match_candidates "
+        "WHERE dominio = 'strategichr-me.com'").fetchone()
+    assert (stato, motivo) == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    ev = json.loads(ev)
+    assert ev["paese_pdl_fuori_dalle_offerte"] is True
+    assert ev["paese_pdl_in_offerte"] is False
+    assert ev["paesi_offerte"] == "BZ,US"
+    assert ev["offerte_paesi_conteggi"] == "US:65, BZ:1"
+    assert ev["controprova_identita"] is None
+    # il LinkedIn 'ats' e' lo specchio di pdl_linkedin_url: niente contro-prova
+    assert pdl_merge.controprova_linkedin(
+        "https://www.linkedin.com/company/strategichr-human-resources-experts",
+        "ats", "linkedin.com/company/strategichr-human-resources-experts",
+        specchio_pdl=True) is False
+    con.close()
+
+
+def test_guardia_paese_pdl_fuori_dalle_offerte_precede_fascia(con_banco):
+    # pdshealth.com con offerte US:480 e scheda PDL GB 51-200: scatta la
+    # guardia paese (prima della fascia), nessun riempimento
+    con = con_banco(
+        [_golden("ecd95ce1-2f9b-533a-8c35-e0b0cc4e03c2", "pdshealth.com",
+                 trade="Pdshcareers Pdshealth", paese="GB", paese_source="pdl",
+                 fascia_non_pdl="1001-5000", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("pdshealth.com", "pds health limited", paese="GB", fascia="51-200")],
+        offerte=[("ecd95ce1-2f9b-533a-8c35-e0b0cc4e03c2", "US", 480)])
+    assert _esiti(con)["ecd95ce1-2f9b-533a-8c35-e0b0cc4e03c2"] == (
+        "scartato", "paese_pdl_fuori_dalle_offerte")
+    con.close()
+
+
+def test_guardia_paese_pdl_golden_senza_offerte_non_scatta(con_banco, tmp_path):
+    # Golden senza offerte con paese: la guardia non scatta (niente
+    # evidenza) e viene contato in report
+    con = con_banco(
+        [_golden("g-no-off", "remoteio.com", trade="Remoteio", paese=None)],
+        [_pdl("remoteio.com", "Remoteio", paese="US")],
+        offerte=[("g-no-off", "", 3)])
+    assert _esiti(con)["g-no-off"] == ("accettato", "senza_paese_dominio_nome")
+    con.close()
+    rep = pdl_merge.report(tmp_path)
+    assert rep["guardie_paese_fascia"]["ammessi_senza_offerte_con_paese"] == 1
+    assert rep["guardie_paese_fascia"][
+        "valutati_dalle_nuove_guardie_senza_offerte_con_paese"] == 1
+
+
+def test_controprova_registro_e_lei_salvano_paese_e_fascia(con_banco):
+    # (i) registry_id (CIK EDGAR) o LEI non-PDL: salvano sia dalla guardia
+    # paese sia dalla fascia a >=2 scaglioni
+    con = con_banco(
+        [_golden("g-cik", "acme.com", trade="Acme", paese=None,
+                 reg=("US", "0001327567"),
+                 fascia_non_pdl="51-200", fascia_fonte_non_pdl="dichiarato"),
+         _golden("g-lei", "beta.com", trade="Beta", paese=None,
+                 lei="529900T8BM49AURSDO55", lei_source="gleif",
+                 fascia_non_pdl="1-10", fascia_fonte_non_pdl="registro"),
+         _golden("g-lei-pdl", "gamma.com", trade="Gamma", paese=None,
+                 lei="529900T8BM49AURSDO56", lei_source="pdl")],
+        [_pdl("acme.com", "Acme", paese="DE", fascia="1-10"),
+         _pdl("beta.com", "Beta", paese="FR", fascia="501-1000"),
+         _pdl("gamma.com", "Gamma", paese="FR")],
+        offerte=[("g-cik", "US", 10), ("g-lei", "IT", 5), ("g-lei-pdl", "IT", 5)])
+    esiti = _esiti(con)
+    assert esiti["g-cik"] == ("accettato", "senza_paese_dominio_nome")
+    assert esiti["g-lei"] == ("accettato", "senza_paese_dominio_nome")
+    assert esiti["g-lei-pdl"] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    rows = {r[0]: (r[1], r[2]) for r in con.execute(
+        "SELECT golden_id, fascia, controprova_identita FROM pdl_match_candidates"
+    ).fetchall()}
+    # PDL piu' piccola di >=2 scaglioni (1-10 vs 51-200): ammesso ma fascia esclusa
+    assert rows["g-cik"] == (None, "registro_concorde")
+    # PDL piu' grande (501-1000 vs 1-10): ammesso e fascia conservata
+    assert rows["g-lei"] == ("501-1000", "registro_concorde")
+    con.close()
+
+
+def test_controprova_linkedin_non_pdl_e_circolarita(con_banco):
+    # (ii) LinkedIn da fonte 'site' uguale dopo normalizzazione: salva;
+    # 'ats' specchio di pdl_linkedin_url o fonte 'pdl': NON salva
+    li = "https://www.linkedin.com/company/acme-corp/"
+    con = con_banco(
+        [_golden("g-site", "acme.com", trade="Acme", paese=None,
+                 li="http://it.linkedin.com/company/acme-corp", li_source="site"),
+         _golden("g-ats", "beta.com", trade="Beta", paese=None,
+                 li=li, li_source="ats"),
+         _golden("g-pdl", "gamma.com", trade="Gamma", paese=None,
+                 li=li, li_source="pdl"),
+         _golden("g-div", "delta.com", trade="Delta", paese=None,
+                 li="https://www.linkedin.com/company/altra-societa", li_source="site")],
+        [_pdl("acme.com", "Acme", paese="US", linkedin=li),
+         _pdl("beta.com", "Beta", paese="US", linkedin=li),
+         _pdl("gamma.com", "Gamma", paese="US", linkedin=li),
+         _pdl("delta.com", "Delta", paese="US", linkedin=li)],
+        offerte=[("g-site", "IT", 4), ("g-ats", "IT", 4),
+                 ("g-pdl", "IT", 4), ("g-div", "IT", 4)],
+        linkedin_membri=[("g-ats", li), ("g-pdl", li)])
+    esiti = _esiti(con)
+    assert esiti["g-site"] == ("accettato", "senza_paese_dominio_nome")
+    assert esiti["g-ats"] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    assert esiti["g-pdl"] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    assert esiti["g-div"] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    cp = dict(con.execute(
+        "SELECT golden_id, controprova_identita FROM pdl_match_candidates").fetchall())
+    assert cp["g-site"] == "linkedin_non_pdl"
+    assert cp["g-ats"] is None
+    con.close()
+
+
+def test_controprova_hq_country_non_pdl_e_circolarita(con_banco):
+    # (iii) hq_country da gleif/registry/site concorde col paese PDL salva;
+    # 'pdl', 'company_domains' o 'ats' (circolari/deboli) NON salvano
+    con = con_banco(
+        [_golden("g-gleif", "acme.com", trade="Acme", paese="US", paese_source="gleif"),
+         _golden("g-site", "beta.com", trade="Beta", paese="US", paese_source="site"),
+         _golden("g-pdl", "gamma.com", trade="Gamma", paese="US", paese_source="pdl"),
+         _golden("g-cd", "delta.com", trade="Delta", paese="US", paese_source="company_domains"),
+         _golden("g-ats", "epsilon.com", trade="Epsilon", paese="US", paese_source="ats")],
+        [_pdl("acme.com", "Acme", paese="US"),
+         _pdl("beta.com", "Beta", paese="US"),
+         _pdl("gamma.com", "Gamma", paese="US"),
+         _pdl("delta.com", "Delta", paese="US"),
+         _pdl("epsilon.com", "Epsilon", paese="US")],
+        offerte=[(g, "DE", 2) for g in ("g-gleif", "g-site", "g-pdl", "g-cd", "g-ats")])
+    esiti = _esiti(con)
+    assert esiti["g-gleif"] == ("accettato", None)
+    assert esiti["g-site"] == ("accettato", None)
+    for g in ("g-pdl", "g-cd", "g-ats"):
+        assert esiti[g] == ("scartato", "paese_pdl_fuori_dalle_offerte")
+    con.close()
+
+
+def test_guardia_fascia_ammorbidita_dichiarato_e_paese_in_offerte(con_banco, tmp_path):
+    # dialysisclinic.com: scheda sede locale US 11-50 vs gruppo 1001-5000
+    # (dichiarato self_declared), paese PDL US nelle offerte -> ammesso,
+    # ma fascia PDL esclusa perche' piu' piccola di >=2 scaglioni
+    con = con_banco(
+        [_golden("6956b95b-446e-57da-a3a8-7ba4bd133dba", "dialysisclinic.com",
+                 trade="Careers Dialysisclinic", paese="US", paese_source="pdl",
+                 fascia="11-50", fascia_source="pdl",
+                 fascia_non_pdl="1001-5000", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("dialysisclinic.com", "dialysis clinic", paese="US",
+              fascia="11-50", citta="gaffney")],
+        offerte=[("6956b95b-446e-57da-a3a8-7ba4bd133dba", "US", 284)])
+    pdl_merge.esegui_match(con)
+    stato, motivo, fascia, esclusa, ev = con.execute(
+        "SELECT status, motivo, fascia, fascia_pdl_esclusa_flag, evidence "
+        "FROM pdl_match_candidates WHERE dominio = 'dialysisclinic.com'").fetchone()
+    assert (stato, motivo) == ("accettato", None)
+    assert fascia is None and esclusa is True
+    ev = json.loads(ev)
+    assert ev["fascia_pdl_esclusa"] is True
+    assert ev["fascia_pdl_originale"] == "11-50"
+    assert ev["ammorbidimento_fascia"] == "dichiarato_e_paese_in_offerte"
+    assert ev["scheda_sospetta_fascia"] is False
+    con.close()
+    assert pdl_merge.esporta_accettati(tmp_path)["righe"] == 1
+    exp = json.loads((tmp_path / pdl_merge.EXPORT_NOME).read_text().strip())
+    assert exp["pdl"]["fascia"] is None
+    assert exp["fascia_pdl_esclusa"] is True
+    assert exp["offerte_paesi"] == {
+        "paesi": "US", "conteggi": "US:284", "paese_pdl_in_offerte": True}
+
+    # stessa fascia PDL piu' grande (10001+ vs 51-200 dichiarato) con paese
+    # nelle offerte: ammesso e fascia PDL conservata
+    con = con_banco(
+        [_golden("g-su", "grande.com", trade="Grande", paese="US",
+                 fascia_non_pdl="51-200", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("grande.com", "Grande", paese="US", fascia="10001+")],
+        offerte=[("g-su", "US", 10)])
+    pdl_merge.esegui_match(con)
+    assert con.execute(
+        "SELECT status, fascia, fascia_pdl_esclusa_flag FROM pdl_match_candidates"
+    ).fetchone() == ("accettato", "10001+", False)
+    con.close()
+
+    # fascia Golden da 'sito' (non dichiarato) e senza contro-prova: resta scarto
+    con = con_banco(
+        [_golden("g-sito", "sito.com", trade="Sito", paese="US", paese_source="pdl",
+                 fascia_non_pdl="1001-5000", fascia_fonte_non_pdl="sito")],
+        [_pdl("sito.com", "Sito", paese="US", fascia="11-50")],
+        offerte=[("g-sito", "US", 10)])
+    assert _esiti(con)["g-sito"] == ("scartato", "scheda_sospetta_fascia")
+    con.close()
+
+
+def test_guardia_fascia_ammorbidita_paloalto_e_funzioni_pures():
+    # paloaltonetworks.com: 10001+ PDL vs 51-200 dichiarato stantio, Golden
+    # senza offerte con paese ma hq_country US da EDGAR + CIK -> ammesso
+    assert pdl_merge.scheda_sospetta_fascia(
+        "51-200", "dichiarato", "10001+", "hq_country_non_pdl", None) is False
+    assert pdl_merge.fascia_pdl_da_escludere("1001-5000", "11-50") is True
+    assert pdl_merge.fascia_pdl_da_escludere("51-200", "10001+") is False
+    assert pdl_merge.fascia_pdl_da_escludere("201-500", "51-200") is False
+    assert pdl_merge.paese_nelle_offerte("US", "US:65, BZ:1") is True
+    assert pdl_merge.paese_nelle_offerte("LB", "US:65, BZ:1") is False
+    assert pdl_merge.paese_nelle_offerte("US", None) is None
+    assert pdl_merge.paese_pdl_fuori_dalle_offerte("LB", "US:65", None) is True
+    assert pdl_merge.paese_pdl_fuori_dalle_offerte("LB", None, None) is False
+    assert pdl_merge.paese_pdl_fuori_dalle_offerte("LB", "US:65", "hq_country_non_pdl") is False
+
+
+def test_ordine_guardie_paese_offerte(con_banco):
+    # paese_non_coincide (guardia 2) vince su paese_pdl_fuori_dalle_offerte
+    con = con_banco(
+        [_golden("g-ord1", "alpha.com", trade="Alpha", paese="US")],
+        [_pdl("alpha.com", "Alpha", paese="IT")],
+        offerte=[("g-ord1", "DE", 5)])
+    assert _esiti(con)["g-ord1"] == ("scartato", "paese_non_coincide")
+    con.close()
+    # dominio_non_corrobora (guardia 4) resta prioritaria
+    con = con_banco(
+        [_golden("g-ord2", "mheducation.com", trade="McGraw Hill", paese=None)],
+        [_pdl("mheducation.com", "Connect", paese="US")],
+        offerte=[("g-ord2", "IT", 5)])
+    assert _esiti(con)["g-ord2"] == ("scartato", "dominio_non_corrobora")
     con.close()
 
 
