@@ -155,6 +155,7 @@ import psycopg
 from nivult.ats import gleif_bulk, gleif_merge, pdl_merge
 from nivult.ats.company_resolution import (
     WIKIDATA_MERGE_MARKER,
+    WIKIDATA_MERGE_PREFIX,
     normalize_lei,
     wikidata_merge_ancora,
 )
@@ -1912,6 +1913,15 @@ def applica(workdir: Path, dsn: str, *, conferma: bool = False,
     return report
 
 
+# Predicato univoco dei claim pubblicati dal merge in company_claims:
+# claims_from_wikidata_merge emette source='wikidata' con entity_key
+# 'wikidata-merge:<golden_id>' (company_resolution.WIKIDATA_MERGE_PREFIX).
+# Il vecchio canale `organizations` ha entity_key 'domain:<dominio>' (13
+# claim su domain:abbvie.com e domain:accor.com) e NON viene mai toccato.
+_WHERE_CLAIM_MERGE = "source = %s AND entity_key LIKE %s"
+_PARAMS_CLAIM_MERGE = ("wikidata", f"{WIKIDATA_MERGE_PREFIX}%")
+
+
 def _conteggi_annulla(cur) -> dict:
     cur.execute("SELECT count(*) FROM wikidata_match_candidates WHERE merge = %s",
                 (MERGE_MARKER,))
@@ -1922,14 +1932,23 @@ def _conteggi_annulla(cur) -> dict:
         cur.execute("SELECT count(*) FROM wikidata_merge_values WHERE merge = %s",
                     (MERGE_MARKER,))
         valori = cur.fetchone()[0]
-    return {"candidati": candidati, "valori": valori}
+    cur.execute(
+        f"SELECT count(*) FROM company_claims WHERE {_WHERE_CLAIM_MERGE}",
+        _PARAMS_CLAIM_MERGE)
+    claim_pubblicati = cur.fetchone()[0]
+    return {"candidati": candidati, "valori": valori,
+            "claim_pubblicati": claim_pubblicati}
 
 
 def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
             backup_file: str | None = None) -> dict:
-    """Rollback chirurgico: DELETE di candidati E valori scritti dal merge
-    (marcatore merge='wikidata:merge') in UNICA transazione. DRY-RUN di
-    default; con --conferma verifica backup e che entrambe tornino a zero."""
+    """Rollback chirurgico: DELETE di candidati, valori (marcatore
+    merge='wikidata:merge') E claim pubblicati in company_claims
+    (source='wikidata' AND entity_key LIKE 'wikidata-merge:%') in UNICA
+    transazione. DRY-RUN di default (conta le tre impronte in sola lettura);
+    con --conferma verifica backup e che tutte e tre tornino a zero. Dopo
+    l'annulla rieseguire il build shadow per ripubblicare companies_golden
+    senza i valori del merge (sync_claims_csv e' solo upsert)."""
     if conferma:
         gleif_merge.verifica_backup(backup_file)
     opzioni = None if conferma else "-c default_transaction_read_only=on"
@@ -1948,6 +1967,9 @@ def annulla(workdir: Path, dsn: str, *, conferma: bool = False,
                     "valori": cur.execute(
                         "DELETE FROM wikidata_merge_values WHERE merge = %s",
                         (MERGE_MARKER,)).rowcount,
+                    "claim_pubblicati": cur.execute(
+                        f"DELETE FROM company_claims WHERE {_WHERE_CLAIM_MERGE}",
+                        _PARAMS_CLAIM_MERGE).rowcount,
                 }
             dopo = _conteggi_annulla(cur)
             if any(dopo.values()):

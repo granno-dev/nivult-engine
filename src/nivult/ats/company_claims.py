@@ -66,9 +66,11 @@ SURVIVORSHIP: dict[str, tuple[str, ...]] = {
 # `ANNO_LIMITE_WD` in aziende_dettagli.dipendenti(), estesa ora anche al
 # grafo Golden (prima il limite valeva solo per l'export legacy).
 ANNO_LIMITE_WD = 2023
-# Fonti (family) di hq_country che Wikidata non sovrascrive MAI
+# Fonti (family) di hq_country che Wikidata non contraddice MAI
 # (decisione Giuseppe 13/12/2026): se nel build il Golden ha gia' un claim
-# hq_country attivo di questa family, il claim `wikidata` NON si emette.
+# hq_country attivo di questa family con valore DIVERSO (o piu' claim
+# discordi fra loro), il claim `wikidata` NON si emette; se il valore
+# coincide, il claim Wikidata si emette (le due fonti concordano).
 # Meccanismo minimo: nessun cambio di SURVIVORSHIP (effetto globale su
 # tutti i Golden), solo soppressione del claim del merge Wikidata, quindi
 # fuori dai Golden del piano i cambi restano ZERO per costruzione.
@@ -648,12 +650,15 @@ def claims_from_wikidata_merge(
     return output
 
 
-def _famiglie_hq_country_esistenti(con, entities) -> dict[str, set[str]]:
-    """Family delle fonti dei claim hq_country ATTIVI gia' presenti nel build
-    per golden_id (decisione Giuseppe 13/12/2026: Wikidata non sovrascrive
-    mai un hq_country ESEF; sulle filiali non sovrascrive un paese gia'
-    presente). La mappa e' entity_key -> golden_id solo per entita' attive;
-    se la tabella claims non esiste (test minimi) -> nessuna famiglia."""
+def _contesto_hq_country_esistente(
+    con, entities,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Famiglie e valori ESEF dei claim hq_country ATTIVI gia' presenti nel
+    build per golden_id (decisione Giuseppe 13/12/2026: Wikidata non
+    contraddice mai un hq_country ESEF — soppresso solo se diverge o se gli
+    ESEF discordano — e sulle filiali non sovrascrive un paese gia'
+    presente). Mappe golden_id -> famiglie/valori solo per entita' attive;
+    se la tabella claims non esiste (test minimi) -> mappe vuote."""
     import duckdb
 
     chiave_a_golden = {
@@ -663,17 +668,22 @@ def _famiglie_hq_country_esistenti(con, entities) -> dict[str, set[str]]:
         for key in (getattr(entity, "entity_keys", None) or ())
     }
     famiglie: dict[str, set[str]] = defaultdict(set)
+    valori_esef: dict[str, set[str]] = defaultdict(set)
     try:
         righe = con.execute(
-            "SELECT entity_key, source FROM company_claims "
+            "SELECT entity_key, source, value_text FROM company_claims "
             "WHERE attribute = 'hq_country' AND status = 'active'").fetchall()
     except duckdb.CatalogException:
-        return {}
-    for entity_key, source in righe:
+        return {}, {}
+    for entity_key, source, value_text in righe:
         gid = chiave_a_golden.get(str(entity_key))
-        if gid and source:
-            famiglie[gid].add(source_family(str(source)))
-    return {} if not famiglie else famiglie
+        if not gid or not source:
+            continue
+        famiglia = source_family(str(source))
+        famiglie[gid].add(famiglia)
+        if famiglia in HQ_COUNTRY_SOVRASCRITTURA_VIETATA:
+            valori_esef[gid].add(str(value_text or "").strip().upper())
+    return famiglie, valori_esef
 
 
 def integra_wikidata_merge_nel_build(
@@ -685,19 +695,21 @@ def integra_wikidata_merge_nel_build(
     solo per i Golden attivi che conservano ancora l'ancora del merge.
     Soppressioni contestuali sul claim hq_country (decisioni Giuseppe
     13/12/2026), calcolate PRIMA di accodare i claim Wikidata:
-    - il Golden ha gia' un hq_country di family ESEF -> il claim Wikidata NON
-      si emette (Wikidata non sovrascrive mai un paese ESEF); effetto
-      collaterale: nessuno, fuori dai Golden del piano i cambi restano 0 per
-      costruzione (si tolgono solo claim del merge);
+    - il Golden ha gia' un hq_country di family ESEF: se i valori ESEF
+      discordano fra loro o divergono dal valore Wikidata, il claim Wikidata
+      NON si emette (Wikidata non contraddice mai ESEF); se invece coincide
+      con l'unico valore ESEF, il claim si emette (fonti concordi);
     - la riga valore e' marcata filiale con `filiale_blocca_hq_country` e il
       Golden ha gia' QUALUNQUE hq_country attivo -> il claim NON si emette
       (il paese locale dichiarato non viene sostituito col paese del gruppo).
     """
     rows = list(iter_snapshot_rows(con, path))
     claims = claims_from_wikidata_merge(rows, snapshot)
-    famiglie_paese = _famiglie_hq_country_esistenti(con, list(entities))
+    famiglie_paese, valori_esef_paese = _contesto_hq_country_esistente(con, list(entities))
     tenuti: list[Claim] = []
     soppressi_esef = 0
+    soppressi_esef_discordi = 0
+    concordi_esef = 0
     soppressi_filiale = 0
     for claim in claims:
         if claim.attribute != "hq_country":
@@ -706,8 +718,13 @@ def integra_wikidata_merge_nel_build(
         gid = claim.entity_key.removeprefix(WIKIDATA_MERGE_PREFIX)
         famiglie = famiglie_paese.get(gid) or set()
         if famiglie & HQ_COUNTRY_SOVRASCRITTURA_VIETATA:
-            soppressi_esef += 1
-            continue
+            esef = valori_esef_paese.get(gid) or set()
+            if len(esef) != 1 or claim.value_text not in esef:
+                soppressi_esef += 1
+                if len(esef) > 1:
+                    soppressi_esef_discordi += 1
+                continue
+            concordi_esef += 1
         evidenza = json.loads(claim.evidence or "{}")
         if evidenza.get("filiale_blocca_hq_country") and famiglie:
             soppressi_filiale += 1
@@ -725,6 +742,8 @@ def integra_wikidata_merge_nel_build(
         "claim_emessi": len(claims),
         "claim_scritti": len(tenuti),
         "hq_country_soppressi_esef": soppressi_esef,
+        "hq_country_soppressi_esef_discordi": soppressi_esef_discordi,
+        "hq_country_concordi_esef": concordi_esef,
         "hq_country_soppressi_filiale": soppressi_filiale,
         "scartati": len(scarti),
         "scarti_per_motivo": dict(sorted(motivi.items())),

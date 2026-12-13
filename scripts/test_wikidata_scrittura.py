@@ -6,15 +6,18 @@ Copre i 5 requisiti del verbo di scrittura:
   2. un solo QID per Golden (LEI > dominio, poi piu' campi, poi QID numerico),
      con scelte manuali versionate che vincono sullo spareggio e validazione
      fail-closed (QID scelto fra gli accettati del Golden);
-  3. lista di esclusione manuale versionata (Goldbelt non si scrive);
-  4. rollback chirurgico (`--annulla`) che ripulisce candidati E valori in
-     un'unica transazione, e dry-run che non apre alcuna connessione;
+  3. lista di esclusione manuale versionata (Goldbelt e AfterShip non si
+     scrivono);
+  4. rollback chirurgico (`--annulla`) che ripulisce candidati, valori E
+     claim pubblicati `wikidata-merge:%` in company_claims in un'unica
+     transazione, e dry-run che conta tutte e tre le impronte senza scrivere;
   5. Golden fuso, spezzato o sparito al giro successivo: il claim cade, non
      migra mai su un'altra azienda;
   6. decisioni Giuseppe 13/12/2026: headcount solo con dato recente
      (dipendenti_anno > ANNO_LIMITE_WD=2023) e mai sulle filiali (indizi
      deterministici); hq_country = paese della sede P159 quando presente,
-     mai sovrascritto se ESEF ne' sulle filiali con paese gia' presente;
+     mai contraddetto se ESEF (soppresso solo se divergente o ESEF discordi,
+     emesso se concorde) ne' sulle filiali con paese gia' presente;
      industry senza token grezzi ^Q\\d+$ (scartati, non resta nulla -> niente
      claim).
 """
@@ -75,6 +78,7 @@ def no_scelte_file(monkeypatch):
 GID_ACME = str(uuid.uuid5(uuid.NAMESPACE_DNS, "acme.test"))
 GID_BETA = str(uuid.uuid5(uuid.NAMESPACE_DNS, "beta.test"))
 GID_GOLDBELT = "fb79a932-1ec9-5e11-b413-6180a46aee2e"
+GID_AFTERSHIP = "8df2360d-5051-5ca9-9f9e-192afd2c3ffe"
 GID_CECE = "5dfe1ec6-195c-5eb2-852a-b586fcd26560"
 CID_ACME = "11111111-1111-4111-8111-111111111111"
 
@@ -360,6 +364,36 @@ def test_lista_esclusione_versionata_goldbelt_non_si_scrive(tmp_path, monkeypatc
     assert len(rep["selezione"]["esclusi"]) == 1
 
 
+def test_lista_esclusione_versionata_aftership_non_si_scrive(tmp_path, monkeypatch):
+    esclusioni = wikidata_merge.carica_esclusioni()
+    assert (GID_AFTERSHIP, "Q18712095") in esclusioni
+    assert esclusioni[(GID_AFTERSHIP, "Q18712095")]["motivo"] == (
+        "P159 Shenzhen ≠ HQ ufficiale Singapore — decisione Giuseppe 13/12")
+    export = _export_jsonl(tmp_path / wikidata_merge.EXPORT_NOME, [
+        _item_export(GID_AFTERSHIP, "Q18712095", "dominio",
+                     dominio="aftership.com", nome="AfterShip",
+                     paese="SG", sede="Hong Kong", paese_sede="CN", fondata="2012"),
+        _item_export(GID_ACME, "Q42", "dominio", dominio="acme.com",
+                     nome="Acme", paese="IT"),
+    ])
+    valori, selezione = wikidata_merge.prepara_valori_scelta(
+        wikidata_merge._itera_export(export))
+    assert [v["golden_id"] for v in valori] == [GID_ACME]
+    assert [e["golden_id"] for e in selezione["esclusi"]] == [GID_AFTERSHIP]
+    assert selezione["abbinamenti"] == 1
+    assert selezione["golden"] == 1
+
+    def connessione_vietata(*args, **kwargs):
+        raise AssertionError("il dry-run di --applica non deve aprire connessioni DB")
+
+    monkeypatch.setattr(wikidata_merge.psycopg, "connect", connessione_vietata)
+    rep = wikidata_merge.applica(
+        tmp_path, "postgresql://127.0.0.1:1/mai_usato", conferma=False)
+    assert rep["da_scrivere"] == {"candidati": 1}
+    assert rep["valori"] == 1
+    assert [e["qid"] for e in rep["selezione"]["esclusi"]] == ["Q18712095"]
+
+
 # ── 4. rollback chirurgico su candidati E valori ──────────────────────
 
 
@@ -412,23 +446,26 @@ class _ConnFinta:
         return _TransazioneFinta(self)
 
 
-def test_annulla_dry_run_non_scrive_e_conferma_pulisce_entrambe_le_tabelle(tmp_path, monkeypatch):
-    cur = _CursoreFinto([(3,), (True,), (2,)])
+def test_annulla_dry_run_non_scrive_e_conferma_pulisce_tabelle_e_claim(tmp_path, monkeypatch):
+    cur = _CursoreFinto([(3,), (True,), (2,), (4866,)])
     conn = _ConnFinta(cur)
     monkeypatch.setattr(wikidata_merge.psycopg, "connect", lambda *a, **k: conn)
     rep = wikidata_merge.annulla(
         tmp_path, "postgresql://127.0.0.1:1/mai_usato", conferma=False)
-    assert rep["impronte_prima"] == {"candidati": 3, "valori": 2}
+    assert rep["impronte_prima"] == {
+        "candidati": 3, "valori": 2, "claim_pubblicati": 4866}
     assert rep["eseguito"] is None
     assert not any(sql.lstrip().upper().startswith("DELETE") for sql, _ in cur.sql)
     assert conn.transazioni == 0
+    count_claims = [p for s, p in cur.sql if "FROM company_claims" in s]
+    assert count_claims == [("wikidata", "wikidata-merge:%")]
 
     cur2 = _CursoreFinto([
-        (3,), (True,), (2,),  # impronte_prima
+        (3,), (True,), (2,), (4866,),  # impronte_prima
         (True, True),  # _verifica_schema_merge
-        (0,), (False,), (0,),  # impronte_dopo
+        (0,), (False,), (0,), (0,),  # impronte_dopo
     ])
-    cur2.execute = _wrap_rowcount(cur2.execute, [1, 1, 1, 1, 3, 2])
+    cur2.execute = _wrap_rowcount(cur2.execute, [3, 2, 4866])
     conn2 = _ConnFinta(cur2)
     monkeypatch.setattr(wikidata_merge.psycopg, "connect", lambda *a, **k: conn2)
     backup = tmp_path / "backup.dump"
@@ -436,20 +473,53 @@ def test_annulla_dry_run_non_scrive_e_conferma_pulisce_entrambe_le_tabelle(tmp_p
     rep2 = wikidata_merge.annulla(
         tmp_path, "postgresql://127.0.0.1:1/mai_usato",
         conferma=True, backup_file=str(backup))
-    deletes = [sql for sql, _ in cur2.sql if sql.lstrip().upper().startswith("DELETE")]
-    assert len(deletes) == 2
-    assert any("wikidata_match_candidates" in s for s in deletes)
-    assert any("wikidata_merge_values" in s for s in deletes)
-    assert all("merge = %s" in s for s in deletes)
+    deletes = [(sql, p) for sql, p in cur2.sql if sql.lstrip().upper().startswith("DELETE")]
+    assert len(deletes) == 3
+    assert any("wikidata_match_candidates" in s and "merge = %s" in s for s, _ in deletes)
+    assert any("wikidata_merge_values" in s and "merge = %s" in s for s, _ in deletes)
+    del_claims = [(s, p) for s, p in deletes if "company_claims" in s]
+    assert del_claims == [(
+        "DELETE FROM company_claims WHERE source = %s AND entity_key LIKE %s",
+        ("wikidata", "wikidata-merge:%"),
+    )]
+    # i 13 claim del vecchio canale organizations hanno entity_key domain:...
+    # e non corrispondono mai al predicato wikidata-merge:% del merge
+    assert all("domain:" not in s and not (p and "domain:" in str(p)) for s, p in deletes)
     assert conn2.transazioni == 1
-    assert rep2["eseguito"] == {"candidati": 3, "valori": 2}
-    assert rep2["impronte_dopo"] == {"candidati": 0, "valori": 0}
+    assert rep2["eseguito"] == {
+        "candidati": 3, "valori": 2, "claim_pubblicati": 4866}
+    assert rep2["impronte_dopo"] == {
+        "candidati": 0, "valori": 0, "claim_pubblicati": 0}
+
+
+def test_annulla_se_delete_claim_fallisce_non_ignora_errore(tmp_path, monkeypatch):
+    class _CursoreSenzaDeleteClaim(_CursoreFinto):
+        def execute(self, sql, params=None):
+            if sql.lstrip().upper().startswith("DELETE FROM COMPANY_CLAIMS"):
+                raise RuntimeError("permission denied for table company_claims")
+            return super().execute(sql, params)
+
+    cur = _CursoreSenzaDeleteClaim([
+        (1,), (True,), (1,), (4,),  # impronte_prima
+        (True, True),  # _verifica_schema_merge
+    ])
+    cur.execute = _wrap_rowcount(cur.execute, [1, 1, 1, 1])
+    conn = _ConnFinta(cur)
+    monkeypatch.setattr(wikidata_merge.psycopg, "connect", lambda *a, **k: conn)
+    backup = tmp_path / "backup.dump"
+    backup.write_bytes(b"pg_dump finto non vuoto")
+    with pytest.raises(RuntimeError, match="permission denied"):
+        wikidata_merge.annulla(
+            tmp_path, "postgresql://127.0.0.1:1/mai_usato",
+            conferma=True, backup_file=str(backup))
+    assert not (tmp_path / "annulla-wikidata-report.json").exists()
 
 
 def _wrap_rowcount(execute, rowcounts):
     def inner(sql, params=None):
         res = execute(sql, params)
-        res.rowcount = rowcounts.pop(0) if rowcounts else 0
+        if sql.lstrip().upper().startswith("DELETE"):
+            res.rowcount = rowcounts.pop(0) if rowcounts else 0
         return res
     return inner
 
@@ -776,6 +846,83 @@ def test_hq_country_esef_non_sovrascritto_e_filiale_con_paese_resta(tmp_path):
     g3 = _golden_reale(paths3, tmp_path / "run3")
     assert g3["hq_country"] == "DE"
     assert json.loads(g3["lineage"])["hq_country"]["source"] == "wikidata"
+
+
+def test_hq_country_esef_divergente_soppresso_concorde_emesso_discorde_soppresso(tmp_path):
+    """Regola ESEF raffinata (13/12 secco 2c): il claim Wikidata hq_country
+    si sopprime SOLO se diverge dall'unico valore ESEF o se gli ESEF
+    discordano fra loro; se concorda si emette (e corregge un eventuale
+    paese ATS/PDL errato)."""
+    res = resolve_subjects(subjects_from_ats_rows([{
+        "company_id": CID_ACME, "platform_id": "greenhouse", "slug": "acme",
+        "company_name": "Acme ATS", "site_domain": "acme.com", "country": "BE",
+        "lei": LEI_ACME, "source_type": "direct",
+    }]))
+    gid = res.entities[0].golden_id
+
+    def _build_con_bilanci(nome_dir: str, paesi_esef: list[str], paese_wd: str):
+        valori, _ = wikidata_merge.prepara_valori_scelta([_item_export(
+            gid, "Q42", "dominio", dominio="acme.com",
+            nome="Acme Wikidata", paese=paese_wd,
+        )], aggiornato="2026-12-13T10:00:00+00:00")
+        paths = _snapshot_paths(tmp_path / nome_dir, valori=valori, lei=LEI_ACME,
+                                country="BE")
+        _scrivi_csv(Path(paths["bilanci"]), (
+            "lei", "periodo_fine", "fonte", "nome", "paese", "dipendenti",
+            "dominio", "fxo_id", "observed_at"),
+            [(LEI_ACME, f"202{4 + i}-12-31", "bilanci", "Acme SE", p, None,
+              None, None, "2026-06-01T00:00:00Z")
+             for i, p in enumerate(paesi_esef)])
+        con = duckdb.connect(":memory:")
+        try:
+            configure_duckdb(con, DuckDBConfig(
+                memory_limit="512MB", threads=1,
+                temp_dir=str(tmp_path / nome_dir / "duck")))
+            _create_uuid5(con)
+            _create_priority_rules(con)
+            con.execute("""CREATE TABLE company_claims (
+              claim_id UUID,entity_key VARCHAR,attribute VARCHAR,value_type VARCHAR,
+              value_json JSON,value_text VARCHAR,value_num DOUBLE,value_date DATE,
+              value_bool BOOLEAN,source VARCHAR,source_record_id VARCHAR,source_snapshot VARCHAR,
+              status VARCHAR,verification VARCHAR,priority SMALLINT,confidence REAL,
+              completeness SMALLINT,observed_at TIMESTAMP,ingested_at TIMESTAMP,
+              normalization_version VARCHAR,value_hash VARCHAR,evidence JSON)""")
+            _create_sources(con, paths, "ats-linked")
+            resolution = _resolution(con, "ats-linked")
+            extra, stats = integra_wikidata_merge_nel_build(
+                con, paths["wikidata_merge_values"], resolution.entities)
+            _insert_resolution(con, resolution, extra)
+            _create_golden(con, golden_batch_size=10)
+            row = con.execute("SELECT hq_country, lineage FROM companies_golden").fetchone()
+            n_claim_wd = con.execute(
+                "SELECT count(*) FROM company_claims "
+                "WHERE entity_key LIKE 'wikidata-merge:%' AND attribute='hq_country' "
+                "AND status='active'").fetchone()[0]
+            return row[0], json.loads(row[1]), n_claim_wd, stats
+        finally:
+            con.close()
+
+    # 1) Divergente: ESEF FR vs Wikidata DE -> soppresso (0 claim wikidata);
+    #    fra gli altri claim resta la gerarchia invariata (ats BE 950 > esef 0)
+    paese, lineage, n_wd, stats = _build_con_bilanci("esef_div", ["FR"], "DE")
+    assert (paese, lineage["hq_country"]["source"], n_wd) == ("BE", "ats", 0)
+    assert stats["hq_country_soppressi_esef"] == 1
+    assert stats["hq_country_concordi_esef"] == 0
+
+    # 2) Concorde: ESEF AT (due periodi, stesso valore) + ATS BE + Wikidata AT
+    #    -> claim emesso, batte ATS (980 > 950) e porta AT
+    paese, lineage, n_wd, stats = _build_con_bilanci("esef_conc", ["AT", "AT"], "AT")
+    assert (paese, lineage["hq_country"]["source"], n_wd) == ("AT", "wikidata", 1)
+    assert stats["hq_country_soppressi_esef"] == 0
+    assert stats["hq_country_concordi_esef"] == 1
+
+    # 3) Discordi: ESEF AT e DE + Wikidata AT (coincide con uno dei due)
+    #    -> comunque soppresso (fra gli altri vince ats BE, gerarchia invariata)
+    paese, lineage, n_wd, stats = _build_con_bilanci("esef_disc", ["AT", "DE"], "AT")
+    assert (paese, lineage["hq_country"]["source"], n_wd) == ("BE", "ats", 0)
+    assert stats["hq_country_soppressi_esef"] == 1
+    assert stats["hq_country_soppressi_esef_discordi"] == 1
+    assert stats["hq_country_concordi_esef"] == 0
 
 
 def test_scelte_manuali_vincono_e_validazione_fail_closed():
