@@ -50,6 +50,23 @@ log = logging.getLogger("nivult.ats.pagine_seo")
 
 SITO = "https://nivult.com"
 RADICE = Path(__file__).resolve().parents[3]
+TRUTH_TABLE_PATH = RADICE / "dati" / "seo" / "truth_table.json"
+
+
+def carica_truth_table(percorso: Path | None = None) -> dict:
+    file = (percorso or TRUTH_TABLE_PATH)
+    if not file.exists():
+        return {}
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
+def _valore_truth(chiave: str, default):
+    fatto = (carica_truth_table().get("facts") or {}).get(chiave) or {}
+    valore = fatto.get("value")
+    return default if valore is None else valore
+
+
+TRIAL_CREDITS = int(_valore_truth("free_trial_credits", 500))
 OG_IMAGE = f"{SITO}/spotlight/spotlight-1.png"
 SOLUTIONS_LASTMOD = "2026-12-02"
 STATIC_LASTMOD = {
@@ -187,6 +204,31 @@ def _senza_paese_finale(nome: str) -> str:
     if match and match.group(1).casefold() in _PAESI_FINALI:
         return nome[:match.start()].strip()
     return nome
+
+
+def _accorcia_titolo_ats(titolo: str) -> str:
+    """Title entro 60 caratteri: prima toglie il paese fra parentesi, poi accorcia il badge."""
+    if len(titolo) <= 60:
+        return titolo
+    match = re.fullmatch(
+        r"(.+?) Jobs API & Dataset(?: \(([^()]+) Live Postings\))? \| Nivult", titolo)
+    if not match:
+        return titolo
+    nome, vol = match.group(1), match.group(2)
+    breve = _senza_paese_finale(nome)
+    candidati = []
+    if vol:
+        candidati.append(f"{breve} Jobs API & Dataset ({vol} Live) | Nivult")
+    candidati.append(f"{breve} Jobs API & Dataset | Nivult")
+    for candidato in candidati:
+        if len(candidato) <= 60:
+            return candidato
+    return f"{breve[:29].rstrip()} Jobs API | Nivult"
+
+
+def _titolo_ats(nome: str, attive: int) -> str:
+    return _accorcia_titolo_ats(
+        f"{nome} Jobs API & Dataset ({_arrotonda(attive)} Live Postings) | Nivult")
 
 
 def _etichetta_datori(slug: str, numero: int) -> str:
@@ -818,8 +860,7 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
     public_slug = plat.get("public_slug", slug)
     canonical = f"{SITO}/ats/{public_slug}/"
     datori = _etichetta_datori(slug, m.aziende)
-    title = (f"{nome} Jobs API & Dataset "
-             f"({_arrotonda(m.attive)} Live Postings) | Nivult")
+    title = _titolo_ats(nome, m.attive)
     description = (f"{_n(m.attive)} live {nome} job postings from "
                    f"{datori}. Access the Nivult API and "
                    f"daily dataset, refreshed across {fonti}+ ATS sources.")
@@ -924,7 +965,7 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
       <a href="/account" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Get a free API key →</a>
       <a href="{SITO}/booking" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Book a call</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free trial credits · no credit card required · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">{TRIAL_CREDITS} free trial credits · no credit card required · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
     <p class="mt-5 text-[12px] text-slate-400"><a href="{apify}" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Also available on Apify</a></p>
   </div>
 </section>""")
@@ -1263,7 +1304,7 @@ def pagina_jobboard(edit: dict, altri: list[dict], fonti: int) -> str:
       <a href="/account" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Get a free API key</a>
       <a href="/docs/" class="rounded-xl border border-slate-900/15 px-6 py-3 font-bold text-slate-700 hover:border-brand-500/60 hover:bg-white/60 transition">Read the API docs</a>
     </div>
-    <p class="mt-3 text-[13px] text-slate-400 font-medium">500 free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
+    <p class="mt-3 text-[13px] text-slate-400 font-medium">{TRIAL_CREDITS} free credits · no card · <a href="https://api.nivult.com/v1/demo/sample-export?type=jobs" class="text-brand-600 font-semibold hover:underline">Download free sample</a></p>
     <p class="mt-4 text-[12px] text-slate-400">Secondary delivery option: <a href="{ACTOR_GLOBALE}" rel="noopener nofollow" class="hover:text-slate-600 hover:underline">Nivult global actor on Apify</a>.</p>
   </div>
 </section>
@@ -1378,7 +1419,7 @@ def _codebox_copy(etichetta: str, contenuto: str, target: str) -> str:
 </div>"""
 
 
-_SOLUTIONS_CTA = """
+_SOLUTIONS_CTA = f"""
 <section class="pb-16">
   <div class="max-w-5xl mx-auto px-6">
     <div class="rounded-3xl bg-slate-950 p-8 sm:p-10 text-white shadow-xl">
@@ -1387,7 +1428,7 @@ _SOLUTIONS_CTA = """
       <p class="mt-3 max-w-2xl text-[15px] text-slate-300 leading-relaxed">Run a live query, validate the API with trial credits or review your use case with the Nivult team.</p>
       <div class="mt-7 flex flex-col sm:flex-row flex-wrap gap-3.5">
         <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 px-6 py-3 text-center font-bold text-white transition">Try live query</a>
-        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with 500 free credits</a>
+        <a href="/account" class="rounded-xl bg-white px-6 py-3 text-center font-bold text-slate-900 hover:bg-brand-50 transition">Start with {TRIAL_CREDITS} free credits</a>
         <a href="/booking" class="rounded-xl border border-white/20 px-6 py-3 text-center font-bold text-white hover:bg-white/10 transition">Book a 15-min walk-through</a>
       </div>
     </div>
@@ -1460,7 +1501,7 @@ def pagina_soluzione(edit: dict, altre: list[dict]) -> str:
     <p class="mt-6 max-w-3xl text-lg text-slate-600 leading-relaxed">{html.escape(edit["hero"])}</p>
     <div class="mt-8 flex flex-wrap gap-3.5">
       <a href="/#query-widget" class="rounded-xl bg-brand-500 hover:bg-brand-600 transition px-6 py-3 font-bold text-white shadow-lg shadow-brand-500/25">Try live query on Nivult →</a>
-      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Start with 500 free credits</a>
+      <a href="/account" class="rounded-xl border border-brand-500/30 bg-white px-6 py-3 font-bold text-brand-600 hover:bg-brand-50 transition">Start with {TRIAL_CREDITS} free credits</a>
     </div>
   </div>
 </header>
@@ -1718,7 +1759,11 @@ def pulisci_orfani_ats(vetrina: Path, pubblicati: list[dict],
 
 
 def _rinfresca_ats_statico(testo: str) -> str:
-    titolo = html.unescape(re.search(r"<title>(.*?)</title>", testo, re.DOTALL).group(1))
+    titolo = _accorcia_titolo_ats(html.unescape(
+        re.search(r"<title>(.*?)</title>", testo, re.DOTALL).group(1)))
+    testo = re.sub(r"<title>.*?</title>",
+                   lambda _: f"<title>{html.escape(titolo)}</title>",
+                   testo, count=1, flags=re.DOTALL)
     descrizione = html.unescape(re.search(
         r'<meta name="description" content="(.*?)">', testo, re.DOTALL).group(1))
     canonical = re.search(r'<link rel="canonical" href="(.*?)">', testo).group(1)
@@ -1782,8 +1827,10 @@ def genera_editoriali(vetrina: Path, editoriali_jb: dict[str, dict],
                       soluzioni: dict[str, dict], fonti: int,
                       dry_run: bool = False) -> None:
     voci_jb = list(editoriali_jb.values())
-    for v in voci_jb:
-        altri = [x for x in voci_jb if x["slug"] != v["slug"]][:8]
+    for i, v in enumerate(voci_jb):
+        altri = [voci_jb[(i + 1 + k) % len(voci_jb)]
+                 for k in range(min(8, len(voci_jb) - 1))] \
+            if len(voci_jb) > 1 else []
         _scrivi(vetrina / "job-board" / v["slug"] / "index.html",
                 pagina_jobboard(v, altri, fonti), dry_run)
     _scrivi(vetrina / "job-board" / "index.html",
@@ -1836,8 +1883,10 @@ def main() -> int:
 
     if args.offline:
         config_jb = json.loads((args.dati / "jobboards.json").read_text(encoding="utf-8"))
+        truth = carica_truth_table(args.dati / "truth_table.json")
+        fonti_truth = ((truth.get("facts") or {}).get("ats_sources_live") or {}).get("value")
         genera_editoriali(args.vetrina, editoriali_jb, soluzioni,
-                          int(config_jb["source_count"]), args.dry_run)
+                          int(fonti_truth or config_jb["source_count"]), args.dry_run)
         aggiornati = rinfresca_ats_statici(args.vetrina, args.dry_run)
         genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
                                   _lastmod_ats_esistente(args.vetrina), args.dry_run)

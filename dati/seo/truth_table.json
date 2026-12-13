@@ -1,0 +1,227 @@
+{
+  "schema_version": "1.0",
+  "last_updated": "2026-12-13",
+  "facts": {
+    "ats_sources_live": {
+      "value": 77,
+      "display": "77+",
+      "meaning": "Active ATS and public employment platforms configured in the engine; the exact count behind the '77+ sources' copy in pagina_seo.",
+      "source": "src/nivult/ats/pagine_seo.py:piattaforme() (SELECT id, name FROM ats_platforms WHERE is_active -> len(tutte)), mirrored in dati/seo/jobboards.json:source_count and vetrina/ats/index.html generated 2026-12-13T06:00Z",
+      "as_of": "2026-12-13"
+    },
+    "export_platforms_with_postings": {
+      "value": 66,
+      "meaning": "Distinct ATS source slugs present in the deduplicated daily JSONL export (subset of configured active platforms that had live rows on export day).",
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.piattaforme (written by src/nivult/ats/esporta.py:558 len(vet_piattaforme)) and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "active_job_postings": {
+      "value": 6466024,
+      "rounded": "6.4M+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.offerte (rows) and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "companies_count": {
+      "value": 74208,
+      "rounded": "74,000+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.aziende (companies_rows) and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "countries_count": {
+      "value": 248,
+      "rounded": "240+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.paesi and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "update_frequency": {
+      "value": "daily",
+      "source": "src/nivult/ats/esporta.py (daily export and manifest-ultimo.json), deploy/pubblica-vetrina.sh (daily regeneration of /ats/ and /job-board/), vetrina/index.html and vetrina/ats/index.html",
+      "as_of": "2026-12-13"
+    },
+    "new_postings_24h": {
+      "value": 54980,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.nuove_24h and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "closed_postings_24h": {
+      "value": 76569,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.chiuse_24h (src/nivult/ats/esporta.py:scadute)",
+      "as_of": "2026-12-12"
+    },
+    "closed_postings_total": {
+      "value": 4396964,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.chiuse_storico and GET https://api.nivult.com/v1/demo/stats",
+      "as_of": "2026-12-12"
+    },
+    "closure_rule": {
+      "value": "A posting is marked closed when it is no longer available on the source (native removal signal or absence after complete snapshots and grace period), never because of age alone.",
+      "source": "CLAUDE.md (chiusura ATS e sweep delle scadute), src/nivult/ats/pagine_seo.py:_ld_dataset, vetrina/index.html FAQ 'How fresh is the data, and what does closed mean?'",
+      "as_of": "2026-12-13"
+    },
+    "delta_feed_retention_days": {
+      "value": 7,
+      "source": "CLAUDE.md (sezione 'L'API dei clienti B2B', flusso novita-* conservato 7 giorni), vetrina/openapi.json (/v1/changes) and vetrina/index.html",
+      "as_of": "2026-12-13"
+    },
+    "free_trial_credits": {
+      "value": 500,
+      "one_time": true,
+      "credit_card_required": false,
+      "source": "src/nivult/api_clienti/chiavi.py:463 (trial key crediti_mensili=500) and vetrina/index.html (hero, FAQ 'How do credits and billing work?', step 1)",
+      "as_of": "2026-12-13"
+    },
+    "credit_metering": {
+      "value": {
+        "job_posting": 1,
+        "company_record": 3,
+        "empty_query": 0
+      },
+      "source": "vetrina/openapi.json:info.description, vetrina/index.html (Credit metering and FAQ), src/nivult/api_clienti/v1.py",
+      "as_of": "2026-12-13"
+    },
+    "b2b_only": {
+      "value": true,
+      "candidate_profiles": false,
+      "source": "vetrina/terms.html (section 1: 'offered to businesses and professionals, not to consumers'), vetrina/index.html (FAQ 6: 'exclude candidate profiles and dedicated personal-contact fields'; footer: 'B2B data only · No candidate profiles')",
+      "as_of": "2026-12-13"
+    },
+    "openapi_spec_version": {
+      "value": "3.1.0",
+      "source": "vetrina/openapi.json:openapi",
+      "as_of": "2026-12-13"
+    },
+    "api_version": {
+      "value": "1.4.2",
+      "source": "vetrina/openapi.json:info.version",
+      "as_of": "2026-12-13"
+    }
+  },
+  "links": {
+    "website": {
+      "value": "https://nivult.com/",
+      "source": "vetrina/index.html canonical; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "docs": {
+      "value": "https://nivult.com/docs/",
+      "source": "vetrina/docs/index.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "openapi": {
+      "value": "https://nivult.com/openapi.json",
+      "source": "vetrina/openapi.json; curl -sI 200 application/json",
+      "as_of": "2026-12-13"
+    },
+    "apis_json": {
+      "value": "https://nivult.com/.well-known/apis.json",
+      "source": "vetrina/.well-known/apis.json (APIs.json 0.24 well-known URI)",
+      "as_of": "2026-12-13"
+    },
+    "api_catalog": {
+      "value": "https://nivult.com/.well-known/api-catalog",
+      "source": "vetrina/.well-known/api-catalog (RFC 9727 linkset)",
+      "as_of": "2026-12-13"
+    },
+    "llms_txt": {
+      "value": "https://nivult.com/llms.txt",
+      "source": "vetrina/llms.txt",
+      "as_of": "2026-12-13"
+    },
+    "sample_jobs_jsonl": {
+      "value": "https://api.nivult.com/v1/demo/sample-export?type=jobs",
+      "source": "vetrina/index.html and vetrina/openapi.json (/v1/demo/sample-export); GET 200 (HEAD returns 405 on api.nivult.com)",
+      "as_of": "2026-12-13"
+    },
+    "sample_companies_jsonl": {
+      "value": "https://api.nivult.com/v1/demo/sample-export?type=companies",
+      "source": "vetrina/index.html and vetrina/openapi.json (/v1/demo/sample-export); GET 200 (HEAD returns 405 on api.nivult.com)",
+      "as_of": "2026-12-13"
+    },
+    "coverage_api": {
+      "value": "https://api.nivult.com/v1/coverage",
+      "source": "vetrina/openapi.json and vetrina/index.html; GET 200 anonymous (HEAD returns 405 on api.nivult.com)",
+      "as_of": "2026-12-13"
+    },
+    "demo_stats_api": {
+      "value": "https://api.nivult.com/v1/demo/stats",
+      "source": "src/nivult/api_clienti/v1.py:530 and src/nivult/api_clienti/dati.py:demo_stats; GET 200 anonymous",
+      "as_of": "2026-12-13"
+    },
+    "ats_hub": {
+      "value": "https://nivult.com/ats/",
+      "source": "vetrina/ats/index.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "job_board_hub": {
+      "value": "https://nivult.com/job-board/",
+      "source": "vetrina/job-board/index.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "solutions_hub": {
+      "value": "https://nivult.com/solutions/",
+      "source": "vetrina/solutions/index.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "pricing": {
+      "value": "https://nivult.com/#pricing",
+      "source": "vetrina/index.html#pricing; curl -sI https://nivult.com/ 200",
+      "as_of": "2026-12-13"
+    },
+    "coverage": {
+      "value": "https://nivult.com/#coverage",
+      "source": "vetrina/index.html#coverage; curl -sI https://nivult.com/ 200",
+      "as_of": "2026-12-13"
+    },
+    "faq": {
+      "value": "https://nivult.com/#faq",
+      "source": "vetrina/index.html#faq; curl -sI https://nivult.com/ 200",
+      "as_of": "2026-12-13"
+    },
+    "terms": {
+      "value": "https://nivult.com/terms",
+      "source": "vetrina/terms.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "privacy": {
+      "value": "https://nivult.com/privacy",
+      "source": "vetrina/privacy.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "signup": {
+      "value": "https://nivult.com/account",
+      "source": "vetrina/account.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "contact": {
+      "value": "mailto:hello@nivult.com",
+      "source": "vetrina/openapi.json:info.contact, vetrina/index.html footer",
+      "as_of": "2026-12-13"
+    },
+    "booking": {
+      "value": "https://nivult.com/booking",
+      "source": "vetrina/booking.html; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "apify": {
+      "value": "https://apify.com/nivult/global-job-postings",
+      "source": "src/nivult/ats/pagine_seo.py:ACTOR_GLOBALE; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "apify_workday": {
+      "value": "https://apify.com/nivult/workday-jobs-dataset",
+      "source": "src/nivult/ats/pagine_seo.py:ACTOR_DEDICATI; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "apify_greenhouse": {
+      "value": "https://apify.com/nivult/greenhouse-jobs-dataset",
+      "source": "src/nivult/ats/pagine_seo.py:ACTOR_DEDICATI; curl -sI 200",
+      "as_of": "2026-12-13"
+    },
+    "rapidapi": {
+      "value": "https://rapidapi.com/nivult-nivult-default/api/nivult-job-postings-company-data",
+      "source": "vetrina/index.html and src/nivult/ats/pagine_seo.py:_FOOTER; curl -sI 200",
+      "as_of": "2026-12-13"
+    }
+  },
+  "da_confermare": []
+}
