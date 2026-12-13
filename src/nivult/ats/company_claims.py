@@ -511,6 +511,25 @@ def _csv_relazione(path: str | Path) -> str:
             "quote='\"', escape='\"')")
 
 
+def domini_con_paese_pdl_da_csv(con, aziende_pdl_path: str | Path) -> set[str]:
+    """Domini eTLD+1 la cui scheda `aziende_pdl` ha gia' un paese valorizzato:
+    su questi il paese canonico e' quello di `aziende_pdl` (via `pdl-merge`) e
+    il vecchio specchio `ats_companies.country_source='pdl (free dataset)'`
+    NON deve essere riemesso come claim `pdl` (potrebbe provenire da un dump
+    PDL piu' vecchio e sopravanzare per `observed_at` il valore corrente).
+    Lo specchio ATS resta ammesso solo come ripiego dove `aziende_pdl.paese`
+    e' vuoto. Richiede `domain_lookup` gia' creata."""
+    return {
+        str(r[0]).removeprefix("domain:")
+        for r in con.execute(f"""
+            SELECT DISTINCT dl.domain_key
+              FROM {_csv_relazione(aziende_pdl_path)} p
+              JOIN domain_lookup dl ON dl.raw_domain = p.dominio
+             WHERE p.paese IS NOT NULL AND trim(p.paese) <> ''
+        """).fetchall()
+    }
+
+
 def _bool_snapshot(value: Any) -> bool:
     return parse_bool(value)
 
@@ -1000,7 +1019,8 @@ def claims_from_ats(
             if specchio_paese:
                 paese = None
                 dom = norm_dominio(domain or raw_domain)
-                if dom and dom in domini_ammessi and row.get("country"):
+                if (dom and dom in domini_ammessi
+                        and dom not in cancello.domini_con_paese_pdl and row.get("country")):
                     _emit(output, source="pdl", **{**common, "evidence": {
                         **evidence, "merge": PDL_MERGE_MARKER,
                         "specchio_di": "ats", "dominio": dom, "fonte": FONTE_PDL,

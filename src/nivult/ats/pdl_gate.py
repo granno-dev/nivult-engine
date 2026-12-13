@@ -144,6 +144,7 @@ class CancelloPdl:
     tenant_a_golden: dict[str, str] = field(default_factory=dict)
     esclusioni_applicate: int = 0
     esclusioni: list[dict[str, Any]] = field(default_factory=list)
+    domini_con_paese_pdl: set[str] = field(default_factory=set)
 
     @property
     def domini_ammessi(self) -> set[str]:
@@ -159,6 +160,7 @@ class CancelloPdl:
         membri: Iterable[Mapping[str, Any]] = (),
         esclusioni: Iterable[Mapping[str, Any]] | None = None,
         presente: bool = True,
+        domini_con_paese_pdl: Iterable[str] | None = None,
     ) -> CancelloPdl:
         lista_escl = list(esclusioni) if esclusioni is not None else carica_esclusioni()
         ammessi: dict[tuple[str, str], dict[str, Any]] = {}
@@ -199,6 +201,7 @@ class CancelloPdl:
         return cls(
             presente=presente, ammessi=ammessi, tenant_a_golden=mappa_membri,
             esclusioni_applicate=n_escl, esclusioni=lista_escl,
+            domini_con_paese_pdl=set(domini_con_paese_pdl or ()),
         )
 
     @classmethod

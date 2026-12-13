@@ -393,6 +393,37 @@ def test_dominio_pdl_sottodominio_normalizzato_non_si_perde(tmp_path, monkeypatc
     assert cancello.per_tenant(CID_ACME, site_domain="research.eu.medical.canon").ammesso
 
 
+def test_specchio_paese_ats_non_sopravanza_pdl_canonico_ma_riempie_se_vuoto(tmp_path, monkeypatch):
+    # dump ATS pdl_country datato (FR) vs aziende_pdl.paese corrente (US):
+    # sulla coppia accettata vince US, mai il vecchio specchio con observed_at piu' recente
+    paths = _snapshot_paths(
+        tmp_path / "snap",
+        ats=[_riga_ats(CID_ACME, "acme", "acme.com", None,
+                       country="FR", country_source="pdl (free dataset)",
+                       pdl_country="france", observed_at="2026-12-08T00:00:00Z")],
+        pdl=[_riga_pdl("pdl-1", "acme.com", "Acme PDL", paese="US",
+                       paese_nome="united states", observed_at="2026-09-13T00:00:00Z")],
+    )
+    golden, _, _ = _golden_entrambi(paths, tmp_path, monkeypatch)
+    g = golden[GID_ACME]
+    assert g["hq_country"] == "US"
+    assert json.loads(g["lineage"])["hq_country"]["source"] == "pdl"
+    assert json.loads(g["lineage"])["hq_country"]["evidence"]["merge"] == "pdl:merge"
+    assert not str(json.loads(g["lineage"])["hq_country"]["source_record_id"]).startswith("ats-mirror:")
+
+    # se invece aziende_pdl.paese e' vuoto, lo specchio ATS guardato riempie il buco come 'pdl'
+    paths_vuoto = _snapshot_paths(
+        tmp_path / "snap_vuoto",
+        ats=[_riga_ats(CID_ACME, "acme", "acme.com", None,
+                       country="FR", country_source="pdl (free dataset)", pdl_country="france")],
+        pdl=[_riga_pdl("pdl-1", "acme.com", "Acme PDL", paese=None, paese_nome=None)],
+    )
+    golden_v, _, _ = _golden_entrambi(paths_vuoto, tmp_path / "vuoto", monkeypatch)
+    gv = golden_v[GID_ACME]
+    assert gv["hq_country"] == "FR"
+    assert json.loads(gv["lineage"])["hq_country"]["source"] == "pdl"
+
+
 def test_fascia_esclusa_dal_piano_ammesso_ma_size_null(tmp_path, monkeypatch):
     paths = _snapshot_paths(
         tmp_path / "snap",

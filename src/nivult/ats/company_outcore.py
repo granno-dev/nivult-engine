@@ -443,12 +443,13 @@ def _assicura_pdl_gate(con, paths: dict[str, str]) -> CancelloPdl:
     i cursori figli di `con.cursor()` non vedono le TEMP della connessione
     principale. Idempotente."""
     cancello = _leggi_cancello(con, paths)
-    con.execute("CREATE TABLE IF NOT EXISTS _pdl_gate_domini (dom_norm VARCHAR PRIMARY KEY, golden_id VARCHAR)")
+    con.execute("CREATE TABLE IF NOT EXISTS _pdl_gate_domini (dom_norm VARCHAR PRIMARY KEY, golden_id VARCHAR, dominio_pdl VARCHAR)")
     con.execute("DELETE FROM _pdl_gate_domini")
     if cancello.ammessi:
         con.executemany(
-            "INSERT INTO _pdl_gate_domini VALUES (?, ?)",
-            [(dom, gid) for gid, dom in sorted(cancello.ammessi)],
+            "INSERT INTO _pdl_gate_domini VALUES (?, ?, ?)",
+            [(dom, gid, v.get("dominio_pdl") or dom)
+             for (gid, dom), v in sorted(cancello.ammessi.items())],
         )
     colonne_ats = {r[0] for r in con.execute("DESCRIBE src_ats_companies").fetchall()}
     for col in ("country_source", "pdl_linkedin_url"):
@@ -501,7 +502,13 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
     _write_claims(con, source="pdl", family="pdl", from_sql=ats_from,
                   record_expr="'ats-mirror:' || s.company_id", entity_expr=ats_entity,
                   observed_expr="s.observed_at", values=[("hq_country", "s.country")],
-                  where="pg.dom_norm IS NOT NULL AND lower(trim(COALESCE(s.country_source,''))) = 'pdl (free dataset)'",
+                  where=(
+                      "pg.dom_norm IS NOT NULL "
+                      "AND lower(trim(COALESCE(s.country_source,''))) = 'pdl (free dataset)' "
+                      "AND NOT EXISTS (SELECT 1 FROM src_aziende_pdl p "
+                      "                WHERE p.dominio = pg.dominio_pdl "
+                      "                AND p.paese IS NOT NULL AND trim(p.paese) <> '')"
+                  ),
                   snapshot="postgres:ats_companies",
                   evidence_expr=(
                       "json_object('merge', 'pdl:merge', 'specchio_di', 'ats', "

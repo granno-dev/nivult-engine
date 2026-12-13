@@ -34,6 +34,7 @@ from .company_claims import (
     claims_from_registry,
     claims_from_wikidata,
     create_domain_lookup,
+    domini_con_paese_pdl_da_csv,
     e_specchio_pdl_company_domains,
     integra_pdl_merge_nel_build,
     integra_wikidata_merge_nel_build,
@@ -380,6 +381,7 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
     cancello = CancelloPdl.da_righe(
         list(iter_snapshot_rows(con, gate_path)) if gate_path else [],
         presente=gate_path is not None,
+        domini_con_paese_pdl=domini_con_paese_pdl_da_csv(con, paths["aziende_pdl"]),
     )
     linked_domain = "lookup.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
     linked_lei = "source.lei IN (SELECT lei FROM ats_norm WHERE lei IS NOT NULL)"
