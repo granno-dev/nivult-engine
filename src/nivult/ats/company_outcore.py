@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import os
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -332,6 +333,22 @@ REGISTRY_KEY_DERIVABLE = (
     "OR nullif(trim(s.registro_id),'') IS NOT NULL)"
 )
 
+# Circuit breaker sugli scarti di registro (13/12/2026). Oltre la soglia di
+# allarme il build PROSEGUE (le righe sono gia' escluse dal ramo) ma il
+# report dichiara il buco: la sentinella apre l'incidente sul campo
+# `registro_senza_id_allarme`. Oltre quella di stop il registro non e' una
+# scheda sporca, e' svuotato (API rotta, formato cambiato in blocco): il
+# build NON pubblica e lo shadow precedente resta intatto. Env per tarare.
+REGISTRO_SENZA_ID_ALLARME_MIN = int(os.environ.get("NIVULT_REGISTRO_SENZA_ID_ALLARME_MIN", "50"))
+REGISTRO_SENZA_ID_ALLARME_PCT = float(os.environ.get("NIVULT_REGISTRO_SENZA_ID_ALLARME_PCT", "1.0"))
+REGISTRO_SENZA_ID_STOP_PCT = float(os.environ.get("NIVULT_REGISTRO_SENZA_ID_STOP_PCT", "20.0"))
+
+
+class ScartiRegistroEccessivi(RuntimeError):
+    """Scarti di registro oltre la soglia di stop: il build si ferma PRIMA
+    di pubblicare, lo shadow precedente resta intatto (l'incidente lo apre
+    la sentinella sullo stato «fermo in errore» del tentativo)."""
+
 
 def _registry_claim_where(scope: str) -> str:
     if scope == "all":
@@ -349,6 +366,55 @@ def _registro_senza_id(con, scope: str) -> int:
         SELECT count(*) FROM {_REGISTRY_FROM}
          WHERE (({base}) OR ({gleif_base})) AND NOT {REGISTRY_KEY_DERIVABLE}
     """).fetchone()[0]
+
+
+def _scarti_registro(con, scope: str, senza_id: int) -> dict[str, Any]:
+    """Contesto degli scarti: righe candidate totali, percentuale e top 5
+    fonti delle righe senza identificativo. Serve al breaker (soglie) e al
+    report (campi `registro_candidati` / `registro_senza_id_per_fonte`)."""
+    base = _registry_claim_where(scope)
+    gleif_base = base.replace("s.source <> 'gleif'", "s.source = 'gleif'")
+    filtro = f"(({base}) OR ({gleif_base}))"
+    candidati = con.execute(
+        f"SELECT count(*) FROM {_REGISTRY_FROM} WHERE {filtro}"
+    ).fetchone()[0]
+    per_fonte = con.execute(f"""
+        SELECT s.source, count(*) AS n
+          FROM {_REGISTRY_FROM}
+         WHERE {filtro} AND NOT {REGISTRY_KEY_DERIVABLE}
+         GROUP BY s.source
+         ORDER BY n DESC, s.source
+         LIMIT 5
+    """).fetchall()
+    return {
+        "candidati": candidati,
+        "senza_id": senza_id,
+        "pct": round(100.0 * senza_id / candidati, 2) if candidati else 0.0,
+        "per_fonte": {str(fonte): int(n) for fonte, n in per_fonte},
+    }
+
+
+def _verdict_scarti(scarti: dict[str, Any]) -> str:
+    """ok: niente nel report. allarme: il build procede e dichiara.
+    stop: oltre il 20% delle candidate il build NON pubblica."""
+    if scarti["pct"] > REGISTRO_SENZA_ID_STOP_PCT:
+        return "stop"
+    if scarti["senza_id"] > REGISTRO_SENZA_ID_ALLARME_MIN \
+            or scarti["pct"] > REGISTRO_SENZA_ID_ALLARME_PCT:
+        return "allarme"
+    return "ok"
+
+
+def _dichiara_scarti(report: dict[str, Any], scarti: dict[str, Any]) -> None:
+    """Il report dichiara sempre le candidate; sull'allarme aggiunge il
+    campo che la sentinella legge per aprire «scarti registro oltre soglia»
+    con il dettaglio per fonte."""
+    ingresso = report["input"]
+    ingresso["registro_candidati"] = scarti["candidati"]
+    if _verdict_scarti(scarti) != "allarme":
+        return
+    ingresso["registro_senza_id_allarme"] = True
+    ingresso["registro_senza_id_per_fonte"] = dict(scarti["per_fonte"])
 
 
 def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
@@ -1093,6 +1159,19 @@ def run_outcore(
         con.execute("CREATE TABLE company_claims AS SELECT * FROM company_claims_template LIMIT 0")
         con.execute("DROP TABLE company_claims_template")
         registro_senza_id = _create_sources(con, paths, scope, log=log)
+        # circuit breaker (13/12/2026): oltre il 20% di candidate scartate
+        # il registro si e' svuotato — STOP subito, prima della risoluzione
+        # e dei Golden, e comunque prima di sync_build_csv: l'unica
+        # scrittura Postgres del build (il lavoro DuckDB vive in una
+        # directory temporanea e non tocca lo shadow pubblicato).
+        scarti = _scarti_registro(con, scope, registro_senza_id)
+        if _verdict_scarti(scarti) == "stop":
+            raise ScartiRegistroEccessivi(
+                f"scarti registro oltre soglia stop: {scarti['senza_id']} su "
+                f"{scarti['candidati']} candidate ({scarti['pct']}% > "
+                f"{REGISTRO_SENZA_ID_STOP_PCT}%), top fonti "
+                f"{scarti['per_fonte']} — build fermato PRIMA di pubblicare, "
+                "lo shadow precedente resta intatto")
         if pdl_parquet:
             _create_parquet_claims(con, pdl_parquet, scope)
             if log:
@@ -1111,6 +1190,7 @@ def run_outcore(
         report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
         report["input"]["claim_duplicates_removed"] = claim_duplicates_removed
         report["input"]["registro_senza_id"] = registro_senza_id
+        _dichiara_scarti(report, scarti)
         if log:
             log("report", report["input"]["claims"])
         exports = {}
