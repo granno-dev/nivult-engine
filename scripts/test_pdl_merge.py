@@ -653,6 +653,63 @@ def test_base_hash_join_equivalente_storico(con_banco):
     con.close()
 
 
+def test_copy_pdl_golden_usa_colonne_reali_ats_companies():
+    con = duckdb.connect(":memory:")
+    con.execute("""
+        CREATE TABLE companies_golden (
+            golden_id UUID, canonical_key VARCHAR, entity_kind VARCHAR,
+            trade_name VARCHAR, legal_name VARCHAR, primary_domain VARCHAR,
+            hq_country VARCHAR, hq_region VARCHAR, hq_city VARCHAR, lei VARCHAR,
+            registry_country VARCHAR, registry_id VARCHAR, founded_date DATE,
+            industry VARCHAR, size_range VARCHAR, linkedin_url VARCHAR,
+            lineage JSON, status VARCHAR, merged_into UUID
+        )
+    """)
+    con.execute("""
+        CREATE TABLE company_entity_members (
+            golden_id UUID, ats_company_id UUID, link_status VARCHAR
+        )
+    """)
+    con.execute("""
+        CREATE TABLE ats_companies (
+            id UUID, job_count INTEGER, platform_id VARCHAR, slug VARCHAR,
+            industry_reg VARCHAR, industry VARCHAR, industry_site VARCHAR,
+            industry_mix VARCHAR, pdl_linkedin_url VARCHAR
+        )
+    """)
+    con.execute("""
+        INSERT INTO companies_golden VALUES (
+            '00000000-0000-0000-0000-000000000001', 'domain:acme.com', 'company',
+            'Acme', NULL, 'acme.com', 'IT', NULL, 'Milano', NULL, NULL, NULL,
+            NULL, 'software', '1-10', NULL,
+            '{"linkedin_url": {"source": "pdl"}, "industry": {"source": "pdl"}}'::JSON,
+            'active', NULL
+        )
+    """)
+    con.execute("""
+        INSERT INTO company_entity_members VALUES (
+            '00000000-0000-0000-0000-000000000001',
+            '00000000-0000-0000-0000-000000000002', 'active'
+        )
+    """)
+    con.execute("""
+        INSERT INTO ats_companies VALUES (
+            '00000000-0000-0000-0000-000000000002', 5, 'greenhouse', 'acme',
+            NULL, 'engineering, technical studies', NULL, NULL,
+            'https://www.linkedin.com/company/acme-ats'
+        )
+    """)
+    select_sql = pdl_merge._COPY_PDL_GOLDEN.strip().removeprefix("COPY (").removesuffix(
+        ") TO STDOUT WITH (FORMAT csv, HEADER true)")
+    cur = con.execute(select_sql)
+    cols = [d[0] for d in cur.description]
+    riga = dict(zip(cols, cur.fetchone(), strict=True))
+    assert riga["linkedin_url_ats"] == "https://www.linkedin.com/company/acme-ats"
+    assert riga["industry_ats"] == "engineering, technical studies"
+    assert riga["linkedin_url_source"] == "pdl"
+    con.close()
+
+
 def test_end_to_end_dry_run(con_banco, tmp_path):
     # fixture -> match -> report -> esporta -> applica dry-run: nessun DB,
     # unici file scritti nel workdir (come la prova a secco di domani)

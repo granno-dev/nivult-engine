@@ -598,7 +598,7 @@ COPY (
     LEFT JOIN LATERAL (
       SELECT COALESCE(a.industry_reg, a.industry, a.industry_site,
                       a.industry_mix) AS industry_ats,
-             a.linkedin_url AS linkedin_url_ats
+             a.pdl_linkedin_url AS linkedin_url_ats
         FROM company_entity_members m
         JOIN ats_companies a ON a.id = m.ats_company_id
        WHERE m.golden_id = g.golden_id AND m.link_status = 'active'
