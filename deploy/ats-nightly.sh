@@ -330,6 +330,14 @@ echo "── ponte verso il motore"
 # Golden shadow best effort: l'export legacy non deve mai dipendere da qui.
 echo "── company shadow (best effort)"
 shadow_tmp=$(mktemp -d /var/tmp/nivult-company-shadow.XXXXXX)
+# 13/12/2026: il report si scrive atomicamente solo al successo, ma da solo
+# non basta alla sentinella: per confrontare i volumi col build precedente
+# (calo anomalo) e per sapere se l'ULTIMO tentativo e' finito in errore,
+# conserva il report precedente e registra l'esito di ogni tentativo.
+# Nessuna di queste righe cambia il comportamento del build.
+if [ -f "$STATE/company-shadow-report.json" ]; then
+  cp -p "$STATE/company-shadow-report.json" "$STATE/company-shadow-report-prev.json"
+fi
 if nice -n 15 ionice -c3 "$PY" -m nivult.ats.company_shadow \
   --scope ats-linked --duckdb-memory-limit 2GB --duckdb-threads 3 \
   --golden-batch-size 25000 --duckdb-temp-dir "$shadow_tmp" \
@@ -338,9 +346,14 @@ if nice -n 15 ionice -c3 "$PY" -m nivult.ats.company_shadow \
   --log-file "$LOG_DIR/company-shadow.log" \
   >> "$LOG_DIR/ats-nightly.log" 2>&1; then
   echo "   ok"
+  shadow_esito=ok
 else
   echo "   AVVISO: company shadow non riuscito; continuo con legacy"
+  shadow_esito=errore
 fi
+printf '{"tentativo_at": "%s", "esito": "%s"}\n' \
+  "$(date -u -Is)" "$shadow_esito" > "$STATE/company-shadow-stato.json.tmp"
+mv -f "$STATE/company-shadow-stato.json.tmp" "$STATE/company-shadow-stato.json"
 rm -rf "$shadow_tmp"
 
 # 26/09/2026: prima si usciva sempre 0 — un giro con passi morti era

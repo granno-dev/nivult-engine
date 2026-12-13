@@ -322,3 +322,9 @@ def test_nightly_shadow_is_ordered_and_non_fatal():
     block = script[shadow:]
     assert "AVVISO: company shadow non riuscito" in block
     assert "systemd-run" not in block
+    # 13/12/2026: report-prev (confronto volumi fra build riusciti) e stato
+    # del tentativo (errore fermo) scritti attorno al build, per la
+    # sentinella — senza cambiare il comportamento del build
+    sezione = script[script.index("── company shadow"):]
+    assert "company-shadow-report-prev.json" in sezione
+    assert "company-shadow-stato.json" in sezione
