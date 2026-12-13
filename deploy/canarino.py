@@ -16,6 +16,8 @@ canarino muto):
   - digest consegnati/falliti su entrambi i DB
   - ruoli Postgres applicativi con rolcanlogin = true
   - backup di stanotte completato (ok non piu' vecchio di 26 ore)
+  - company shadow: il dataset pubblicato non e' vuoto (freschezza e
+    calo volumi sono della sentinella, qui non si duplicano)
   - riavvio in attesa (/var/run/reboot-required) da oltre 24 ore
   - replica streaming verso il N5 attesa ma assente (arma: NIVULT_REPLICA_ATTESA=1)
   - archiviazione verso l'N5 ferma da oltre 36 ore
@@ -51,6 +53,7 @@ PRESCORE_V3_URL = "http://100.119.200.7:8095"
 LOG_FILES = ("/var/log/nivult-digests.log", "/var/log/mavult-digests.log",
              "/var/log/nivult-nightly.log")
 STATO_BACKUP = Path("/opt/nivult/backup-state")
+REPORT_SHADOW = Path("/opt/nivult/ats-nightly-state/company-shadow-report.json")
 REBOOT_REQUIRED = Path("/var/run/reboot-required")
 SEGNALAZIONE_REPLICA = Path("/opt/nivult/canarino-replica-segnalata")
 LOG_ARCHIVIO_N5 = Path("/var/log/nivult-archivio.log")
@@ -291,6 +294,24 @@ def check_backup() -> None:
     if parti[0].strip() != "ok" or not quando or \
             quando < datetime.now(UTC) - timedelta(hours=ORE_MAX_BACKUP):
         allarme(f"backup non fresco o fallito ({parti})")
+
+
+def check_company_shadow() -> None:
+    # 13/12/2026: una riga sola, il controllo giornaliero piu' grezzo — il
+    # dataset pubblicato non e' vuoto (la lezione di api-clienti). Freschezza
+    # (26h), errore fermo e calo volumi (2%) sono della sentinella: qui non
+    # si duplicano le soglie, si guarda solo che il build non si sia
+    # svuotato sotto i piedi di chi legge lo shadow.
+    percorso = REPORT_SHADOW
+    try:
+        dati = json.loads(percorso.read_text())
+    except (OSError, ValueError) as exc:
+        nota(f"company shadow: report non leggibile ({exc}) — la freschezza "
+             "e degli allarmi veri e' della sentinella")
+        return
+    totale = (dati.get("golden") or {}).get("total")
+    if not isinstance(totale, int) or totale <= 0:
+        allarme(f"company shadow: golden total assente o zero ({totale!r})")
 
 
 def check_riavvio(adesso: datetime | None = None) -> None:
@@ -601,8 +622,8 @@ def componi_messaggio(allarmi: list[str], note: list[str], lunedi: bool) -> str:
         note_finali = note
     else:
         testa = ("✅ <b>Canarino — riepilogo del lunedì</b>\n\nTutto in ordine: "
-                 "API, B2B, campioni, servizi, digest, ruoli, backup, riavvio, "
-                 "replica, N5, pre-scorer, risorse, technographics.\n\n")
+                 "API, B2B, campioni, servizi, digest, ruoli, backup, shadow, "
+                 "riavvio, replica, N5, pre-scorer, risorse, technographics.\n\n")
         voci = [f"• {_esc(n)}" for n in note]
         note_finali = []
     testo = testa
@@ -663,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     prova("digest", lambda: check_digest(env_niv, env_mav))
     prova("ruoli", lambda: check_ruoli(env_niv))
     prova("backup", check_backup)
+    prova("company shadow", check_company_shadow)
     prova("riavvio", check_riavvio)
     prova("replica", lambda: check_replica(env_niv))
     prova("archiviazione N5", check_n5)
