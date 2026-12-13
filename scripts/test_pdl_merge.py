@@ -37,7 +37,9 @@ GOLDEN_COLS = (
     "primary_domain", "hq_country", "hq_region", "hq_city", "lei",
     "registry_country", "registry_id", "founded_date", "industry",
     "size_range", "linkedin_url", "linkedin_url_source", "industry_source",
+    "hq_country_source", "hq_city_source", "size_range_source",
     "industry_ats", "linkedin_url_ats",
+    "size_range_non_pdl", "size_fonte_non_pdl",
 )
 PDL_COLS = (
     "dominio", "pdl_id", "nome", "fondata", "fascia", "localita", "regione",
@@ -57,16 +59,25 @@ def _golden(gid: str, dominio: str, trade: str | None = None,
             kind: str = "company", industry: str | None = None,
             li: str | None = None, li_source: str | None = None,
             industry_source: str | None = None,
-            industry_ats: str | None = None) -> tuple:
+            industry_ats: str | None = None,
+            fascia: str | None = None, fascia_source: str | None = None,
+            fascia_non_pdl: str | None = None,
+            fascia_fonte_non_pdl: str | None = None,
+            paese_source: str | None = None,
+            citta: str | None = None, citta_source: str | None = None) -> tuple:
     rc, ri = reg
     return (gid, f"domain:{dominio}", kind, trade, trade, dominio, paese,
-            None, None, None, rc, ri, None, industry,
-            None, li, li_source, industry_source, industry_ats, None)
+            None, citta, None, rc, ri, None, industry,
+            fascia, li, li_source, industry_source,
+            paese_source, citta_source, fascia_source,
+            industry_ats, None, fascia_non_pdl, fascia_fonte_non_pdl)
 
 
 def _pdl(dominio: str, nome: str, paese: str | None = "IT",
-         settore: str | None = None, linkedin: str | None = None) -> tuple:
-    return (dominio, f"pdl-{dominio}", nome, None, None, None, None,
+         settore: str | None = None, linkedin: str | None = None,
+         fascia: str | None = None, citta: str | None = None,
+         fondata: str | None = None) -> tuple:
+    return (dominio, f"pdl-{dominio}", nome, fondata, fascia, citta, None,
             paese, None, settore, linkedin, pdl_merge.FONTE,
             "2026-12-11T00:00:00+00:00")
 
@@ -678,6 +689,11 @@ def test_copy_pdl_golden_usa_colonne_reali_ats_companies():
         )
     """)
     con.execute("""
+        CREATE TABLE aziende_dettagli (
+            company_id UUID PRIMARY KEY, size_range VARCHAR, size_da VARCHAR
+        )
+    """)
+    con.execute("""
         INSERT INTO companies_golden VALUES (
             '00000000-0000-0000-0000-000000000001', 'domain:acme.com', 'company',
             'Acme', NULL, 'acme.com', 'IT', NULL, 'Milano', NULL, NULL, NULL,
@@ -707,6 +723,111 @@ def test_copy_pdl_golden_usa_colonne_reali_ats_companies():
     assert riga["linkedin_url_ats"] == "https://www.linkedin.com/company/acme-ats"
     assert riga["industry_ats"] == "engineering, technical studies"
     assert riga["linkedin_url_source"] == "pdl"
+    assert riga["size_range_non_pdl"] is None
+    con.close()
+
+
+def test_fascia_idx_e_distanza():
+    assert pdl_merge.fascia_idx("1-10") == 0
+    assert pdl_merge.fascia_idx("10001+") == 7
+    assert pdl_merge.fascia_idx("3000") == 5
+    assert pdl_merge.fascia_idx("5001-10000") == 6
+    assert pdl_merge.fascia_idx("sconosciuta") is None
+    assert pdl_merge.fascia_idx(None) is None
+    assert pdl_merge.distanza_fasce("51-200", "1001-5000") == 3
+    assert pdl_merge.distanza_fasce("51-200", "201-500") == 1
+
+
+def test_guardia_scheda_sospetta_fascia_pdshealth(con_banco, tmp_path):
+    # caso pdshealth.com (B1): tenant USA dichiara 3.000 dipendenti
+    # (1001-5000), la scheda PDL e' l'omonimo UK «pds health limited» di
+    # Frome (51-200): 3 scaglioni -> scartato per intero, nessun riempimento
+    con = con_banco(
+        [_golden("ecd95ce1-2f9b-533a-8c35-e0b0cc4e03c2", "pdshealth.com",
+                 trade="Pdshcareers Pdshealth", paese="GB", paese_source="pdl",
+                 citta="frome", citta_source="pdl",
+                 fascia="51-200", fascia_source="pdl",
+                 fascia_non_pdl="1001-5000", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("pdshealth.com", "pds health limited", paese="GB",
+              fascia="51-200", citta="frome",
+              linkedin="https://www.linkedin.com/company/pds-health")])
+    pdl_merge.esegui_match(con)
+    stato, motivo, ev = con.execute(
+        "SELECT status, motivo, evidence FROM pdl_match_candidates "
+        "WHERE dominio = 'pdshealth.com'").fetchone()
+    assert (stato, motivo) == ("scartato", "scheda_sospetta_fascia")
+    ev = json.loads(ev)
+    assert ev["scheda_sospetta_fascia"] is True
+    assert ev["distanza_fascia_scaglioni"] == -3
+    con.close()
+    assert pdl_merge.esporta_accettati(tmp_path)["righe"] == 0
+
+
+def test_guardia_scheda_sospetta_fascia_dialysisclinic(con_banco):
+    # caso dialysisclinic.com (B1): scheda PDL della clinica locale di
+    # Gaffney SC (11-50) contro il gruppo da 5.000 dichiarati (1001-5000)
+    con = con_banco(
+        [_golden("6956b95b-446e-57da-a3a8-7ba4bd133dba", "dialysisclinic.com",
+                 trade="Careers Dialysisclinic", paese="US", paese_source="pdl",
+                 citta="gaffney", citta_source="pdl",
+                 fascia="11-50", fascia_source="pdl",
+                 fascia_non_pdl="1001-5000", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("dialysisclinic.com", "dialysis clinic", paese="US",
+              fascia="11-50", citta="gaffney")])
+    assert _esiti(con)["6956b95b-446e-57da-a3a8-7ba4bd133dba"] == (
+        "scartato", "scheda_sospetta_fascia")
+    con.close()
+
+
+def test_guardia_scheda_sospetta_fascia_uno_scaglione_ammesso(con_banco):
+    # 1 solo scaglione di differenza (201-500 vs 51-200): resta ammesso
+    con = con_banco(
+        [_golden("g-1sc", "swedlock.com", trade="Swedlock", paese="SE",
+                 fascia_non_pdl="51-200", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("swedlock.com", "swedlock", paese="SE", fascia="201-500")])
+    assert _esiti(con)["g-1sc"] == ("accettato", None)
+    con.close()
+    # anche 1 scaglione verso l'alto (dichiarato 310 = 201-500 vs PDL 51-200)
+    con = con_banco(
+        [_golden("g-1giu", "castle-employment.co.uk", trade="Castle Employment",
+                 paese="GB", fascia_non_pdl="201-500", fascia_fonte_non_pdl="dichiarato")],
+        [_pdl("castle-employment.co.uk", "castle employment", paese="GB", fascia="51-200")])
+    assert _esiti(con)["g-1giu"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_scheda_sospetta_fascia_senza_fonte_non_pdl(con_banco):
+    # nessuna fascia non-PDL: anche con fascia PDL 1-10 resta ammesso
+    con = con_banco(
+        [_golden("g-nob", "aristocrat.com", trade="Aristocrat", paese="AU",
+                 fascia="1-10", fascia_source="pdl")],
+        [_pdl("aristocrat.com", "aristocrat", paese="AU", fascia="1-10")])
+    assert _esiti(con)["g-nob"] == ("accettato", None)
+    con.close()
+
+
+def test_guardia_scheda_sospetta_fascia_ignora_fascia_pdl_golden(con_banco):
+    # l'unica fascia del Golden viene da PDL (anche 'pdl (free dataset)'):
+    # la guardia NON scatta, per quanto distante dalla scheda PDL corrente
+    con = con_banco(
+        [_golden("g-pdl1", "acme.com", trade="Acme", paese="US",
+                 fascia="1-10", fascia_source="pdl"),
+         _golden("g-pdl2", "beta.com", trade="Beta", paese="US",
+                 fascia="1-10", fascia_source="pdl (free dataset)")],
+        [_pdl("acme.com", "Acme", paese="US", fascia="10001+"),
+         _pdl("beta.com", "Beta", paese="US", fascia="5001-10000")])
+    esiti = _esiti(con)
+    assert esiti["g-pdl1"] == ("accettato", None)
+    assert esiti["g-pdl2"] == ("accettato", None)
+    # funzione pura: fonte vuota o con 'pdl' non scatta mai
+    assert pdl_merge.scheda_sospetta_fascia("1-10", "pdl", "10001+") is False
+    assert pdl_merge.scheda_sospetta_fascia("1-10", "pdl (free dataset)", "10001+") is False
+    assert pdl_merge.scheda_sospetta_fascia("1-10", None, "10001+") is False
+    assert pdl_merge.scheda_sospetta_fascia("1-10", "dichiarato", "10001+") is True
+    assert pdl_merge.scheda_sospetta_fascia(
+        "201-500", "INSEE catégorie ETI (impresa, non unità legale)", "51-200") is False
+    assert pdl_merge.scheda_sospetta_fascia(
+        "1-10", "INSEE catégorie GE (impresa, non unità legale)", "5001-10000") is True
     con.close()
 
 

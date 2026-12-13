@@ -86,7 +86,16 @@ per una fonte a dominio:
    incompatibili in COPPIE_MACRO_INCOMPATIBILI (lista corta e
    conservativa: finanza/broker vs manifattura, costruzioni, logistica,
    energia, hospitality, PA, retail), oppure con macro diverse COMBINATE
-   con un conflitto di paese o di LinkedIn.
+   con un conflitto di paese o di LinkedIn;
+8. scheda_sospetta_fascia (13/12/2026, caso pdshealth.com): il Golden ha
+   una fascia dipendenti da fonte NON-PDL (dichiarato del tenant, sito,
+   registro, Wikidata, INSEE — lettura `aziende_dettagli` del membro
+   attivo con piu' annunci, come nel B2) e la fascia PDL dista >= 2
+   scaglioni sulle 8 fasce standard (`aziende_dettagli.FASCE`). La scheda
+   PDL e' sospetta (omonimo o sede locale) e il record viene scartato per
+   intero (`scartato`/`scheda_sospetta_fascia`): non riempie nulla. Il
+   confronto usa solo dati PRE-PDL: mai una fascia con fonte contenente
+   'pdl'.
 
 Le guardie sono eseguite DENTRO DuckDB come UDF sulle funzioni Python
 condivise con GLEIF: un'unica fonte di verita', testabile senza DB. La
@@ -121,6 +130,7 @@ import duckdb
 import psycopg
 
 from nivult.ats import aziende_pdl, gleif_bulk, gleif_merge, qualita_golden
+from nivult.ats.aziende_dettagli import FASCE
 from nivult.ats.gleif_bulk import norm_nome_gleif
 from nivult.domain_guard import inspect_domain, normalize_company_domain
 
@@ -584,6 +594,51 @@ def _settore_incompatibile_udf(industry_golden: Any, fonte_golden: Any,
                                  paese_conflitto, linkedin_conflitto)
 
 
+# ── guardia scheda sospetta per fascia dipendenti (13/12/2026) ───────
+MOTIVO_SCHEDA_SOSPETTA_FASCIA = "scheda_sospetta_fascia"
+_SCAGLIONI_FASCIA = {etichetta: i for i, (_a, _b, etichetta) in enumerate(FASCE)}
+
+
+def fascia_idx(fascia: Any) -> int | None:
+    """Indice 0..7 della fascia sulle 8 fasce standard di
+    `aziende_dettagli.FASCE` (accetta anche un numero di dipendenti)."""
+    if fascia is None:
+        return None
+    s = str(fascia).strip()
+    if s in _SCAGLIONI_FASCIA:
+        return _SCAGLIONI_FASCIA[s]
+    try:
+        n = int(float(s))
+    except (TypeError, ValueError):
+        return None
+    for i, (a, b, _et) in enumerate(FASCE):
+        if a <= n <= b:
+            return i
+    return None
+
+
+def distanza_fasce(fascia_a: Any, fascia_b: Any) -> int | None:
+    ia, ib = fascia_idx(fascia_a), fascia_idx(fascia_b)
+    return abs(ia - ib) if (ia is not None and ib is not None) else None
+
+
+def scheda_sospetta_fascia(fascia_golden: Any, fonte_golden: Any,
+                           fascia_pdl: Any) -> bool:
+    """Guardia 8: fascia PDL a >= 2 scaglioni da una fascia Golden da fonte
+    NON-PDL (dichiarato, sito, registro, Wikidata, INSEE — come nel B2).
+    Una fonte che contiene 'pdl' non e' un'ancora pre-PDL valida."""
+    fonte = str(fonte_golden or "").strip().casefold()
+    if not fonte or "pdl" in fonte:
+        return False
+    dist = distanza_fasce(fascia_golden, fascia_pdl)
+    return dist is not None and dist >= 2
+
+
+def _scheda_sospetta_fascia_udf(fascia_golden: Any, fonte_golden: Any,
+                                fascia_pdl: Any) -> bool:
+    return scheda_sospetta_fascia(fascia_golden, fonte_golden, fascia_pdl)
+
+
 # ── snapshot: UNICA transazione read-only verso Postgres ─────────────
 _COPY_PDL_GOLDEN = """
 COPY (
@@ -593,7 +648,11 @@ COPY (
          industry, size_range, linkedin_url,
          lineage->'linkedin_url'->>'source' AS linkedin_url_source,
          lineage->'industry'->>'source' AS industry_source,
-         ats.industry_ats, ats.linkedin_url_ats
+         lineage->'hq_country'->>'source' AS hq_country_source,
+         lineage->'hq_city'->>'source' AS hq_city_source,
+         lineage->'size_range'->>'source' AS size_range_source,
+         ats.industry_ats, ats.linkedin_url_ats,
+         fascia_np.size_range_non_pdl, fascia_np.size_fonte_non_pdl
     FROM companies_golden g
     LEFT JOIN LATERAL (
       SELECT COALESCE(a.industry_reg, a.industry, a.industry_site,
@@ -605,6 +664,19 @@ COPY (
        ORDER BY a.job_count DESC NULLS LAST, a.platform_id, a.slug
        LIMIT 1
     ) ats ON true
+    LEFT JOIN LATERAL (
+      SELECT d.size_range AS size_range_non_pdl,
+             d.size_da AS size_fonte_non_pdl
+        FROM company_entity_members m
+        JOIN ats_companies a ON a.id = m.ats_company_id
+        JOIN aziende_dettagli d ON d.company_id = m.ats_company_id
+       WHERE m.golden_id = g.golden_id AND m.link_status = 'active'
+         AND d.size_range IS NOT NULL AND trim(d.size_range) <> ''
+         AND d.size_da IS NOT NULL AND trim(d.size_da) <> ''
+         AND position('pdl' in lower(d.size_da)) = 0
+       ORDER BY a.job_count DESC NULLS LAST, a.platform_id, a.slug
+       LIMIT 1
+    ) fascia_np ON true
    WHERE g.status = 'active' AND g.merged_into IS NULL
 ) TO STDOUT WITH (FORMAT csv, HEADER true)
 """
@@ -614,17 +686,17 @@ COPY (
   SELECT m.golden_id::text, a.site_domain AS dominio
     FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
    WHERE m.link_status = 'active' AND a.site_domain IS NOT NULL
-     AND btrim(a.site_domain) <> ''
+     AND trim(a.site_domain) <> ''
   UNION
   SELECT m.golden_id::text, a.logo_domain
     FROM company_entity_members m JOIN ats_companies a ON a.id = m.ats_company_id
    WHERE m.link_status = 'active' AND a.logo_domain IS NOT NULL
-     AND btrim(a.logo_domain) <> ''
+     AND trim(a.logo_domain) <> ''
   UNION
   SELECT m.golden_id::text, d.domain
     FROM company_entity_members m JOIN company_domains d ON d.id = m.domain_id
    WHERE m.link_status = 'active' AND d.domain IS NOT NULL
-     AND btrim(d.domain) <> ''
+     AND trim(d.domain) <> ''
 ) TO STDOUT WITH (FORMAT csv, HEADER true)
 """
 
@@ -687,6 +759,9 @@ def _apri_duckdb(workdir: Path) -> duckdb.DuckDBPyConnection:
          [str] * 3, bool),
         ("nivult_pdl_settore_incompatibile", _settore_incompatibile_udf,
          [str, str, str, bool, bool], bool),
+        ("nivult_pdl_fascia_idx", fascia_idx, [str], int),
+        ("nivult_pdl_scheda_sospetta_fascia", _scheda_sospetta_fascia_udf,
+         [str] * 3, bool),
     )
     for nome, funzione, params, ritorno in udf:
         con.create_function(nome, funzione, parameters=params,
@@ -773,7 +848,19 @@ _SQL_MATCH_PDL = [
               CASE WHEN g.industry_source IS NOT NULL
                     AND g.industry_source <> 'pdl'
                    THEN g.industry_source ELSE 'ats' END
-                AS settore_fonte_migliore
+                AS settore_fonte_migliore,
+              -- ancora PRE-PDL della fascia dipendenti (guardia 8): mai
+              -- una size_range che il Golden ha ricevuto da PDL stesso
+              CASE WHEN g.size_range_source IS NOT NULL
+                    AND position('pdl' in lower(g.size_range_source)) = 0
+                    AND g.size_range IS NOT NULL AND trim(g.size_range) <> ''
+                   THEN g.size_range ELSE g.size_range_non_pdl END
+                AS fascia_golden_migliore,
+              CASE WHEN g.size_range_source IS NOT NULL
+                    AND position('pdl' in lower(g.size_range_source)) = 0
+                    AND g.size_range IS NOT NULL AND trim(g.size_range) <> ''
+                   THEN g.size_range_source ELSE g.size_fonte_non_pdl END
+                AS fascia_fonte_migliore
          FROM golden_snapshot g
         WHERE g.entity_kind = 'company'
           AND g.primary_domain IS NOT NULL AND g.primary_domain <> ''""",
@@ -785,6 +872,8 @@ _SQL_MATCH_PDL = [
               g.linkedin_url_source, g.industry_source,
               g.li_golden_migliore, g.li_fonte_migliore,
               g.settore_golden_migliore, g.settore_fonte_migliore,
+              g.hq_country_source, g.hq_city_source, g.size_range_source,
+              g.fascia_golden_migliore, g.fascia_fonte_migliore,
               p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
               p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
               p.fonte AS pdl_fonte,
@@ -802,6 +891,8 @@ _SQL_MATCH_PDL = [
               g.linkedin_url_source, g.industry_source,
               g.li_golden_migliore, g.li_fonte_migliore,
               g.settore_golden_migliore, g.settore_fonte_migliore,
+              g.hq_country_source, g.hq_city_source, g.size_range_source,
+              g.fascia_golden_migliore, g.fascia_fonte_migliore,
               p.dominio, p.pdl_id, p.nome, p.fondata, p.fascia, p.localita,
               p.regione, p.paese, p.settore, p.linkedin_url AS pdl_linkedin_url,
               p.fonte AS pdl_fonte,
@@ -823,6 +914,7 @@ _SQL_MATCH_PDL = [
               pdl_fonte, dom_norm, n_golden_dominio, dominio_esatto,
               linkedin_url_source, industry_source, linkedin_discorde_flag,
               li_golden_migliore, settore_golden_migliore,
+              fascia_golden_migliore, fascia_fonte_migliore,
               CASE WHEN n_golden_dominio > 1 THEN 'conflitto_n1'
                    WHEN motivo_scarto IS NOT NULL THEN 'scartato'
                    ELSE 'accettato' END AS status,
@@ -851,7 +943,14 @@ _SQL_MATCH_PDL = [
                           dom_norm, nome, trade_name, legal_name, dominio_esatto),
                       'nome_combacia', nivult_pdl_nome_combacia_esteso(
                           nome, trade_name, legal_name, dominio_esatto, dom_norm),
-                      'dominio_esatto', dominio_esatto)) AS evidence
+                      'dominio_esatto', dominio_esatto),
+                  'scheda_sospetta_fascia', nivult_pdl_scheda_sospetta_fascia(
+                      fascia_golden_migliore, fascia_fonte_migliore, fascia),
+                  'fascia_golden_non_pdl', fascia_golden_migliore,
+                  'fonte_fascia_golden_non_pdl', fascia_fonte_migliore,
+                  'distanza_fascia_scaglioni',
+                  nivult_pdl_fascia_idx(fascia) - nivult_pdl_fascia_idx(fascia_golden_migliore)
+              ) AS evidence
          FROM (
            SELECT b.*,
                   CASE
@@ -882,6 +981,9 @@ _SQL_MATCH_PDL = [
                              nivult_pdl_linkedin_discorde(
                                  li_golden_migliore, li_fonte_migliore, pdl_linkedin_url))
                          THEN 'settore_incompatibile'
+                    WHEN nivult_pdl_scheda_sospetta_fascia(
+                             fascia_golden_migliore, fascia_fonte_migliore, fascia)
+                         THEN 'scheda_sospetta_fascia'
                   END AS motivo_scarto,
                   -- conflitto LinkedIn col Golden (fonte migliore): non e'
                   -- uno scarto — il record resta ammesso ma il campo
