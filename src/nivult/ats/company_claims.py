@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .company_resolution import (
+    PDL_MERGE_MARKER,
     WIKIDATA_MERGE_MARKER,
     WIKIDATA_MERGE_PREFIX,
     domain_key,
@@ -23,9 +24,18 @@ from .company_resolution import (
     normalize_linkedin_slug,
     normalize_registry_id,
     normalize_wikidata_qid,
+    pdl_merge_entity_key,
+    pdl_merge_entity_links,
     stable_uuid,
     wikidata_merge_entity_key,
     wikidata_merge_entity_links,
+)
+from .pdl_gate import (
+    FONTE_PDL,
+    FONTE_PDL_LEGACY,
+    CancelloPdl,
+    norm_dominio,
+    parse_bool,
 )
 
 NORMALIZATION_VERSION = "1.2.0"
@@ -495,6 +505,174 @@ def claims_from_pdl(rows: Iterable[Mapping[str, Any]], snapshot: str | None = No
     return output
 
 
+def _csv_relazione(path: str | Path) -> str:
+    escaped = str(path).replace("'", "''")
+    return (f"read_csv('{escaped}', header=true, all_varchar=true, "
+            "quote='\"', escape='\"')")
+
+
+def _bool_snapshot(value: Any) -> bool:
+    return parse_bool(value)
+
+
+def e_specchio_pdl_company_domains(row: Mapping[str, Any]) -> tuple[bool, bool]:
+    """(nome_e_pdl, paese_e_pdl) per una riga `company_domains` gia' unita a
+    `aziende_pdl` sul dominio (`_pdl_nome`, `_pdl_paese`): `aziende_pdl.aggancia`
+    copia nome e paese PDL nelle colonne NULL di `company_domains` senza
+    lasciare una colonna di provenienza. Un valore che non coincide con la
+    scheda PDL dello stesso dominio NON e' considerato specchio."""
+    pdl_nome = row.get("_pdl_nome")
+    pdl_paese = row.get("_pdl_paese")
+    nome = row.get("company_name")
+    paese = row.get("country")
+    nome_pdl = bool(
+        pdl_nome and nome
+        and re.sub(r"\s+", " ", str(nome).strip().casefold())
+        == re.sub(r"\s+", " ", str(pdl_nome).strip().casefold())
+    )
+    paese_pdl = bool(
+        pdl_paese and paese
+        and str(paese).strip().upper() == str(pdl_paese).strip().upper()
+    )
+    return nome_pdl, paese_pdl
+
+
+def claims_from_pdl_merge(
+    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
+) -> list[Claim]:
+    """Claim PDL del piano guardato (`pdl_match_candidates` status='accettato'
+    meno `pdl_esclusioni.json`). `entity_key = pdl-merge:<golden_id>`: il build
+    la collega al Golden SOLO se attivo e ancora proprietario del dominio
+    (`pdl_merge_entity_links`). Rispetta le esclusioni per-campo del piano
+    (`fascia_pdl_esclusa`, `linkedin_escluso`)."""
+    output: list[Claim] = []
+    for row in rows:
+        golden_id = str(row.get("golden_id") or "").strip()
+        if not golden_id:
+            continue
+        dominio = norm_dominio(row.get("dominio"))
+        if not dominio:
+            continue
+        record_id = str(row.get("pdl_id") or row.get("id") or dominio)
+        fascia_esclusa = _bool_snapshot(row.get("fascia_pdl_esclusa"))
+        linkedin_escluso = _bool_snapshot(row.get("linkedin_escluso"))
+        base_evidence = _evidence_mapping(row.get("evidence"))
+        base_evidence.update({
+            "merge": str(row.get("merge") or PDL_MERGE_MARKER),
+            "golden_id": golden_id,
+            "dominio": dominio,
+            "fonte": row.get("fonte") or FONTE_PDL,
+        })
+        for chiave in ("controprova_identita", "paesi_offerte", "hash_piano"):
+            if row.get(chiave) not in (None, ""):
+                base_evidence[chiave] = row.get(chiave)
+        if fascia_esclusa:
+            base_evidence["fascia_pdl_esclusa"] = True
+        if linkedin_escluso:
+            base_evidence["linkedin_escluso"] = True
+        fascia = None if fascia_esclusa else (row.get("fascia") or row.get("size"))
+        linkedin = None if linkedin_escluso else row.get("linkedin_url")
+        _emit(
+            output, entity_key=pdl_merge_entity_key(golden_id), source="pdl",
+            record_id=record_id, snapshot=snapshot or "postgres:pdl_match_candidates",
+            status="active", evidence=base_evidence, row=row,
+            values=(
+                ("primary_domain", dominio, None),
+                ("trade_name", row.get("nome") or row.get("name"), None),
+                ("founded_date", row.get("fondata") or row.get("founded"),
+                 {"precision": "year"}),
+                ("size_range", fascia, {"scope": "group"}),
+                ("hq_city", row.get("localita") or row.get("locality"), None),
+                ("hq_region", row.get("regione") or row.get("region"), None),
+                ("hq_country", row.get("paese") or row.get("country")
+                 or row.get("paese_nome"), None),
+                ("industry", row.get("settore") or row.get("industry"), None),
+                ("linkedin_url", linkedin, None),
+            ),
+        )
+    return output
+
+
+def integra_pdl_merge_nel_build(
+    con, gate_path: str | Path | None, aziende_pdl_path: str | Path, entities: Iterable[Any],
+    *, esclusioni: Iterable[Mapping[str, Any]] | None = None,
+    snapshot: str = "postgres:pdl_match_candidates",
+) -> tuple[dict[str, tuple[str, ...]], dict[str, Any]]:
+    """Condiviso da company_shadow (GoldenBuilder) e company_outcore: applica
+    il cancello `pdl_gate` al piano esportato e accoda in `company_claims`
+    SOLO i claim PDL delle coppie accettate il cui Golden attivo conserva
+    ancora il dominio. Fail-closed se `gate_path` e' None o vuoto."""
+    rows = list(iter_snapshot_rows(con, gate_path)) if gate_path else []
+    cancello = CancelloPdl.da_righe(rows, esclusioni=esclusioni, presente=gate_path is not None)
+    stats = cancello.riepilogo()
+    stats.update({
+        "letti": len(rows),
+        "agganciati": 0,
+        "scartati": 0,
+        "scarti_per_motivo": {},
+        "claim_emessi": 0,
+        "scarti_dettaglio": [],
+    })
+    if not cancello.ammessi:
+        return {}, stats
+
+    con.execute("""
+        CREATE TEMP TABLE _pdl_ammessi (
+          golden_id VARCHAR, dominio VARCHAR, fascia_pdl_esclusa BOOLEAN,
+          linkedin_escluso BOOLEAN, controprova_identita VARCHAR,
+          paesi_offerte VARCHAR, hash_piano VARCHAR, fonte VARCHAR
+        )
+    """)
+    con.executemany(
+        "INSERT INTO _pdl_ammessi VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (v["golden_id"], v["dominio"], v["fascia_pdl_esclusa"],
+             v["linkedin_escluso"], v["controprova_identita"], v["paesi_offerte"],
+             v["hash_piano"], v["fonte"])
+            for v in cancello.ammessi.values()
+        ],
+    )
+    rel_pdl = _csv_relazione(aziende_pdl_path)
+    disponibili = {
+        r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {rel_pdl} LIMIT 0").fetchall()
+    }
+    proiezione = []
+    for col in PDL_COLUMNS:
+        if col == "id":
+            continue
+        proiezione.append(f"p.{col}" if col in disponibili else f"NULL AS {col}")
+    joined = [dict(zip([d[0] for d in cur.description], r, strict=True))
+              for cur in [con.execute(f"""
+                  SELECT a.golden_id, a.dominio, a.fascia_pdl_esclusa,
+                         a.linkedin_escluso, a.controprova_identita,
+                         a.paesi_offerte, a.hash_piano, a.fonte,
+                         p.id AS pdl_id, {', '.join(proiezione)}
+                    FROM _pdl_ammessi a
+                    JOIN {rel_pdl} p ON p.dominio = a.dominio
+              """)] for r in cur.fetchall()]
+    con.execute("DROP TABLE _pdl_ammessi")
+
+    links, scarti = pdl_merge_entity_links(entities, joined)
+    ammesse_link = {key for key, _gid in links}
+    tenuti = [
+        row for row in joined
+        if pdl_merge_entity_key(row["golden_id"]) in ammesse_link
+    ]
+    claims = claims_from_pdl_merge(tenuti, snapshot)
+    append_claims_to_duckdb(con, claims, "company_claims")
+    extra: dict[str, list[str]] = defaultdict(list)
+    for entity_key, gid in links:
+        extra[gid].append(entity_key)
+    stats.update({
+        "agganciati": len(links),
+        "scartati": len(scarti),
+        "scarti_per_motivo": dict(sorted(Counter(s["motivo"] for s in scarti).items())),
+        "claim_emessi": len(claims),
+        "scarti_dettaglio": scarti[:50],
+    })
+    return {gid: tuple(keys) for gid, keys in extra.items()}, stats
+
+
 def claims_from_gleif(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
     output = []
     for row in rows:
@@ -791,8 +969,12 @@ def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None
     return output
 
 
-def claims_from_ats(rows: Iterable[Mapping[str, Any]], snapshot: str | None = None) -> list[Claim]:
+def claims_from_ats(
+    rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
+    *, cancello: CancelloPdl | None = None,
+) -> list[Claim]:
     output = []
+    domini_ammessi = cancello.domini_ammessi if cancello is not None else None
     for row in rows:
         company_id = _record_id(row, "company_id", "id")
         platform = str(row.get("platform_id") or "ats")
@@ -804,13 +986,32 @@ def claims_from_ats(rows: Iterable[Mapping[str, Any]], snapshot: str | None = No
         domain = d_key.removeprefix("domain:") if d_key else None
         common = {"entity_key": entity_key, "record_id": company_id,
                   "snapshot": snapshot, "status": "active", "evidence": evidence, "row": row}
+        paese = row.get("country")
+        linkedin = row.get("linkedin_url")
+        if domini_ammessi is not None:
+            if "pdl_linkedin_url" in row and linkedin is not None \
+                    and linkedin == row.get("pdl_linkedin_url"):
+                linkedin = None
+            specchio_paese = (
+                str(row.get("country_source") or "").strip().casefold() == FONTE_PDL_LEGACY
+                or (row.get("pdl_country") and paese == row.get("pdl_country"))
+            )
+            if specchio_paese:
+                paese = None
+                dom = norm_dominio(domain or raw_domain)
+                if dom and dom in domini_ammessi and row.get("country"):
+                    _emit(output, source="pdl", **{**common, "evidence": {
+                        **evidence, "merge": PDL_MERGE_MARKER,
+                        "specchio_di": "ats", "dominio": dom, "fonte": FONTE_PDL,
+                        "country_source": row.get("country_source"),
+                    }}, values=(("hq_country", row.get("country"), None),))
         _emit(output, source="ats", **common, values=(
             ("primary_domain", domain, None),
             ("trade_name", row.get("company_name"), None),
-            ("hq_country", row.get("country"), None),
+            ("hq_country", paese, None),
             ("lei", row.get("lei"), None),
             ("wikidata_qid", row.get("wikidata_qid"), None),
-            ("linkedin_url", row.get("linkedin_url"), None),
+            ("linkedin_url", linkedin, None),
             ("logo_url", row.get("logo_url"), None),
         ))
         _emit(output, source="site", **common, values=(
@@ -851,9 +1052,18 @@ def load_pdl_parquet(
     target_domains_table: str | None = None,
     output_table: str | None = None,
     create_output: bool = True,
+    cancello: CancelloPdl | None = None,
 ):
     target_table = target_domains_table
-    if target_domains is not None:
+    if cancello is not None:
+        golden_per_dom = {dom: gid for gid, dom in cancello.ammessi}
+        target_table = "pdl_target_domains"
+        con.execute("CREATE TEMP TABLE pdl_target_domains (domain VARCHAR)")
+        con.executemany(
+            "INSERT INTO pdl_target_domains VALUES (?)",
+            [(domain,) for domain in sorted(golden_per_dom)],
+        )
+    elif target_domains is not None:
         target_table = "pdl_target_domains"
         con.execute("CREATE TEMP TABLE pdl_target_domains (domain VARCHAR)")
         con.executemany(
@@ -871,12 +1081,24 @@ def load_pdl_parquet(
         domain_column="dominio" if target_table else None,
         target_table=target_table,
     )
+    if cancello is not None:
+        def converti(batch):
+            unite = []
+            for row in batch:
+                dom = norm_dominio(row.get("dominio"))
+                gid = golden_per_dom.get(dom)
+                if gid and (gid, dom) in cancello.ammessi:
+                    unite.append({**row, **cancello.ammessi[(gid, dom)], "dominio": dom})
+            return claims_from_pdl_merge(unite, snapshot or "postgres:pdl_parquet")
+    else:
+        def converti(batch):
+            return claims_from_pdl(batch, snapshot)
     if output_table:
         return stream_claims_to_duckdb(
-            con, rows, lambda batch: claims_from_pdl(batch, snapshot), output_table,
+            con, rows, converti, output_table,
             create=create_output,
         )
-    return claims_from_pdl(rows, snapshot)
+    return converti(rows)
 
 
 def load_gleif_snapshot(con, path: str | Path, snapshot: str | None = None) -> list[Claim]:

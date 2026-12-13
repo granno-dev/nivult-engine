@@ -1,0 +1,55 @@
+{
+  "versione": 1,
+  "descrizione": "Lista di esclusioni puntuali PDL (Strada 2): vince sul piano guardato pdl_match_candidates. Match per dominio eTLD+1 normalizzato (e opzionalmente golden_id). Il pdl_id osservato e' riportato nel motivo a scopo di audit, senza vincolare l'esclusione a un singolo dump PDL.",
+  "esclusioni": [
+    {
+      "dominio": "delken.com",
+      "golden_id": "d8eceacf-9b89-5cf4-b47c-ba6f85f2555d",
+      "motivo": "omonimo_chiaro: tenant catsone:delken Hong Kong (872/949 offerte HK, 20.000 dip.) vs PDL delken laundry North Attleboro MA US 1-10 (pdl_id osservato 0a20GLRdttH9TYcuJnMKnQLiZQGW); supera la guardia paese solo per rumore US:19",
+      "fonte": "pdl-secco4-20261213.md (H2b/H3 riga 1 + controllo meccanico minoranza offerte)",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "strategichr-me.com",
+      "motivo": "omonimo_perimetro: PDL LB (Ras el Metn, pdl_id osservato 18grTq4b2mJU9cG8hZTUgwrr4gGG) vs tenant con offerte US; gia scartato da guardia paese_pdl_fuori_dalle_offerte, fissato in lista",
+      "fonte": "pdl-secco4-20261213.md (casi-nota) e pdl-rilavorazione-20261213.md",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "pdshealth.com",
+      "motivo": "omonimo_perimetro: PDL pds health limited GB (Frome, pdl_id osservato CC79lHk3Vv631ypYBhne4ApeOIX9) 51-200 vs rete US (479 offerte US); gia scartato da guardia paese, fissato in lista",
+      "fonte": "pdl-secco4-20261213.md (casi-nota) e pdl-rilavorazione-20261213.md",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "hawthorne.co",
+      "motivo": "omonimo: tenant Vincere UK (510 offerte GB Legal/retail) vs scheda PDL hawthorne New York US 11-50 (pdl_id osservato TaRQEonloStGNbZ2Dhw45APQeYsM)",
+      "fonte": "pdl-secco4-20261213.md (H1, scarto giusto)",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "satelliteoffice.de",
+      "motivo": "perimetro_fuorviante: tenant con 100 offerte Filippine e 1.001-5.000 dichiarati vs PDL satellite office business center Berlino 51-200 (pdl_id osservato O35zsEypZatCvDA9xeUdZgU44qfh)",
+      "fonte": "pdl-secco4-20261213.md (H1, scarto giusto)",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "govtech.com.br",
+      "motivo": "omonimo: tenant greenhouse:govtech con 272 offerte Singapore vs PDL govtech assessoria e sistemas Campinas BR 1-10 (pdl_id osservato iT0YBNSPgXCxB8O2CnNWBQc9MCxX)",
+      "fonte": "pdl-secco4-20261213.md (H1, scarto giusto)",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "addup.com",
+      "motivo": "dominio_passato_di_mano: ex broker CFD (financial services) vs stampa 3D (pdl_id osservato hBr5aoGr02BXYwisLB4lYA1OGVbS); gia scartato da guardia settore_incompatibile, fissato in lista",
+      "fonte": "pdl-secco4-20261213.md e pdl-rilavorazione-20261213.md (decisione 2)",
+      "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "siglifestyles.com",
+      "motivo": "perimetro_sede_locale: scheda PDL 1-10 della singola residenza Rogersville (pdl_id osservato KPbB3fBujBGoOE3CEJP2zAkoTjZu) vs gruppo da 5.001-10.000",
+      "fonte": "pdl-secco4-20261213.md (H4, unico scarto fascia giusto)",
+      "deciso_il": "2026-12-13"
+    }
+  ]
+}

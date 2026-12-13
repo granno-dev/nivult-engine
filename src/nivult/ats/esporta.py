@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
+from nivult.ats.aziende_pdl import DATASET as PDL_DATASET
 from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
 from nivult.ats.export_quality import (
@@ -58,8 +59,14 @@ from nivult.ats.normalizzazione import (
     remote_da_localita,
     titolo_pubblico,
 )
+from nivult.ats.pdl_gate import CancelloPdl
 from nivult.ats.qualita_dati import campi_esportati, valuta_updated
-from nivult.ats.shadow_export import build_shadow_projection
+from nivult.ats.shadow_export import (
+    build_shadow_projection,
+)
+from nivult.ats.shadow_export import (
+    provenienze_terze_parti as _provenienze_terze_parti,
+)
 from nivult.ats.source_type import COMPANY_SQL, SOURCE_TYPE_SQL, classifica
 from nivult.ats.tech_projection import (
     carica_proiezione_sicura,
@@ -74,6 +81,62 @@ CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
 RUN_ID = uuid.uuid4().hex[:12]
 RUN_DATE = dt.date.today().isoformat()
+
+# Attribuzioni delle fonti aperte di terzi, a livello di manifest (non di
+# riga): la licenza CC BY 4.0 di PDL richiede nome della fonte, link,
+# link alla licenza, indicazione delle modifiche e disclaimer di assenza di
+# garanzie; Wikidata e GLEIF sono CC0 (pubblico dominio, nessun obbligo:
+# voci informative). UNA sola costante: esporta.py la scrive nel manifest
+# degli export, api_clienti la espone nell'endpoint /v1/coverage — niente
+# copie testuali. La chiave `_key` e' interna: non entra nel JSON.
+ATTRIBUZIONI_TERZE_PARTI: tuple[dict, ...] = (
+    {"_key": "pdl",
+     "source": "People Data Labs — Free Company Dataset",
+     "url": "https://www.peopledatalabs.com/free-company-dataset",
+     "license": "CC BY 4.0",
+     "license_url": "https://creativecommons.org/licenses/by/4.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied",
+     "dataset": PDL_DATASET},
+    {"_key": "wikidata",
+     "source": "Wikidata",
+     "url": "https://www.wikidata.org/",
+     "license": "CC0 1.0",
+     "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied"},
+    {"_key": "gleif",
+     "source": "GLEIF — Global Legal Entity Identifier Foundation (LEI data)",
+     "url": "https://www.gleif.org/",
+     "license": "CC0 1.0",
+     "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+     "changes": "filtered, normalized, and combined with other sources",
+     "disclaimer": "provided without warranty of any kind, express or implied"},
+)
+
+
+def _chiavi_da_attribuzioni(voci) -> set[str]:
+    """Le chiavi interne {'pdl','wikidata','gleif'} da una lista di voci
+    gia' visibili di third_party_attributions (match sul nome della fonte)."""
+    per_fonte = {voce["source"]: voce["_key"] for voce in ATTRIBUZIONI_TERZE_PARTI}
+    return {per_fonte[v["source"]] for v in (voci or []) if v.get("source") in per_fonte}
+
+
+def _provenienze_manifest(manifest: dict, provenienze_extra) -> None:
+    """Ricalcola third_party_attributions unendo le provenienze gia'
+    presenti (percorso legacy) con quelle delle righe shadow: la voce PDL
+    entra SOLO se un'etichetta di qualche riga dichiara davvero 'pdl'."""
+    chiavi = _chiavi_da_attribuzioni(manifest.get("third_party_attributions"))
+    manifest["third_party_attributions"] = attribuzioni_visibili(
+        chiavi | set(provenienze_extra or set()))
+
+
+def attribuzioni_visibili(provenienze: set[str]) -> list[dict]:
+    """Le voci di ATTRIBUZIONI_TERZE_PARTI per le fonti presenti nell'export:
+    la voce PDL entra nel manifest SOLO se l'export contiene campi di
+    provenienza PDL (come `size_range_source: 'pdl (free dataset)'`)."""
+    return [{k: v for k, v in voce.items() if not k.startswith("_")}
+            for voce in ATTRIBUZIONI_TERZE_PARTI if voce["_key"] in provenienze]
 
 _DESCR = "coalesce((SELECT v FROM unnest(ARRAY[raw->>'description', raw->>'content', raw->>'descriptionHtml', raw->>'descriptionPlain', raw->>'externalDescription', raw->>'jobDescription', raw->>'job_description', raw->>'Job_Description', raw->>'body', raw->>'content_html', raw->>'description_html', raw->>'descriptionBody', raw->>'text', raw->'_jobposting'->>'description', raw->>'ShortDescriptionStr']) v WHERE length(v) >= 80 LIMIT 1), '')"
 
@@ -560,24 +623,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
     return (n, percorso + ".indice.json.gz") if return_index else n
 
 
-def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None) -> int:
-    percorso, f = _apri("aziende-segnali" + ("-campione" if campione else ""))
-    if indice_path is None:
-        indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
-    archivio = carica_indice(indice_path)
-    n = 0
-    copertura: dict[str, int] = {}
-    join_campione = ""
-    parametri = ()
-    if campione:
-        coppie = sorted(key.split("\0", 1) for key in archivio)
-        join_campione = """
-              JOIN unnest(%s::text[], %s::text[]) AS richieste(platform_id, slug)
-                ON richieste.platform_id = ac.platform_id
-               AND richieste.slug = ac.slug"""
-        parametri = ([c[0] for c in coppie], [c[1] for c in coppie])
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        blocchi = _blocchi_keyset(conn, f"""
+AZIENDE_SELECT = """
             SELECT ac.platform_id, ac.slug, ac.company_name, ac.country,
                    ac.logo_domain, ac.logo_url, ac.job_count,
                    COALESCE(ac.employees_reg, ac.employees_wd,
@@ -601,10 +647,175 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
                    ad.founded, ad.hq_latitude, ad.hq_longitude,
                    ac.employees_reg, ac.employees_wd, ac.employees_site,
                    ac.employees_self, ac.industry_mix_share, ad.founded_da,
-                   ac.pdl_size, ac.id
+                   ac.pdl_size, ac.id,
+                   ac.country_source,
+                   CASE WHEN ac.industry_reg IS NOT NULL THEN ac.industry_reg
+                        WHEN ac.industry IS NOT NULL THEN ac.industry
+                        WHEN ac.industry_site IS NOT NULL THEN ac.industry_site
+                        ELSE ac.industry_mix END AS industry_senza_pdl,
+                   CASE WHEN ac.industry_reg IS NOT NULL THEN ac.reg_source
+                        WHEN ac.industry IS NOT NULL THEN 'wikidata'
+                        WHEN ac.industry_site IS NOT NULL THEN 'company_site'
+                        WHEN ac.industry_mix IS NOT NULL THEN 'job_mix' END
+                        AS industry_source_senza_pdl,
+                   reg.country AS reg_country
               FROM ats_companies ac{join_campione}
               LEFT JOIN company_domains cd ON cd.domain = ac.logo_domain
-              LEFT JOIN aziende_dettagli ad ON ad.company_id = ac.id""",
+              LEFT JOIN aziende_dettagli ad ON ad.company_id = ac.id
+              LEFT JOIN LATERAL (
+                  SELECT ar.country FROM aziende_registro ar
+                   WHERE ar.company_id = ac.id
+                   ORDER BY CASE ar.fonte WHEN 'gleif' THEN 0 ELSE 1 END,
+                            ar.fetched_at DESC
+                   LIMIT 1
+              ) reg ON true"""
+
+
+_I_COUNTRY = 3
+_I_LOGO_DOMAIN = 4
+_I_INDUSTRY = 8
+_I_INDUSTRY_SOURCE = 12
+_I_SITE_DOMAIN = 15
+_I_SIZE_RANGE = 18
+_I_SIZE_DA = 19
+_I_LOCATIONS = 20
+_I_HQ_PAESE = 22
+_I_HQ_DA = 28
+_I_FONDATA = 39
+_I_FONDATA_DA = 47
+_I_PDL_SIZE = 48
+_I_COMPANY_ID = 49
+_I_COUNTRY_SOURCE = 50
+_I_INDUSTRY_SENZA_PDL = 51
+_I_INDUSTRY_SOURCE_SENZA_PDL = 52
+_I_REG_COUNTRY = 53
+_N_COLONNE_AZIENDE = 54
+
+
+def _applica_cancello_pdl_legacy(r: list, cancello, *, company_id) -> bool:
+    """Strada 2: azzera sul record legacy i soli valori di provenienza PDL
+    quando la coppia `(golden_id, dominio)` del tenant NON e' nel piano
+    guardato (o il campo e' escluso dal piano/lista esclusioni). Ritorna True
+    se il tenant ha una coppia PDL guardata. Non tocca mai campi non-PDL."""
+    if cancello is None:
+        return True
+    decisione = cancello.per_tenant(
+        company_id, site_domain=r[_I_SITE_DOMAIN], logo_domain=r[_I_LOGO_DOMAIN])
+    paese_ats_da_pdl = (
+        str(r[_I_COUNTRY_SOURCE] or "").strip().casefold() == "pdl (free dataset)"
+    )
+    if not decisione.ammesso:
+        if paese_ats_da_pdl:
+            hq_da = r[_I_HQ_DA]
+            if r[_I_HQ_PAESE] is not None and r[_I_HQ_PAESE] == r[_I_COUNTRY] and hq_da:
+                sedi = r[_I_LOCATIONS]
+                da_offerte_pdl = (
+                    hq_da == "offerte" and (not sedi or not sedi[0].get("country"))
+                )
+                da_ripiego_reg_pdl = (
+                    not hq_da.startswith("offerte")
+                    and hq_da != "dominio (cctld)"
+                    and r[_I_REG_COUNTRY] is None
+                )
+                if da_offerte_pdl or da_ripiego_reg_pdl:
+                    r[_I_HQ_PAESE] = None
+            r[_I_COUNTRY] = None
+        if r[_I_INDUSTRY_SOURCE] == "pdl (free dataset)":
+            r[_I_INDUSTRY] = r[_I_INDUSTRY_SENZA_PDL]
+            r[_I_INDUSTRY_SOURCE] = r[_I_INDUSTRY_SOURCE_SENZA_PDL]
+        if r[_I_SIZE_DA] == "pdl (free dataset)":
+            r[_I_SIZE_RANGE] = None
+            r[_I_SIZE_DA] = None
+        r[_I_PDL_SIZE] = None
+        if r[_I_FONDATA_DA] and "pdl" in str(r[_I_FONDATA_DA]).casefold():
+            r[_I_FONDATA] = None
+            r[_I_FONDATA_DA] = None
+        return False
+    if decisione.fascia_pdl_esclusa:
+        if r[_I_SIZE_DA] == "pdl (free dataset)":
+            r[_I_SIZE_RANGE] = None
+            r[_I_SIZE_DA] = None
+        r[_I_PDL_SIZE] = None
+    return True
+
+
+def riga_azienda_da_record(r, canon: dict, cancello=None) -> tuple[dict, set[str]]:
+    """Costruisce il dizionario della riga `aziende-segnali` (e le fonti di
+    terzi dichiarate) da un record SQL e dall'aggregato offerte `canon`.
+    Con `cancello=None` riproduce byte-per-byte la logica storica."""
+    r = (list(r) if len(r) >= _N_COLONNE_AZIENDE
+         else list(r) + [None] * (_N_COLONNE_AZIENDE - len(r)))
+    pdl_ammesso = _applica_cancello_pdl_legacy(
+        r, cancello, company_id=r[_I_COMPANY_ID])
+    r[0], r[1] = canon["ats"], canon["company_slug"]
+    cime = canon["top_skills"]
+    tec = canon["technologies"]
+    (sito, lei, nome_da, size_range, size_da, sedi, n_sedi,
+     hq_paese, hq_stato, hq_citta, hq_via, hq_cap, hq_indirizzo,
+     hq_da, descr, descr_da, urls, keywords, dip_best, dip_scope,
+     legal_name, legal_form, legal_form_code, reg_id, fondata,
+     hq_lat, hq_lon, e_reg, e_wd, e_site, e_self) = r[15:46]
+    if dip_best is None and size_range is None:
+        dip_best, dip_da, dip_scope, size_range, size_da = dipendenti(
+            e_reg, e_site, e_self, e_wd, r[9], None, r[48])
+    else:
+        dip_da = next((fonte for fonte, numero in (("wikidata", e_wd), ("sito", e_site),
+                      ("registro", e_reg), ("dichiarato", e_self))
+                      if numero and int(numero) == dip_best), None)
+    provenienze = _provenienze_terze_parti(
+        size_da, r[12], r[47], dip_da, r[50] if pdl_ammesso else None)
+    hq = ({"country": hq_paese, "state": hq_stato, "city": hq_citta,
+           "street": hq_via, "zipcode": hq_cap, "full_address": hq_indirizzo,
+           "latitude": hq_lat, "longitude": hq_lon, "source": hq_da}
+          if hq_da else None)
+    dominio = normalizza_dominio(
+        (sito or "").lstrip("'") or r[4] or canon.get("domain"))
+    company = pulito(canon.get("company") or r[2])
+    country = canon.get("country") or r[3]
+    riga = {
+        "ats": canon["ats"], "company_slug": canon["company_slug"], "company": company,
+        "country": country, "domain": dominio, "logo": r[5],
+        "source_type": classifica(canon["ats"], canon["company_slug"]),
+        "active_jobs": canon["active_jobs"], "open_jobs_count": canon["active_jobs"],
+        "employees": dip_best,
+        "employees_scope": dip_scope, "employees_source": dip_da, "industry": r[8],
+        "employees_legal_entity": e_reg, "employees_legal_entity_band": r[9],
+        "employees_legal_entity_source": r[11], "industry_source": r[12],
+        "industry_mix_share": r[46], "founded_source": r[47], "legal_name": legal_name,
+        "legal_form": legal_form, "legal_form_code": legal_form_code,
+        "registration_id": reg_id, "founded": fondata,
+        "jobs_posted_30d": canon["jobs_posted_30d"],
+        "languages": canon["languages"], "top_skills": cime, "website": dominio, "lei": lei,
+        "company_name_source": nome_da, "size_range": size_range,
+        "size_range_source": size_da, "locations": list(sedi or []),
+        "n_locations": n_sedi, "headquarters": hq, "description": pulito(descr) or None,
+        "description_source": descr_da, "external_urls": list(urls or []),
+        "keywords": keywords, "technologies": tec,
+    }
+    return riga, provenienze
+
+
+def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None) -> int:
+    percorso, f = _apri("aziende-segnali" + ("-campione" if campione else ""))
+    if indice_path is None:
+        indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
+    archivio = carica_indice(indice_path)
+    n = 0
+    copertura: dict[str, int] = {}
+    provenienze_tp: set[str] = set()
+    join_campione = ""
+    parametri = ()
+    if campione:
+        coppie = sorted(key.split("\0", 1) for key in archivio)
+        join_campione = """
+              JOIN unnest(%s::text[], %s::text[]) AS richieste(platform_id, slug)
+                ON richieste.platform_id = ac.platform_id
+               AND richieste.slug = ac.slug"""
+        parametri = ([c[0] for c in coppie], [c[1] for c in coppie])
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        cancello = CancelloPdl.da_connessione(conn)
+        blocchi = _blocchi_keyset(
+            conn, AZIENDE_SELECT.format(join_campione=join_campione),
             "WHERE true", parametri, chiave="ac.id", indice_id=-1)
         arricchite = {}
         for blocco in blocchi:
@@ -614,68 +825,30 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
                     arricchite[key] = r
 
     for key, canon in archivio.items():
-        r = list(arricchite.get(key) or [None] * 50)
-        r[0], r[1] = canon["ats"], canon["company_slug"]
-        cime = canon["top_skills"]
-        tec = canon["technologies"]
-        (sito, lei, nome_da, size_range, size_da, sedi, n_sedi,
-         hq_paese, hq_stato, hq_citta, hq_via, hq_cap, hq_indirizzo,
-         hq_da, descr, descr_da, urls, keywords, dip_best, dip_scope,
-         legal_name, legal_form, legal_form_code, reg_id, fondata,
-         hq_lat, hq_lon, e_reg, e_wd, e_site, e_self) = r[15:46]
-        if dip_best is None and size_range is None:
-            dip_best, dip_da, dip_scope, size_range, size_da = dipendenti(
-                e_reg, e_site, e_self, e_wd, r[9], None, r[48])
-        else:
-            dip_da = next((fonte for fonte, numero in (("wikidata", e_wd), ("sito", e_site),
-                          ("registro", e_reg), ("dichiarato", e_self))
-                          if numero and int(numero) == dip_best), None)
-        hq = ({"country": hq_paese, "state": hq_stato, "city": hq_citta,
-               "street": hq_via, "zipcode": hq_cap, "full_address": hq_indirizzo,
-               "latitude": hq_lat, "longitude": hq_lon, "source": hq_da}
-              if hq_da else None)
-        dominio = normalizza_dominio(
-            (sito or "").lstrip("'") or r[4] or canon.get("domain"))
-        company = pulito(canon.get("company") or r[2])
-        country = canon.get("country") or r[3]
-        f.write(_riga(
-            ats=canon["ats"], company_slug=canon["company_slug"], company=company,
-            country=country, domain=dominio, logo=r[5],
-            source_type=classifica(canon["ats"], canon["company_slug"]),
-            active_jobs=canon["active_jobs"], open_jobs_count=canon["active_jobs"],
-            employees=dip_best,
-            employees_scope=dip_scope, employees_source=dip_da, industry=r[8],
-            employees_legal_entity=e_reg, employees_legal_entity_band=r[9],
-            employees_legal_entity_source=r[11], industry_source=r[12],
-            industry_mix_share=r[46], founded_source=r[47], legal_name=legal_name,
-            legal_form=legal_form, legal_form_code=legal_form_code,
-            registration_id=reg_id, founded=fondata,
-            jobs_posted_30d=canon["jobs_posted_30d"],
-            languages=canon["languages"], top_skills=cime, website=dominio, lei=lei,
-            company_name_source=nome_da, size_range=size_range,
-            size_range_source=size_da, locations=list(sedi or []),
-            n_locations=n_sedi, headquarters=hq, description=pulito(descr) or None,
-            description_source=descr_da, external_urls=list(urls or []),
-            keywords=keywords, technologies=tec))
+        r = arricchite.get(key) or [None] * 54
+        sito = r[15] if len(r) > 15 else None
+        riga, provenienze_riga = riga_azienda_da_record(r, canon, cancello=cancello)
+        provenienze_tp |= provenienze_riga
+        f.write(_riga(**riga))
         n += 1
-        copertura["country"] = copertura.get("country", 0) + (country is not None)
-        copertura["domain"] = copertura.get("domain", 0) + bool(dominio)
+        copertura["country"] = copertura.get("country", 0) + (riga["country"] is not None)
+        copertura["domain"] = copertura.get("domain", 0) + bool(riga["domain"])
         copertura["website"] = copertura.get("website", 0) + bool(sito)
-        copertura["industry"] = copertura.get("industry", 0) + bool(r[8])
-        copertura["size_range"] = copertura.get("size_range", 0) + bool(size_range)
-        copertura["employees"] = copertura.get("employees", 0) + (dip_best is not None)
-        copertura["legal_name"] = copertura.get("legal_name", 0) + bool(legal_name)
-        copertura["legal_form"] = copertura.get("legal_form", 0) + bool(legal_form)
-        copertura["registration_id"] = copertura.get("registration_id", 0) + bool(reg_id)
-        copertura["founded"] = copertura.get("founded", 0) + bool(fondata)
-        copertura["headquarters"] = copertura.get("headquarters", 0) + bool(hq)
-        copertura["description"] = copertura.get("description", 0) + bool(pulito(descr))
-        copertura["technologies"] = copertura.get("technologies", 0) + bool(tec)
-        copertura["top_skills"] = copertura.get("top_skills", 0) + bool(cime)
-        copertura["locations"] = copertura.get("locations", 0) + bool(sedi)
-        copertura["external_urls"] = copertura.get("external_urls", 0) + bool(urls)
-        copertura["lei"] = copertura.get("lei", 0) + bool(lei)
-        copertura["languages"] = copertura.get("languages", 0) + bool(canon["languages"])
+        copertura["industry"] = copertura.get("industry", 0) + bool(riga["industry"])
+        copertura["size_range"] = copertura.get("size_range", 0) + bool(riga["size_range"])
+        copertura["employees"] = copertura.get("employees", 0) + (riga["employees"] is not None)
+        copertura["legal_name"] = copertura.get("legal_name", 0) + bool(riga["legal_name"])
+        copertura["legal_form"] = copertura.get("legal_form", 0) + bool(riga["legal_form"])
+        copertura["registration_id"] = copertura.get("registration_id", 0) + bool(riga["registration_id"])
+        copertura["founded"] = copertura.get("founded", 0) + bool(riga["founded"])
+        copertura["headquarters"] = copertura.get("headquarters", 0) + bool(riga["headquarters"])
+        copertura["description"] = copertura.get("description", 0) + bool(riga["description"])
+        copertura["technologies"] = copertura.get("technologies", 0) + bool(riga["technologies"])
+        copertura["top_skills"] = copertura.get("top_skills", 0) + bool(riga["top_skills"])
+        copertura["locations"] = copertura.get("locations", 0) + bool(riga["locations"])
+        copertura["external_urls"] = copertura.get("external_urls", 0) + bool(riga["external_urls"])
+        copertura["lei"] = copertura.get("lei", 0) + bool(riga["lei"])
+        copertura["languages"] = copertura.get("languages", 0) + bool(riga["languages"])
     _chiudi(percorso, f, n)
     nome_manifest = f"{CARTELLA}/manifest-campione.json" if campione else f"{CARTELLA}/manifest-ultimo.json"
     try:
@@ -687,6 +860,9 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
                                         for k, v in copertura.items()}
+    # le attribuzioni delle fonti aperte di terzi presenti nell'export
+    # (voce PDL solo se l'export dichiara davvero campi di provenienza PDL)
+    manifest["third_party_attributions"] = attribuzioni_visibili(provenienze_tp)
     with open(nome_manifest + ".tmp", "w") as mf:
         json.dump(manifest, mf, indent=1, default=str)
     os.replace(nome_manifest + ".tmp", nome_manifest)
@@ -695,15 +871,15 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     return n
 
 
-def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict]:
+def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict, set]:
     suffisso = "-campione" if campione else ""
     legacy_path = _ultimo_file(CARTELLA, "aziende-segnali" + suffisso)
     if not legacy_path:
-        return {}, {}, {}
+        return {}, {}, {}, set()
     with psycopg.connect(dsn, autocommit=True) as conn:
         projection = build_shadow_projection(conn, legacy_path)
     if projection is None:
-        return {}, {}, {}
+        return {}, {}, {}, set()
     names = {}
     for key, prefix in (("golden_companies", "aziende-golden"),
                         ("aliases", "aziende-aliases")):
@@ -713,7 +889,8 @@ def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, 
         count = len(projection["golden" if key == "golden_companies" else "aliases"])
         _chiudi(percorso, output, count)
         names[key] = os.path.basename(percorso)
-    return names, projection["summary"], projection["coverage_shadow"]
+    return (names, projection["summary"], projection["coverage_shadow"],
+            projection.get("provenienze_tp") or set())
 
 
 def companies_only(dsn: str, rebaseline_coverage=(),
@@ -747,13 +924,14 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             scrivi_indice(index_path, indice)
             del indice
         n_aziende = aziende(dsn, indice_path=index_path)
-        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn)
+        extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn)
         extra_files["job_index"] = index_path
         with open(os.path.join(staging, "manifest-ultimo.json")) as source:
             manifest = json.load(source)
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
+            _provenienze_manifest(manifest, provenienze_shadow)
         companies_path = _ultimo_file(staging, "aziende-segnali")
         pubblica_generazione(
             staging, radice, manifest, jobs_name, os.path.basename(companies_path),
@@ -776,7 +954,7 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         CARTELLA = staging
         n_jobs, indice_path = attive(dsn, campione, return_index=True)
         n_aziende = aziende(dsn, campione, indice_path=indice_path)
-        extra_files, shadow_summary, coverage_shadow = proiezione_shadow(dsn, campione)
+        extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn, campione)
         extra_files["job_index"] = os.path.basename(indice_path)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
@@ -784,6 +962,7 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
+            _provenienze_manifest(manifest, provenienze_shadow)
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
         pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),

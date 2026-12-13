@@ -31,10 +31,11 @@ from .company_claims import (
     claims_from_ats,
     claims_from_bilanci,
     claims_from_gleif,
-    claims_from_pdl,
     claims_from_registry,
     claims_from_wikidata,
     create_domain_lookup,
+    e_specchio_pdl_company_domains,
+    integra_pdl_merge_nel_build,
     integra_wikidata_merge_nel_build,
     iter_snapshot_rows,
     load_pdl_parquet,
@@ -49,6 +50,7 @@ from .company_resolution import (
     subjects_from_ats_rows,
 )
 from .company_sync import sync_build
+from .pdl_gate import QUERY_CANDIDATI, CancelloPdl
 
 COVERAGE_FIELDS = (
     "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
@@ -61,8 +63,9 @@ _EMPTY_WRITES = {
 EXPORT_QUERIES = {
     "ats_companies": """
         SELECT id AS company_id, platform_id, slug, company_name, site_domain,
-               logo_domain, country, industry, employees_wd, pdl_founded,
-               pdl_linkedin_url AS linkedin_url, logo_url, lei, employees_site,
+               logo_domain, country, country_source, industry, employees_wd, pdl_founded,
+               pdl_linkedin_url AS linkedin_url, pdl_linkedin_url, pdl_country,
+               logo_url, lei, employees_site,
                industry_site, site_description, source_type,
                COALESCE(dettagli_at, last_fetch_at, created_at) AS observed_at
           FROM ats_companies
@@ -207,27 +210,35 @@ def extract_postgres_to_disk(
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
     paths = {}
-    with psycopg.connect(ats_dsn) as conn, conn.cursor() as cur:
+    with psycopg.connect(ats_dsn, options="-c default_transaction_read_only=on") as conn, \
+            conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.wikidata_merge_values')")
         has_wikidata_merge = cur.fetchone()[0] is not None
+        cur.execute("SELECT to_regclass('public.pdl_match_candidates')")
+        has_pdl_merge = cur.fetchone()[0] is not None
         queries = dict(EXPORT_QUERIES)
         if has_wikidata_merge:
             queries["wikidata_merge_values"] = WIKIDATA_MERGE_EXPORT_QUERY
+        if has_pdl_merge:
+            queries["pdl_match_candidates"] = QUERY_CANDIDATI
         for name, query in queries.items():
             if name == "ats_companies" and limit_tenants is not None:
                 query = f"{query} ORDER BY id LIMIT {limit_tenants}"
             path = target / f"{name}.csv"
             _copy_query(cur, query, path)
             paths[name] = str(path)
+        conn.rollback()
     return paths
 
 
-def _joined_rows(con, path: str, domain_sql: str, *, where: str = ""):
+def _joined_rows(con, path: str, domain_sql: str, *, where: str = "",
+                 extra_select: str = "", extra_join: str = ""):
     sql = f"""
         SELECT source.*, lookup.domain_key AS _domain_key,
-               lookup.evidence AS _domain_evidence
+               lookup.evidence AS _domain_evidence{extra_select}
           FROM {_csv(path)} AS source
           LEFT JOIN domain_lookup AS lookup ON lookup.raw_domain = {domain_sql}
+          {extra_join}
           {where}
     """
     cursor = con.cursor().execute(sql)
@@ -240,7 +251,7 @@ def _joined_rows(con, path: str, domain_sql: str, *, where: str = ""):
             yield dict(zip(names, row, strict=True))
 
 
-def _company_domain_inputs(rows):
+def _company_domain_inputs(rows, *, cancello: CancelloPdl | None = None):
     subjects = []
     claims = []
     for row in rows:
@@ -259,10 +270,13 @@ def _company_domain_inputs(rows):
             merge_allowed=bool(key), entity_kind="company" if key else "platform",
             evidence={"source": row.get("source"), **evidence},
         ))
+        nome_pdl, paese_pdl = (
+            e_specchio_pdl_company_domains(row) if cancello is not None else (False, False)
+        )
         for attribute, value in (
             ("primary_domain", key.removeprefix("domain:") if key else None),
-            ("trade_name", row.get("company_name")),
-            ("hq_country", row.get("country")),
+            ("trade_name", None if nome_pdl else row.get("company_name")),
+            ("hq_country", None if paese_pdl else row.get("country")),
             ("lei", row.get("lei")),
         ):
             if value is None:
@@ -362,20 +376,31 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
             subject, registries=tuple(registries_by_company.get(str(row["company_id"]), ())),
         ))
 
+    gate_path = paths.get("pdl_match_candidates")
+    cancello = CancelloPdl.da_righe(
+        list(iter_snapshot_rows(con, gate_path)) if gate_path else [],
+        presente=gate_path is not None,
+    )
     linked_domain = "lookup.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
     linked_lei = "source.lei IN (SELECT lei FROM ats_norm WHERE lei IS NOT NULL)"
     domain_where = f"WHERE ({linked_domain}) OR ({linked_lei})" if scope == "ats-linked" else ""
     domain_rows = _joined_rows(
         con, paths["company_domains"], "source.domain", where=domain_where,
+        extra_select=", pdl.nome AS _pdl_nome, pdl.paese AS _pdl_paese",
+        extra_join=(
+            f"LEFT JOIN {_csv(paths['aziende_pdl'])} pdl "
+            "ON pdl.dominio = replace(lookup.domain_key, 'domain:', '')"
+        ),
     )
-    domain_subjects, domain_claims = _company_domain_inputs(domain_rows)
+    domain_subjects, domain_claims = _company_domain_inputs(domain_rows, cancello=cancello)
     subjects.extend(domain_subjects)
 
     ats_rows = _joined_rows(
         con, paths["ats_companies"], "COALESCE(source.site_domain, source.logo_domain)",
     )
     claims_count = stream_claims_to_duckdb(
-        con, ats_rows, lambda batch: claims_from_ats(batch, "postgres:ats_companies"),
+        con, ats_rows,
+        lambda batch: claims_from_ats(batch, "postgres:ats_companies", cancello=cancello),
         "company_claims",
     )
     claims_count += append_claims_to_duckdb(con, domain_claims, "company_claims")
@@ -412,21 +437,20 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
         lambda batch: claims_from_bilanci(batch, "postgres:bilanci"),
         "company_claims", create=False,
     )
-    pdl_where = f"WHERE {linked_domain}" if scope == "ats-linked" else ""
-    pdl_rows = _joined_rows(con, paths["aziende_pdl"], "source.dominio", where=pdl_where)
-    claims_count += stream_claims_to_duckdb(
-        con, pdl_rows, lambda batch: claims_from_pdl(batch, "postgres:aziende_pdl"),
-        "company_claims", create=False,
-    )
     if pdl_parquet:
         claims_count += load_pdl_parquet(
             con, pdl_parquet, snapshot=pdl_parquet,
             target_domains_table="target_domains" if scope == "ats-linked" else None,
             output_table="company_claims", create_output=False,
+            cancello=cancello,
         )
 
+    pdl_where = f"WHERE {linked_domain}" if scope == "ats-linked" else ""
     extra_sources = {
-        "pdl": _joined_rows(con, paths["aziende_pdl"], "source.dominio", where=pdl_where),
+        "pdl": (
+            row for row in _joined_rows(con, paths["aziende_pdl"], "source.dominio", where=pdl_where)
+            if cancello is not None and row.get("dominio") in cancello.domini_ammessi
+        ),
         "wikidata": _joined_rows(
             con, paths["organizations"], "source.website", where=wikidata_where,
         ),
@@ -446,6 +470,7 @@ def _build_data(con, paths: dict[str, str], scope: str, pdl_parquet: str | None)
         "vendibili_iter": lambda: iter_snapshot_rows(con, paths["aziende_vendibili"]),
         "dettagli_iter": lambda: iter_snapshot_rows(con, paths["aziende_dettagli"]),
         "paths": paths,
+        "pdl_gate": cancello.riepilogo(),
     }
 
 
@@ -527,7 +552,8 @@ def _diff(rows, projection: str, field_map: dict[str, str], members, golden):
 
 def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None,
                 scope: str, duckdb_settings: dict[str, Any],
-                wikidata_merge: dict[str, Any] | None = None):
+                wikidata_merge: dict[str, Any] | None = None,
+                pdl_merge: dict[str, Any] | None = None):
     golden = list(build.golden)
     active = [row for row in golden if row["status"] == "active"]
     quarantined = [row for row in golden if row["status"] == "quarantined"]
@@ -558,6 +584,10 @@ def make_report(build, data, *, dry_run: bool, writes, pdl_parquet: str | None,
         "claims_by_source": data["source_claims"],
         "pdl_parquet": pdl_parquet, "scope": scope,
     }
+    if data.get("pdl_gate") is not None:
+        ingresso["pdl_gate"] = data["pdl_gate"]
+    if pdl_merge is not None:
+        ingresso["pdl_merge"] = pdl_merge
     if wikidata_merge is not None:
         ingresso["wikidata_merge"] = wikidata_merge
     return {
@@ -637,29 +667,39 @@ def run_shadow_python(
             data = _build_data(con, paths, scope, pdl_parquet)
             resolution = resolve_subjects(data["subjects"])
             wikidata_merge_stats = None
+            pdl_merge_stats = None
+            extra_keys: dict[str, tuple[str, ...]] = {}
             if "wikidata_merge_values" in paths:
-                extra_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
+                wd_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
                     con, paths["wikidata_merge_values"], resolution.entities,
                 )
-                if extra_keys:
-                    resolution = replace(
-                        resolution,
-                        entities=tuple(
-                            replace(
-                                e,
-                                entity_keys=e.entity_keys + extra_keys[str(e.golden_id)],
-                            )
-                            if str(e.golden_id) in extra_keys else e
-                            for e in resolution.entities
-                        ),
-                    )
-                data["claims_count"] = con.execute(
-                    "SELECT count(*) FROM company_claims"
-                ).fetchone()[0]
-                data["source_claims"] = dict(con.execute(
-                    "SELECT source, count(*) FROM company_claims "
-                    "GROUP BY source ORDER BY source"
-                ).fetchall())
+                for gid, keys in wd_keys.items():
+                    extra_keys[gid] = extra_keys.get(gid, ()) + keys
+            pdl_keys, pdl_merge_stats = integra_pdl_merge_nel_build(
+                con, paths.get("pdl_match_candidates"), paths["aziende_pdl"],
+                resolution.entities,
+            )
+            for gid, keys in pdl_keys.items():
+                extra_keys[gid] = extra_keys.get(gid, ()) + keys
+            if extra_keys:
+                resolution = replace(
+                    resolution,
+                    entities=tuple(
+                        replace(
+                            e,
+                            entity_keys=e.entity_keys + extra_keys[str(e.golden_id)],
+                        )
+                        if str(e.golden_id) in extra_keys else e
+                        for e in resolution.entities
+                    ),
+                )
+            data["claims_count"] = con.execute(
+                "SELECT count(*) FROM company_claims"
+            ).fetchone()[0]
+            data["source_claims"] = dict(con.execute(
+                "SELECT source, count(*) FROM company_claims "
+                "GROUP BY source ORDER BY source"
+            ).fetchall())
             build = GoldenBuilder(con).build(
                 [], resolution, claims_table="company_claims",
             )
@@ -667,7 +707,7 @@ def run_shadow_python(
             report = make_report(
                 build, data, dry_run=dry_run, writes=_EMPTY_WRITES,
                 pdl_parquet=pdl_parquet, scope=scope, duckdb_settings=settings,
-                wikidata_merge=wikidata_merge_stats,
+                wikidata_merge=wikidata_merge_stats, pdl_merge=pdl_merge_stats,
             )
         writes = _EMPTY_WRITES
         if not dry_run:

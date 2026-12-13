@@ -9,14 +9,101 @@ from typing import Any
 _GOLDEN_FIELDS = (
     "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
     "headcount", "size_range", "founded_date", "description", "linkedin_url",
-    "lei", "logo_url", "content_hash",
+    "lei", "logo_url", "content_hash", "lineage",
 )
+
+# Campi copiati dal Golden nella riga export (shadow). Valore e fonte
+# vengono scritti nello STESSO passo da `applica_campi_golden` (decisione 4,
+# 13/12/2026): prima il loop copiava i valori senza toccare le etichette
+# *_source, etichettando come 'pdl' valori Wikidata e viceversa.
+_CAMPI_COPIATI = (
+    "trade_name", "legal_name", "primary_domain", "hq_country",
+    "size_range", "linkedin_url", "lei", "logo_url",
+)
+# Il formato riga export ha uno slot di provenienza solo per alcuni campi:
+# trade_name -> company_name_source, size_range -> size_range_source,
+# linkedin_url -> linkedin_url_source, hq_country -> hq_country_source
+# (CHIAVI NUOVE, additive: nell'API i campi si aggiungono, non si tolgono
+# ne' si rinominano).
+_SLOT_FONTE = {
+    "trade_name": "company_name_source",
+    "size_range": "size_range_source",
+    "linkedin_url": "linkedin_url_source",
+    "hq_country": "hq_country_source",
+}
+_FONTI_TERZE = ("pdl", "wikidata", "gleif")
+
+
+def fonte_label(fonte: Any) -> str | None:
+    """L'etichetta di export per una fonte del lineage Golden: 'pdl' diventa
+    'pdl (free dataset)' (la dicitura delle etichette legacy), le altre
+    restano il nome della fonte."""
+    if fonte is None or not str(fonte).strip():
+        return None
+    fonte = str(fonte).strip()
+    return "pdl (free dataset)" if fonte == "pdl" else fonte
+
+
+def campo_golden_con_fonte(golden: dict[str, Any], lineage: dict[str, Any],
+                           field: str) -> tuple[Any, str | None]:
+    """La coppia (valore, fonte) di un campo copiato dal Golden, letta in
+    un solo posto: valore ed etichetta non possono disallinearsi."""
+    voce = (lineage or {}).get(field)
+    fonte = fonte_label(voce.get("source")) if isinstance(voce, dict) else None
+    return golden.get(field), fonte
+
+
+def applica_campi_golden(row: dict[str, Any], golden: dict[str, Any],
+                         lineage: dict[str, Any]) -> list[str]:
+    """Copia i campi del Golden nella riga export; per ogni campo con uno
+    slot di provenienza nel formato riga scrive anche l'etichetta, nello
+    stesso passo (azzerrandola se il valore Golden e' NULL, cosi' un campo
+    svuotato dal cancello non conserva un'etichetta PDL stantia). Ritorna le
+    etichette scritte (alimentano il calcolo delle attribuzioni di terzi
+    anche sulle righe shadow)."""
+    scritte = []
+    for field in _CAMPI_COPIATI:
+        valore, fonte = campo_golden_con_fonte(golden, lineage, field)
+        row[field] = valore
+        slot = _SLOT_FONTE.get(field)
+        if slot and (fonte is not None or valore is None):
+            row[slot] = fonte
+            if fonte is not None:
+                scritte.append(fonte)
+    return scritte
+
+
+def provenienze_terze_parti(*fonti) -> set[str]:
+    """Le fonti aperte di terzi presenti in etichette di provenienza: si
+    guardano le etichette *_source, mai i valori dei campi."""
+    testo = " ".join(str(f).casefold() for f in fonti if f)
+    return {k for k in _FONTI_TERZE if k in testo}
+
+
+def provenienze_da_riga(row: dict[str, Any]) -> set[str]:
+    """Le fonti di terzi dichiarate da una riga export: tutte le etichette
+    che terminano in '_source' (company_name_source, size_range_source,
+    industry_source, founded_source, employees_source, linkedin_url_source,
+    ...)."""
+    return provenienze_terze_parti(
+        *(v for k, v in row.items() if str(k).endswith("_source")))
 
 
 def _legacy_rows(path: str) -> dict[tuple[str, str], dict[str, Any]]:
     with gzip.open(path, "rt", encoding="utf-8") as source:
         rows = [json.loads(line) for line in source]
     return {(row["ats"], row["company_slug"]): row for row in rows}
+
+
+def _lineage(golden: dict[str, Any]) -> dict[str, Any]:
+    """Il lineage Golden (jsonb) come dizionario; {} se assente o malformato."""
+    grezzo = golden.get("lineage")
+    if isinstance(grezzo, dict):
+        return grezzo
+    try:
+        return json.loads(grezzo or "{}")
+    except (TypeError, ValueError):
+        return {}
 
 
 def _minimal_row(tenant: dict[str, Any], golden: dict[str, Any]) -> dict[str, Any]:
@@ -51,11 +138,14 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         return None
     if conn.execute("SELECT count(*) FROM companies_golden").fetchone()[0] == 0:
         return None
+    colonne_golden = ", ".join(
+        "g.lineage::text AS lineage" if field == "lineage" else f"g.{field}"
+        for field in _GOLDEN_FIELDS)
     rows = conn.execute(f"""
         SELECT a.id::text AS ats_company_id,a.platform_id AS ats,a.slug AS company_slug,
                a.company_name,m.link_status,o.status AS original_status,
                o.golden_id AS original_golden_id,g.golden_id AS golden_id,
-               {', '.join('g.' + field for field in _GOLDEN_FIELDS)}
+               {colonne_golden}
           FROM company_entity_members m
           JOIN ats_companies a ON a.id=m.ats_company_id
           JOIN companies_golden o ON o.golden_id=m.golden_id
@@ -129,11 +219,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         row["open_jobs_count"] = int(golden_job_counts.get(golden_id, 0))
         row["active_jobs"] = row["open_jobs_count"]
         golden = primary["golden"]
-        for field in (
-            "trade_name", "legal_name", "primary_domain", "hq_country",
-            "size_range", "linkedin_url", "lei", "logo_url",
-        ):
-            row[field] = golden.get(field)
+        applica_campi_golden(row, golden, _lineage(golden))
         golden_rows.append(row)
         for member in members:
             covered.add((member["ats"], member["company_slug"]))
@@ -170,6 +256,9 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     legacy_rows_list = list(legacy.values())
     legacy_coverage = _coverage(legacy_rows_list)
     shadow_coverage = _coverage(golden_rows)
+    provenienze_tp: set[str] = set()
+    for riga in golden_rows:
+        provenienze_tp |= provenienze_da_riga(riga)
     summary = {
         "rows_legacy": len(legacy_rows_list), "rows_shadow": len(golden_rows),
         "multi_tenant": multi_tenant,
@@ -186,4 +275,5 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     return {
         "golden": golden_rows, "aliases": aliases, "summary": summary,
         "coverage_shadow": shadow_coverage,
+        "provenienze_tp": provenienze_tp,
     }

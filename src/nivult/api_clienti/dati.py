@@ -1719,15 +1719,31 @@ def copertura() -> dict:
 
     Forma: {campo: pct} per le offerte, piu' la chiave "aziende" col
     fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
-    nemmeno leggendo un DuckDB generato prima della loro rimozione."""
+    nemmeno leggendo un DuckDB generato prima della loro rimozione. Chiave
+    nuova (Sprint 2): "third_party_attributions", le licenze delle fonti
+    aperte di terzi presenti nell'export (voce PDL solo se l'export dichiara
+    campi di provenienza PDL, licenza CC BY 4.0)."""
     mode = company_source()
     if mode == "shadow":
-        return _copertura(_shadow_table("copertura_shadow"))
-    legacy = _copertura()
-    if mode == "compare":
-        _compare_shadow("coverage", legacy, lambda cursor: _copertura(
-            _shadow_table("copertura_shadow", cursor), cursor))
-    return legacy
+        out = _copertura(_shadow_table("copertura_shadow"))
+    else:
+        out = _copertura()
+        if mode == "compare":
+            _compare_shadow("coverage", out, lambda cursor: _copertura(
+                _shadow_table("copertura_shadow", cursor), cursor))
+    # le attribuzioni delle fonti aperte di terzi viaggiano nella tabella
+    # meta (scritta da aggiorna.py dal manifest dell'export): CAMPO NUOVO
+    # dell'endpoint — si aggiunge ai fill-rate, le chiavi esistenti restano
+    try:
+        raw = _meta().get("third_party_attributions")
+    except Exception:                            # noqa: BLE001
+        raw = None
+    if raw:
+        try:
+            out["third_party_attributions"] = json.loads(raw)
+        except (TypeError, ValueError):
+            log.warning("third_party_attributions non e' JSON valido: %r", raw)
+    return out
 
 
 def stato_export() -> dict:

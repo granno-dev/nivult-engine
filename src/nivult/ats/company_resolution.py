@@ -191,6 +191,45 @@ def wikidata_merge_entity_links(
     return links, scarti
 
 
+PDL_MERGE_MARKER = "pdl:merge"
+PDL_MERGE_PREFIX = "pdl-merge:"
+
+
+def pdl_merge_entity_key(golden_id: object) -> str:
+    return f"{PDL_MERGE_PREFIX}{golden_id}"
+
+
+def pdl_merge_entity_links(
+    entities: Iterable[ResolvedEntity], rows: Iterable[Mapping[str, Any]],
+) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+    """Aggancia i valori PDL del piano guardato SOLO al golden_id accettato,
+    e solo se l'ancora `domain:<eTLD+1>` appartiene ancora a quell'entita'
+    attiva. Mai un join libero per dominio: se il Golden viene fuso/spezzato
+    (golden_id cambiato) o il dominio migra su un'altra entita', il claim
+    cade invece di finire su un'altra azienda."""
+    attive = {str(e.golden_id): e for e in entities if e.status == "active"}
+    links: list[tuple[str, str]] = []
+    scarti: list[dict[str, Any]] = []
+    for row in rows:
+        gid = str(row.get("golden_id") or "")
+        dominio = row.get("dominio")
+        ancora = row.get("ancora") or (
+            domain_key(dominio)[0] if dominio else None
+        )
+        entity = attive.get(gid)
+        if entity is None:
+            scarti.append({"golden_id": gid, "dominio": dominio, "motivo": "golden_non_attivo"})
+            continue
+        if not ancora or ancora not in entity.entity_keys:
+            scarti.append({
+                "golden_id": gid, "dominio": dominio, "motivo": "ancora_non_piu_sul_golden",
+                "ancora": ancora,
+            })
+            continue
+        links.append((pdl_merge_entity_key(gid), gid))
+    return links, scarti
+
+
 @dataclass(frozen=True, slots=True)
 class Subject:
     subject_key: str

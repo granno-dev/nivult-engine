@@ -17,11 +17,13 @@ from nivult.domain_guard import normalize_source_host
 
 from .company_claims import (
     NORMALIZATION_VERSION,
-    PDL_COLUMNS,
     SURVIVORSHIP,
     create_domain_lookup,
     default_verification,
+    integra_pdl_merge_nel_build,
     integra_wikidata_merge_nel_build,
+    iter_snapshot_rows,
+    load_pdl_parquet,
 )
 from .company_resolution import (
     Subject,
@@ -33,6 +35,7 @@ from .company_resolution import (
     subjects_from_ats_rows,
 )
 from .company_sync import sync_build_csv
+from .pdl_gate import CancelloPdl
 
 
 def _csv(path: str) -> str:
@@ -221,6 +224,7 @@ def _write_claims(
     values: list[tuple[str, str]],
     where: str = "TRUE",
     snapshot: str,
+    evidence_expr: str | None = None,
 ) -> None:
     values_sql = ", ".join(
         f"('{attribute}', CAST({expression} AS VARCHAR))" for attribute, expression in values
@@ -230,12 +234,23 @@ def _write_claims(
         else default_verification(source)
     )
     source_expr = source if source.startswith(("s.", "'")) else f"'{source}'"
+    extra_col = f", {evidence_expr} AS custom_evidence" if evidence_expr else ""
+    base_evidence_sql = """CASE
+                 WHEN attribute='headcount' THEN json_object('scope',
+                   CASE WHEN ? IN ('registry') THEN 'legal_entity'
+                        WHEN ? IN ('ats') THEN 'self_declared' ELSE 'group' END)
+                 WHEN attribute='founded_date' AND ?='pdl' THEN json_object('precision','year')
+                 ELSE json_object() END"""
+    evidence_sql = (
+        f"json_merge_patch({base_evidence_sql}, custom_evidence)"
+        if evidence_expr else base_evidence_sql
+    )
     con.execute(f"""
         INSERT INTO company_claims
         WITH expanded AS (
           SELECT {entity_expr} AS entity_key, {source_expr} AS source,
                  CAST({record_expr} AS VARCHAR) AS source_record_id,
-                 {observed_expr} AS observed_at, v.attribute, v.raw_value
+                 {observed_expr} AS observed_at, v.attribute, v.raw_value{extra_col}
             FROM {from_sql}
             CROSS JOIN LATERAL (VALUES {values_sql}) AS v(attribute, raw_value)
            WHERE {where}
@@ -277,12 +292,7 @@ def _write_claims(
                try_cast(observed_at AS TIMESTAMP) AS observed_at,
                current_timestamp AS ingested_at, ? AS normalization_version,
                sha256(concat('{{"type":',to_json(value_type),',"value":',value_json,'}}')) AS value_hash,
-               CASE
-                 WHEN attribute='headcount' THEN json_object('scope',
-                   CASE WHEN ? IN ('registry') THEN 'legal_entity'
-                        WHEN ? IN ('ats') THEN 'self_declared' ELSE 'group' END)
-                 WHEN attribute='founded_date' AND ?='pdl' THEN json_object('precision','year')
-                 ELSE json_object() END AS evidence
+               {evidence_sql} AS evidence
           FROM selected
     """, [family, snapshot, verification, NORMALIZATION_VERSION, family, family, source])
 
@@ -418,10 +428,40 @@ def _dichiara_scarti(report: dict[str, Any], scarti: dict[str, Any]) -> None:
     ingresso["registro_senza_id_per_fonte"] = dict(scarti["per_fonte"])
 
 
+def _leggi_cancello(con, paths: dict[str, str]) -> CancelloPdl:
+    gate_path = paths.get("pdl_match_candidates")
+    return CancelloPdl.da_righe(
+        list(iter_snapshot_rows(con, gate_path)) if gate_path else [],
+        presente=gate_path is not None,
+    )
+
+
+def _assicura_pdl_gate(con, paths: dict[str, str]) -> CancelloPdl:
+    """Crea `_pdl_gate_domini` (dominio eTLD+1 -> golden_id) nel DuckDB di
+    lavoro, usata dai rami SQL `ats` e `company_domains` per riconoscere e
+    staccare gli specchi PDL. Tabella normale (non TEMP) come `domain_lookup`:
+    i cursori figli di `con.cursor()` non vedono le TEMP della connessione
+    principale. Idempotente."""
+    cancello = _leggi_cancello(con, paths)
+    con.execute("CREATE TABLE IF NOT EXISTS _pdl_gate_domini (dom_norm VARCHAR PRIMARY KEY, golden_id VARCHAR)")
+    con.execute("DELETE FROM _pdl_gate_domini")
+    if cancello.ammessi:
+        con.executemany(
+            "INSERT INTO _pdl_gate_domini VALUES (?, ?)",
+            [(dom, gid) for gid, dom in sorted(cancello.ammessi)],
+        )
+    colonne_ats = {r[0] for r in con.execute("DESCRIBE src_ats_companies").fetchall()}
+    for col in ("country_source", "pdl_linkedin_url"):
+        if col not in colonne_ats:
+            con.execute(f"ALTER TABLE src_ats_companies ADD COLUMN {col} VARCHAR")
+    return cancello
+
+
 def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
     for name, path in paths.items():
         con.execute(f"CREATE TABLE src_{name} AS SELECT * FROM {_csv(path)}")
     _create_lookups(con, scope)
+    _assicura_pdl_gate(con, paths)
     if log:
         log("domains", con.execute("SELECT count(*) FROM domain_lookup").fetchone()[0])
     linked_domain = "d.domain_key IN (SELECT 'domain:' || domain FROM target_domains)"
@@ -431,6 +471,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
       src_ats_companies s
       LEFT JOIN domain_lookup d ON d.raw_domain=COALESCE(s.site_domain,s.logo_domain)
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+      LEFT JOIN _pdl_gate_domini pg ON pg.dom_norm = replace(d.domain_key, 'domain:', '')
     """
     ats_linkedin = _linkedin("s.linkedin_url")
     ats_entity = f"""
@@ -443,13 +484,31 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
     """
     ats_values = [
         ("primary_domain", "replace(d.domain_key,'domain:','')"),
-        ("trade_name", "s.company_name"), ("hq_country", "s.country"),
-        ("lei", "ln.lei"), ("linkedin_url", _linkedin("s.linkedin_url")),
+        ("trade_name", "s.company_name"),
+        ("hq_country", (
+            "CASE WHEN lower(trim(COALESCE(s.country_source,''))) = 'pdl (free dataset)' "
+            "THEN NULL ELSE s.country END"
+        )),
+        ("lei", "ln.lei"),
+        ("linkedin_url", _linkedin(
+            "CASE WHEN s.pdl_linkedin_url IS NOT NULL AND s.linkedin_url = s.pdl_linkedin_url "
+            "THEN NULL ELSE s.linkedin_url END")),
         ("logo_url", "s.logo_url"),
     ]
     _write_claims(con, source="ats", family="ats", from_sql=ats_from,
                   record_expr="s.company_id", entity_expr=ats_entity,
                   observed_expr="s.observed_at", values=ats_values, snapshot="postgres:ats_companies")
+    _write_claims(con, source="pdl", family="pdl", from_sql=ats_from,
+                  record_expr="'ats-mirror:' || s.company_id", entity_expr=ats_entity,
+                  observed_expr="s.observed_at", values=[("hq_country", "s.country")],
+                  where="pg.dom_norm IS NOT NULL AND lower(trim(COALESCE(s.country_source,''))) = 'pdl (free dataset)'",
+                  snapshot="postgres:ats_companies",
+                  evidence_expr=(
+                      "json_object('merge', 'pdl:merge', 'specchio_di', 'ats', "
+                      "'dominio', pg.dom_norm, "
+                      "'fonte', 'People Data Labs, Free Company Dataset, CC BY 4.0', "
+                      "'country_source', s.country_source)"
+                  ))
     _write_claims(con, source="site", family="site", from_sql=ats_from,
                   record_expr="s.company_id", entity_expr=ats_entity,
                   observed_expr="s.observed_at", values=[
@@ -461,29 +520,26 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
       src_company_domains s
       LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+      LEFT JOIN src_aziende_pdl p ON p.dominio = replace(d.domain_key, 'domain:', '')
     """
     _write_claims(con, source="company_domains", family="company_domains",
                   from_sql=domain_from, record_expr="s.domain_id",
                   entity_expr="COALESCE('lei:' || ln.lei, d.domain_key, 'company-domain:' || s.domain_id)",
                   observed_expr="COALESCE(s.checked_at,s.created_at)", values=[
                       ("primary_domain", "replace(d.domain_key,'domain:','')"),
-                      ("trade_name", "s.company_name"), ("hq_country", "s.country"),
+                      ("trade_name", (
+                          "CASE WHEN p.nome IS NOT NULL AND s.company_name IS NOT NULL "
+                          "AND lower(trim(s.company_name)) = lower(trim(p.nome)) "
+                          "THEN NULL ELSE s.company_name END"
+                      )),
+                      ("hq_country", (
+                          "CASE WHEN p.paese IS NOT NULL AND s.country IS NOT NULL "
+                          "AND upper(trim(s.country)) = upper(trim(p.paese)) "
+                          "THEN NULL ELSE s.country END"
+                      )),
                       ("lei", "ln.lei"),
                   ], where=linked_scope, snapshot="postgres:company_domains")
 
-    pdl_from = "src_aziende_pdl s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio"
-    pdl_values = [
-        ("primary_domain", "replace(d.domain_key,'domain:','')"),
-        ("trade_name", "s.nome"), ("founded_date", "s.fondata"),
-        ("size_range", "s.fascia"), ("hq_city", "s.localita"),
-        ("hq_region", "s.regione"), ("hq_country", "COALESCE(s.paese,s.paese_nome)"),
-        ("industry", "s.settore"), ("linkedin_url", _linkedin("s.linkedin_url")),
-    ]
-    _write_claims(con, source="pdl", family="pdl", from_sql=pdl_from,
-                  record_expr="s.id", entity_expr="COALESCE(d.domain_key,'pdl:' || s.id)",
-                  observed_expr="s.observed_at", values=pdl_values,
-                  where=linked_domain if scope == "ats-linked" else "TRUE",
-                  snapshot="postgres:aziende_pdl")
     wiki_from = "src_organizations s LEFT JOIN domain_lookup d ON d.raw_domain=s.website"
     _write_claims(con, source="wikidata", family="wikidata", from_sql=wiki_from,
                   record_expr="s.wikidata_qid",
@@ -542,37 +598,11 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
     return registro_senza_id
 
 
-def _create_parquet_claims(con, path: str, scope: str) -> None:
-    available = {
-        row[0] for row in con.execute(
-            "DESCRIBE SELECT * FROM read_parquet(?) LIMIT 0", [path]
-        ).fetchall()
-    }
-    columns = [column for column in PDL_COLUMNS if column in available]
-    if "paese" not in columns and "paese_nome" not in columns:
-        columns.append("paese_nome")
-    where = "dominio IN (SELECT domain FROM target_domains)" if scope == "ats-linked" else "TRUE"
-    con.execute(f"""
-        CREATE TABLE src_pdl_parquet AS
-        SELECT {', '.join(columns)} FROM read_parquet(?) WHERE {where}
-    """, [path])
-    if "observed_at" not in available:
-        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN observed_at VARCHAR")
-    if "paese" not in available:
-        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN paese VARCHAR")
-    if "paese_nome" not in available:
-        con.execute("ALTER TABLE src_pdl_parquet ADD COLUMN paese_nome VARCHAR")
-    pdl_from = "src_pdl_parquet s LEFT JOIN domain_lookup d ON d.raw_domain=s.dominio"
-    values = [
-        ("primary_domain", "replace(d.domain_key,'domain:','')"),
-        ("trade_name", "s.nome"), ("founded_date", "s.fondata"),
-        ("size_range", "s.fascia"), ("hq_city", "s.localita"),
-        ("hq_region", "s.regione"), ("hq_country", "COALESCE(s.paese,s.paese_nome)"),
-        ("industry", "s.settore"), ("linkedin_url", _linkedin("s.linkedin_url")),
-    ]
-    _write_claims(con, source="pdl", family="pdl", from_sql=pdl_from,
-                  record_expr="s.id", entity_expr="COALESCE(d.domain_key,'pdl:' || s.id)",
-                  observed_expr="s.observed_at", values=values, snapshot=path)
+def _create_parquet_claims(con, path: str, scope: str, cancello: CancelloPdl) -> None:
+    load_pdl_parquet(
+        con, path, snapshot=path, output_table="company_claims",
+        create_output=False, cancello=cancello,
+    )
 
 
 def _rows(con, sql: str, batch_size: int = 5000):
@@ -706,8 +736,17 @@ def _resolution(con, scope: str):
             "SELECT count(*) FROM duckdb_tables() WHERE table_name='src_pdl_parquet'"
         ).fetchone()[0]:
             pdl_tables.append("src_pdl_parquet")
+        gate_rel = (
+            "(SELECT dom_norm FROM _pdl_gate_domini)"
+            if con.execute(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name='_pdl_gate_domini'"
+            ).fetchone()[0]
+            else "(SELECT NULL::VARCHAR AS dom_norm WHERE false)"
+        )
         for table in pdl_tables:
-            for row in _rows(con, f"SELECT * FROM {table}"):
+            for row in _rows(
+                con, f"SELECT * FROM {table} WHERE dominio IN {gate_rel}"
+            ):
                 record = str(row["id"])
                 subjects.append(contextualize(Subject(
                     subject_key=f"pdl:{record}", domain=row.get("dominio"),
@@ -1184,7 +1223,7 @@ def run_outcore(
                 f"{scarti['per_fonte']} — build fermato PRIMA di pubblicare, "
                 "lo shadow precedente resta intatto")
         if pdl_parquet:
-            _create_parquet_claims(con, pdl_parquet, scope)
+            _create_parquet_claims(con, pdl_parquet, scope, _leggi_cancello(con, paths))
             if log:
                 log("claims", con.execute("SELECT count(*) FROM company_claims").fetchone()[0])
         claim_duplicates_removed = _dedupe_claims(con, log=log)
@@ -1192,12 +1231,20 @@ def run_outcore(
         if log:
             log("resolution", len(resolution.entities))
         wikidata_merge_stats = None
-        extra_entity_keys = None
+        extra_entity_keys: dict[str, tuple[str, ...]] = {}
         if "wikidata_merge_values" in paths:
-            extra_entity_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
+            wd_keys, wikidata_merge_stats = integra_wikidata_merge_nel_build(
                 con, paths["wikidata_merge_values"], resolution.entities,
             )
-        _insert_resolution(con, resolution, extra_entity_keys)
+            for gid, keys in wd_keys.items():
+                extra_entity_keys[gid] = extra_entity_keys.get(gid, ()) + keys
+        pdl_keys, pdl_merge_stats = integra_pdl_merge_nel_build(
+            con, paths.get("pdl_match_candidates"), paths["aziende_pdl"],
+            resolution.entities,
+        )
+        for gid, keys in pdl_keys.items():
+            extra_entity_keys[gid] = extra_entity_keys.get(gid, ()) + keys
+        _insert_resolution(con, resolution, extra_entity_keys or None)
         del resolution
         gc.collect()
         _create_golden(con, golden_batch_size=golden_batch_size)
@@ -1207,6 +1254,8 @@ def run_outcore(
         report = _report(con, scope, pdl_parquet, dry_run, settings, limit_tenants)
         report["input"]["claim_duplicates_removed"] = claim_duplicates_removed
         report["input"]["registro_senza_id"] = registro_senza_id
+        report["input"]["pdl_gate"] = _leggi_cancello(con, paths).riepilogo()
+        report["input"]["pdl_merge"] = pdl_merge_stats
         _dichiara_scarti(report, scarti)
         if wikidata_merge_stats is not None:
             report["input"]["wikidata_merge"] = wikidata_merge_stats
