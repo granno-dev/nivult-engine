@@ -59,6 +59,31 @@ PAUSA_CATENA = "/opt/nivult/pausa-catena-fino"
 DISCO_ROOT_MIN_LIBERO_GB = 40
 
 
+def _soglia_env(nome: str, default: float) -> float:
+    """Soglie tarabili via env con default nel codice; un valore malformato
+    non deve mai impedire alla sentinella di partire (vale il default)."""
+    try:
+        return float(os.environ.get(nome, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# BUILD SHADOW (13/12/2026): dal 09 al 12/12 il build e' caduto tre notti
+# di fila per una riga di registro senza identificativo e nessuno ha
+# chiamato. Fonte di verita': il report JSON — scritto atomicamente e SOLO
+# al successo (`--output` di company_shadow), quindi la sua mtime E'
+# l'istante dell'ultimo build riuscito. Lo stato dell'ultimo tentativo
+# (anche fallito) lo lascia ats-nightly.sh in company-shadow-stato.json e
+# il build precedente sopravvive in company-shadow-report-prev.json: in
+# questo modo freschezza, errore fermo e calo volumi si leggono senza
+# toccare il DB, dove una tabella di stato non esiste (e non serve).
+SHADOW_REPORT = "/opt/nivult/ats-nightly-state/company-shadow-report.json"
+SHADOW_REPORT_PREV = "/opt/nivult/ats-nightly-state/company-shadow-report-prev.json"
+SHADOW_STATO = "/opt/nivult/ats-nightly-state/company-shadow-stato.json"
+SHADOW_MAX_ETA_S = _soglia_env("NIVULT_SHADOW_MAX_ETA_H", 26) * 3600
+SHADOW_CALO_MAX_PCT = _soglia_env("NIVULT_SHADOW_CALO_MAX_PCT", 2.0)
+
+
 @dataclass
 class Condizione:
     chiave: str          # stabile: senza numeri
@@ -138,6 +163,127 @@ def _export_del_giorno(cartella: Path, oggi: str) -> Path | None:
         if _file_export_valido(cartella, candidato.name, oggi):
             return candidato
     return _file_export_valido(cartella, f"offerte-attive-{oggi}.jsonl.gz", oggi)
+
+
+# ── build company shadow: fresco, ultimo tentativo, volumi ─────────────
+
+def _shadow_report() -> tuple[dict, float] | None:
+    """Contenuto e mtime del report dell'ultimo build RIUSCITO (scritto
+    atomicamente, solo al successo)."""
+    try:
+        percorso = Path(SHADOW_REPORT)
+        dati = json.loads(percorso.read_text())
+        return dati, percorso.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+
+
+def _shadow_stato() -> dict | None:
+    try:
+        dati = json.loads(Path(SHADOW_STATO).read_text())
+        return dati if isinstance(dati, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _shadow_in_corso() -> bool:
+    return bool(subprocess.run(
+        ["pgrep", "-f", "nivult.ats.company_shadow"],
+        check=False, capture_output=True).stdout.strip())
+
+
+def _shadow_soppresso_da_pausa(pausa_attiva: float | None,
+                               stato: dict | None) -> bool:
+    """Come «giro notturno non partito»: durante la pausa catena niente
+    allarme, e neppure al PRIMO giro dopo — finche' dalla scadenza della
+    pausa non e' finito un tentativo, per al massimo SHADOW_MAX_ETA_S.
+    Così una pausa di un giro non urla per un build che semplicemente non
+    e' ancora tornato di notte; ma una pausa scaduta da giorni con il
+    nightly morto torna a suonare."""
+    if pausa_attiva is not None:
+        return True
+    try:
+        fino = float(Path(PAUSA_CATENA).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if not 0 <= time.time() - fino <= SHADOW_MAX_ETA_S:
+        return False
+    tentativo = (stato or {}).get("tentativo_at")
+    if not tentativo:
+        return True
+    try:
+        return datetime.fromisoformat(str(tentativo)).timestamp() < fino
+    except ValueError:
+        return True
+
+
+def _controlli_shadow(pausa: float | None) -> list[Condizione]:
+    out: list[Condizione] = []
+    report = _shadow_report()
+    stato = _shadow_stato()
+    # scarti di registro oltre soglia: lo dichiara il CAMPO del report — il
+    # build e' proseguito, le righe senza identificativo sono escluse, ma
+    # il buco e' dichiarato (circuit breaker, 13/12/2026). Vale anche con
+    # report vecchio: finche' il campo c'e', il buco non e' stato curato.
+    if report:
+        dati, quando = report
+        ingresso = dati.get("input") or {}
+        if ingresso.get("registro_senza_id_allarme"):
+            fonti = ingresso.get("registro_senza_id_per_fonte") or {}
+            top = ", ".join(f"{nome}={n}" for nome, n in
+                            sorted(fonti.items(), key=lambda kv: -kv[1])[:5]) or "-"
+            out.append(Condizione(
+                "scarti registro", "avviso", "scarti registro oltre soglia",
+                f"{ingresso.get('registro_senza_id')} righe senza identificativo su "
+                f"{ingresso.get('registro_candidati', '?')} candidate, top fonti: "
+                f"{top}; report del "
+                f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(quando))}"))
+    if _shadow_soppresso_da_pausa(pausa, stato) or _shadow_in_corso():
+        return out
+    # fresco: l'ultimo RIUSCITO non piu' vecchio della soglia
+    if report:
+        eta_h = (time.time() - report[1]) / 3600
+        if eta_h * 3600 > SHADOW_MAX_ETA_S:
+            out.append(Condizione(
+                "shadow build fermo", "avviso", "build shadow fermo",
+                f"l'ultimo build riuscito e' di {int(eta_h)}h fa (soglia "
+                f"{int(SHADOW_MAX_ETA_S // 3600)}h): fallisce da notti o il "
+                "giro non parte?"))
+    # l'ultimo tentativo e' finito in ERRORE dopo l'ultimo riuscito
+    if (stato or {}).get("esito") == "errore":
+        try:
+            ts = datetime.fromisoformat(str(stato.get("tentativo_at"))).timestamp()
+        except (TypeError, ValueError):
+            ts = 0
+        if ts > (report[1] if report else 0):
+            out.append(Condizione(
+                "shadow build errore", "avviso", "build shadow in errore",
+                f"tentativo del {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(ts))} "
+                "fallito; lo shadow pubblicato resta quello precedente — "
+                "guardare ats-nightly.log e company-shadow.log"))
+    # volume: golden total / claims total in calo oltre soglia rispetto al
+    # build riuscito precedente (report-prev copiato dallo script)
+    try:
+        precedente = json.loads(Path(SHADOW_REPORT_PREV).read_text())
+    except (OSError, ValueError):
+        precedente = None
+    if report and precedente:
+        cali = []
+        for nome, attuale, prima in (
+            ("golden", (report[0].get("golden") or {}).get("total"),
+             (precedente.get("golden") or {}).get("total")),
+            ("claims", (report[0].get("input") or {}).get("claims"),
+             (precedente.get("input") or {}).get("claims")),
+        ):
+            if isinstance(attuale, int) and isinstance(prima, int) and prima > 0:
+                calo = 100.0 * (prima - attuale) / prima
+                if calo > SHADOW_CALO_MAX_PCT:
+                    cali.append(f"{nome} {prima} -> {attuale} (-{calo:.1f}%)")
+        if cali:
+            out.append(Condizione(
+                "shadow build calo", "avviso", "build shadow in calo anomalo",
+                "rispetto al build riuscito precedente: " + "; ".join(cali)))
+    return out
 
 
 # ── i controlli: ognuno risponde «e' rotto ADESSO?» ────────────────────
@@ -517,6 +663,17 @@ def _controlli() -> list[Condizione]:
                 c.append(Condizione("manutenzione", "info", "passi falliti nella manutenzione notturna", ", ".join(falliti[:5])))
     except OSError:
         pass
+
+    # build company shadow (13/12/2026): tre notti di fila caduto e nessuno
+    # ha chiamato — ora la sentinella guarda freschezza (26h), errore fermo
+    # e calo volumi (2%) sul report, e apre «scarti registro» sul campo che
+    # il circuit breaker dichiara. In pausa catena tace come il giro
+    # notturno; il canarino ne fa il controllo giornaliero grezzo.
+    try:
+        c.extend(_controlli_shadow(pausa))
+    except Exception as exc:                          # noqa: BLE001
+        # un guasto in questo controllo non deve zittire gli altri
+        print(f"sentinella: controllo build shadow fallito: {exc!r}")
 
     # passi diurni fermi (info)
     # «lingue» non c'e' piu': il passo diurno delle lingue richieste e' stato
