@@ -160,14 +160,21 @@ def geografia_pubblica(
     if snapshot_configurato():
         feed_country, feed_state, feed_city = geo_dichiarata_raw(raw)
         if _paese_valido(feed_country):
+            feed_cc = risolvi_paese(feed_country).country
             risultato, _ = risolvi_con_evidenza(
                 location or feed_city or city, country=feed_country,
                 state=feed_state or state, city=feed_city or city,
                 country_dichiarato=True, state_dichiarato=bool(feed_state))
             if risultato is not None and risultato.status == "unresolved" and feed_state:
-                risultato, _ = risolvi_con_evidenza(
-                    location or feed_city or city, state=feed_state,
-                    city=feed_city or city)
+                senza_stato, _ = risolvi_con_evidenza(location or feed_city or city)
+                if (senza_stato is not None and senza_stato.status == "resolved"
+                        and senza_stato.country != feed_cc):
+                    risultato, _ = risolvi_con_evidenza(
+                        location or feed_city or city, state=feed_state,
+                        city=feed_city or city)
+                else:
+                    risultato = risolvi(location or feed_city or city,
+                                        country=feed_country, city=feed_city or city)
         else:
             segmenti = GeoNamesResolver._segmenti(str(location or "")) if location else []
             if _paese_valido(country) and len(segmenti) <= 1:

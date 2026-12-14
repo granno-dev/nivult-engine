@@ -929,13 +929,25 @@ class GeoNamesResolver:
                 return self._unresolved(remote_scope), "non_risolto"
             codice = paese_row["country"] if paese_row is not None else None
             stato_row = self._stato(state, codice) if state else None
+            if state and stato_row is None and codice:
+                subs_stato = self._suddivisioni_da_codice(state, codice)
+                if len(subs_stato) == 1:
+                    stato_row = subs_stato[0]
             if state and stato_row is None and country and country_dichiarato and state_dichiarato:
-                # Il feed dichiara insieme paese e regione di due paesi diversi
-                # (es. addressCountry='CU' + addressRegion='Huila Department'):
-                # non forzare il paese su una cittadina omonima.
-                stati = self._stati(state)
-                if stati and all(s["country"] != codice for s in stati):
-                    return self._unresolved(remote_scope), "non_risolto"
+                # Se la localita' conferma il paese dichiarato («Uxbridge» + GB),
+                # una regione non in GeoNames («South East») si ignora: non deve
+                # trascinare l'offerta in BW.SE «South-East». Conflitto vero solo
+                # se la localita' non conferma il paese (es. «Colombia» + CU +
+                # «Huila Department»).
+                segs_loc = self._segmenti(testo)
+                p_loc = self._paese(segs_loc[0]) if segs_loc else None
+                c_loc = self._citta(segs_loc[0], codice, None) if segs_loc else None
+                loc_conferma = ((c_loc is not None and p_loc is None)
+                                or (p_loc is not None and p_loc["country"] == codice))
+                if not loc_conferma:
+                    stati = self._stati(state)
+                    if stati and all(s["country"] != codice for s in stati):
+                        return self._unresolved(remote_scope), "non_risolto"
             if state and stato_row is None and not country:
                 stati = self._stati(state)
                 if len({s["country"] for s in stati}) == 1:

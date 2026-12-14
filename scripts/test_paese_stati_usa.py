@@ -388,6 +388,28 @@ def test_collisioni_iso3166_2_su_snapshot_reale(loc, country, state):
 
 
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,country,state,raw_c,raw_s,atteso,atteso_stato", [
+    ("Uxbridge", "GB", "South East", "United Kingdom", "South East", "GB", "England"),
+    ("Not Specified", "GB", "South East", "GB", "South East", "GB", None),
+    ("Adelaide", "AU", "SA", "au", "SA", "AU", "South Australia"),
+    ("Hannover", "DE", "NI", "DE", "NI", "DE", "Lower Saxony"),
+    ("Colombia", "CO", "Huila Department", "CU", "Huila Department", "CO", "Huila Department"),
+])
+def test_stato_parametro_iso3166_2_e_regioni_non_in_geonomes(
+        loc, country, state, raw_c, raw_s, atteso, atteso_stato):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        raw = {"jobLocation": {"address": {
+            "addressCountry": raw_c, "addressRegion": raw_s, "addressLocality": loc}}}
+        geo = geografia_pubblica(loc, country, state, None, raw=raw)
+        assert geo["country"] == atteso
+        if atteso_stato is not None:
+            assert geo["state"] == atteso_stato
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
 def test_tabella_iso3166_2_coerente_con_snapshot():
     with GeoNamesResolver(SNAPSHOT_REALE) as r:
         for cc, mappa in _SUDDIVISIONI_ISO.items():
