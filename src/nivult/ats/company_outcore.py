@@ -504,6 +504,14 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
                   observed_expr="s.observed_at", values=[("hq_country", "s.country")],
                   where=(
                       "pg.dom_norm IS NOT NULL "
+                      # il ripiego vale SOLO per il Golden della coppia accettata:
+                      # il tenant deve risolvere sull'entita' del dominio (o sul
+                      # LEI), mai su una piattaforma che condivide il dominio
+                      # (caso mirmigki.com/pinoyseo.ph/generalist.world/
+                      # caregiverjobsvictoria.ca, 14/12/2026)
+                      "AND (ln.lei IS NOT NULL "
+                      "     OR (COALESCE(s.source_type,'direct')='direct' "
+                      "         AND d.domain_key IS NOT NULL)) "
                       "AND lower(trim(COALESCE(s.country_source,''))) = 'pdl (free dataset)' "
                       "AND NOT EXISTS (SELECT 1 FROM src_aziende_pdl p "
                       "                WHERE p.dominio = pg.dominio_pdl "
@@ -527,6 +535,7 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
       src_company_domains s
       LEFT JOIN domain_lookup d ON d.raw_domain=s.domain
       LEFT JOIN lei_norm ln ON ln.raw_lei=s.lei
+      LEFT JOIN _pdl_gate_domini pg ON pg.dom_norm = replace(d.domain_key, 'domain:', '')
       LEFT JOIN (
         SELECT dl.domain_key, p.*
           FROM src_aziende_pdl p JOIN domain_lookup dl ON dl.raw_domain = p.dominio
@@ -543,8 +552,14 @@ def _create_sources(con, paths: dict[str, str], scope: str, log=None) -> int:
                           "THEN NULL ELSE s.company_name END"
                       )),
                       ("hq_country", (
+                          # specchio paese: si sopprime SOLO quando la coppia PDL
+                          # e' accettata (il paese arriva dal claim 'pdl'), mai
+                          # per una scheda scartata — altrimenti si perde un
+                          # paese vero di company_domains (certificati/
+                          # indeed_radar/wikidata: bristol.ac.uk, afflelou.com)
                           "CASE WHEN p.paese IS NOT NULL AND s.country IS NOT NULL "
                           "AND upper(trim(s.country)) = upper(trim(p.paese)) "
+                          "AND pg.dom_norm IS NOT NULL "
                           "THEN NULL ELSE s.country END"
                       )),
                       ("lei", "ln.lei"),

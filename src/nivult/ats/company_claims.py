@@ -1002,7 +1002,13 @@ def claims_from_ats(
         raw_domain = row.get("site_domain") or row.get("logo_domain")
         d_key, evidence = _row_domain_key(row, raw_domain)
         lei = normalize_lei(row.get("lei")) if row.get("lei") else None
-        entity_key = (f"lei:{lei}" if lei else None) or d_key or f"tenant:{platform}:{slug}"
+        # stessa gerarchia del ramo SQL di company_outcore: LEI, poi dominio
+        # SOLO per i tenant direct, mai per una piattaforma (il suo claim deve
+        # restare sul Golden piattaforma, non migrare sul dominio condiviso)
+        direct = str(row.get("source_type") or "direct") == "direct"
+        entity_key = (f"lei:{lei}" if lei else None) \
+            or (d_key if direct else None) \
+            or f"tenant:{platform}:{slug}"
         domain = d_key.removeprefix("domain:") if d_key else None
         common = {"entity_key": entity_key, "record_id": company_id,
                   "snapshot": snapshot, "status": "active", "evidence": evidence, "row": row}
@@ -1019,7 +1025,13 @@ def claims_from_ats(
             if specchio_paese:
                 paese = None
                 dom = norm_dominio(domain or raw_domain)
-                if (dom and dom in domini_ammessi
+                # il ripiego vale SOLO per il Golden della coppia accettata: il
+                # tenant deve risolvere sull'entita' del dominio (tenant
+                # direct) o del LEI, mai su una piattaforma che condivide il
+                # dominio (caso mirmigki.com/pinoyseo.ph/generalist.world/
+                # caregiverjobsvictoria.ca, 14/12/2026)
+                ancorato = bool(lei) or str(row.get("source_type") or "direct") == "direct"
+                if (dom and ancorato and dom in domini_ammessi
                         and dom not in cancello.domini_con_paese_pdl and row.get("country")):
                     _emit(output, source="pdl", **{**common, "evidence": {
                         **evidence, "merge": PDL_MERGE_MARKER,

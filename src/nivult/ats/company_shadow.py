@@ -51,7 +51,7 @@ from .company_resolution import (
     subjects_from_ats_rows,
 )
 from .company_sync import sync_build
-from .pdl_gate import QUERY_CANDIDATI, CancelloPdl
+from .pdl_gate import QUERY_CANDIDATI, CancelloPdl, norm_dominio
 
 COVERAGE_FIELDS = (
     "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
@@ -274,6 +274,12 @@ def _company_domain_inputs(rows, *, cancello: CancelloPdl | None = None):
         nome_pdl, paese_pdl = (
             e_specchio_pdl_company_domains(row) if cancello is not None else (False, False)
         )
+        if paese_pdl and cancello is not None:
+            # lo specchio paese si sopprime SOLO quando la coppia PDL e'
+            # accettata (il paese arriva dal claim 'pdl'): con una scheda
+            # scartata si perderebbe un paese vero di company_domains
+            # (certificati/indeed_radar/wikidata: bristol.ac.uk, afflelou.com)
+            paese_pdl = norm_dominio(row.get("domain")) in cancello.domini_ammessi
         for attribute, value in (
             ("primary_domain", key.removeprefix("domain:") if key else None),
             ("trade_name", None if nome_pdl else row.get("company_name")),

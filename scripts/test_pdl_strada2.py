@@ -300,9 +300,12 @@ def test_legame_non_guardato_nessun_valore_pdl_neppure_fascia_e_settore(
 
 def test_specchio_non_guardato_soppresso_e_company_domains_non_pdl_preservato(
         tmp_path, monkeypatch):
-    # beta.com non e' nel piano: i suoi specchi ats e company_domains uguali a
-    # PDL spariscono; gamma.com (non PDL) ha un nome company_domains diverso
-    # dalla scheda PDL omonima sul dominio -> NON viene toccato.
+    # beta.com non e' nel piano: gli specchi ats (paese e LinkedIn da PDL)
+    # spariscono; il paese company_domains "US" resta perche' la soppressione
+    # dello specchio company_domains vale SOLO con coppia accettata (anomalia 2
+    # del report Variante B: mai perdere un paese vero per una scheda scartata).
+    # gamma.com (non PDL) ha un nome company_domains diverso dalla scheda PDL
+    # omonima sul dominio -> NON viene toccato.
     ats = [
         _riga_ats(CID_ACME, "acme", "acme.com", "Acme ATS"),
         _riga_ats(CID_DELKEN, "beta", "beta.com", "Beta ATS",
@@ -326,7 +329,8 @@ def test_specchio_non_guardato_soppresso_e_company_domains_non_pdl_preservato(
     paths = _snapshot_paths(tmp_path / "snap", ats=ats, pdl=pdl, domini=domini, gate=gate)
     golden, _, _ = _golden_entrambi(paths, tmp_path, monkeypatch)
     beta = next(g for g in golden.values() if g["primary_domain"] == "beta.com")
-    assert beta["hq_country"] is None
+    assert beta["hq_country"] == "US"
+    assert json.loads(beta["lineage"])["hq_country"]["source"] == "company_domains"
     assert beta["linkedin_url"] is None
     assert beta["trade_name"] == "Beta ATS"
     assert beta["size_range"] is None and beta["industry"] is None
@@ -972,3 +976,78 @@ def test_annulla_schede_cancella_solo_marcatore_in_transazione_unica(
     assert conn2.transazioni == 1
     assert rep2["eseguito"] == {"cancellate": 3}
     assert rep2["righe_dopo"] == 0
+
+
+def test_specchio_ats_solo_per_golden_della_coppia_non_chi_condivide_dominio(
+        tmp_path, monkeypatch):
+    # anomalia 1 del report Variante B (14/12/2026): mirmigki.com, pinoyseo.ph,
+    # generalist.world, caregiverjobsvictoria.ca — Golden «platform» con un
+    # tenant aggregator che condivide il dominio con la coppia accettata di
+    # un ALTRO Golden: il ripiego ats-mirror non deve valere per loro.
+    gid_condiviso = stable_uuid("golden", "domain:condiviso.com")
+    gate = [_riga_gate(gid_condiviso, "condiviso.com", "pdl-1", "Condiviso")]
+    ats = [
+        # tenant PLATFORM (aggregator, senza nome ne' LEI): entita' tenant:*,
+        # condivide il dominio con la coppia accettata del Golden «company»
+        _riga_ats("55555555-5555-4555-8555-555555555555", "plat", "condiviso.com",
+                  None, source_type="aggregator", country="CY",
+                  country_source="pdl (free dataset)"),
+        # tenant DIRECT del dominio accettato, paese PDL e scheda senza paese:
+        # per LUI il ripiego deve continuare a funzionare
+        _riga_ats("66666666-6666-4666-8666-666666666666", "cond", "condiviso.com",
+                  "Condiviso", country="CY", country_source="pdl (free dataset)"),
+    ]
+    pdl = [_riga_pdl("pdl-1", "condiviso.com", "Condiviso", paese=None,
+                     paese_nome=None)]
+    paths = _snapshot_paths(tmp_path / "snap", ats=ats, pdl=pdl, gate=gate)
+    golden, _rep_out, _rep_py = _golden_entrambi(paths, tmp_path, monkeypatch)
+    piattaforma = next(
+        g for g in golden.values()
+        if str(g["golden_id"]) != gid_condiviso and g["entity_kind"] == "platform")
+    assert piattaforma["hq_country"] is None
+    assert json.loads(piattaforma["lineage"]).get("hq_country") is None
+    accettato = golden[gid_condiviso]
+    assert accettato["hq_country"] == "CY"
+    assert json.loads(accettato["lineage"])["hq_country"]["source"] == "pdl"
+    assert json.loads(accettato["lineage"])["hq_country"]["source_record_id"] \
+        .startswith("ats-mirror:")
+
+
+def test_specchio_company_domains_solo_se_coppia_accettata(tmp_path, monkeypatch):
+    # anomalia 2 del report Variante B (14/12/2026): 10 hq_country di
+    # company_domains con fonte NON PDL (certificati/indeed_radar/wikidata)
+    # soppressi da una scheda PDL scartata. La soppressione deve colpire solo
+    # i valori di origine PDL: coppia accettata (il paese arriva dal claim
+    # 'pdl') oppure backfill PDL vero.
+    ats = [
+        _riga_ats(CID_ACME, "scarto", "scarto.com", "Scarto"),
+        _riga_ats("77777777-7777-4777-8777-777777777777", "ok", "ok.com", "Ok"),
+    ]
+    pdl = [
+        # scheda SCARTATA (non nel cancello) con paese == company_domains:
+        # prima del fix il paese GB vero spariva
+        _riga_pdl("pdl-scarto", "scarto.com", "Scarto", paese="GB",
+                  paese_nome="united kingdom"),
+        # scheda ACCETTATA con paese == company_domains: il mirror resta
+        # soppresso, il paese arriva dal claim 'pdl'
+        _riga_pdl("pdl-ok", "ok.com", "Ok", paese="FR", paese_nome="france"),
+    ]
+    domini = [
+        ("88888888-8888-4888-8888-888888888881", "scarto.com", "Scarto Ltd",
+         "GB", None, "certificati", None, None),
+        ("88888888-8888-4888-8888-888888888882", "ok.com", "Ok SARL",
+         "FR", None, "indeed_radar", None, None),
+    ]
+    gid_ok = stable_uuid("golden", "domain:ok.com")
+    gate = [_riga_gate(gid_ok, "ok.com", "pdl-ok", "Ok")]
+    paths = _snapshot_paths(tmp_path / "snap", ats=ats, pdl=pdl, domini=domini,
+                            gate=gate)
+    golden, _, _ = _golden_entrambi(paths, tmp_path, monkeypatch)
+    scarto = next(g for g in golden.values()
+                  if g["primary_domain"] == "scarto.com")
+    assert scarto["hq_country"] == "GB"
+    assert json.loads(scarto["lineage"])["hq_country"]["source"] == "company_domains"
+    ok = golden[gid_ok]
+    assert ok["hq_country"] == "FR"
+    assert json.loads(ok["lineage"])["hq_country"]["source"] == "pdl"
+    assert json.loads(ok["lineage"])["hq_country"]["evidence"]["merge"] == "pdl:merge"
