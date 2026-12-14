@@ -112,7 +112,7 @@ def test_locked_update_usa_target_skip_locked_e_idempotenza():
 def test_3a_categoria_sporca_non_rende_il_job_pulito_uno_skipped(monkeypatch):
     from nivult.ats import backfill_wave3a as wave3a
 
-    monkeypatch.setattr(wave3a, "geografia_pubblica", lambda *args: {
+    monkeypatch.setattr(wave3a, "geografia_pubblica", lambda *_args, **_kwargs: {
         "country": "IT", "city": None, "remote_scope": None,
         "geoname_id": None, "geo_status": "unresolved",
     })

@@ -1,0 +1,384 @@
+"""Banco senza DB per il fix «paesi finti» (14/12/2026).
+
+Copre R1–R6, la priorita' del paese/stato dichiarato dal feed (`raw`),
+il parsing da destra a sinistra con verifica citta'->suddivisione (USA,
+Canada, Australia, Germania, India, Brasile, Messico, Italia, Svizzera),
+i segnaposti, le multi-sedi `;` e i 40 esempi reali dell'indagine.
+"""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nivult.ats import runner
+from nivult.ats.adapters import Ashby, Recruitee, Workable, Workday, _paese_da_coda
+from nivult.ats.arricchisci import _paese_dal_testo
+from nivult.ats.geonames import (
+    _SUDDIVISIONI_ISO,
+    GeoNamesResolver,
+    configura_snapshot,
+    costruisci_snapshot,
+)
+from nivult.ats.normalizzazione import geo_dichiarata_raw, geografia_pubblica
+from test_wave3a_geonames import _alias, _city, _country
+
+SNAPSHOT_REALE = Path("/opt/nivult/wave3-snapshots/geonames.sqlite3")
+
+
+@pytest.fixture
+def snapshot_sintetico(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "countryInfo.txt").write_text("\n".join([
+        _country("US", "USA", "United States", 3001),
+        _country("CA", "CAN", "Canada", 3002),
+        _country("MX", "MEX", "Mexico", 3003),
+        _country("CO", "COL", "Colombia", 3004),
+        _country("DE", "DEU", "Germany", 3005),
+        _country("FR", "FRA", "France", 3006),
+        _country("GR", "GRC", "Greece", 3007),
+        _country("JE", "JEY", "Jersey", 3008),
+        _country("GE", "GEO", "Georgia", 3009),
+        _country("LA", "LAO", "Laos", 3010),
+        _country("SV", "SLV", "El Salvador", 3011),
+        _country("NL", "NLD", "Netherlands", 3012),
+        _country("IT", "ITA", "Italy", 3013),
+    ]) + "\n", encoding="utf-8")
+    (raw / "admin1CodesASCII.txt").write_text(
+        "US.NM\tNew Mexico\tNew Mexico\t2001\n"
+        "US.NJ\tNew Jersey\tNew Jersey\t2002\n"
+        "US.DC\tDistrict of Columbia\tDistrict of Columbia\t2003\n"
+        "US.CO\tColorado\tColorado\t2004\n"
+        "US.DE\tDelaware\tDelaware\t2005\n"
+        "US.OH\tOhio\tOhio\t2006\n"
+        "US.TX\tTexas\tTexas\t2007\n"
+        "CA.02\tBritish Columbia\tBritish Columbia\t2008\n"
+        "CA.08\tOntario\tOntario\t2009\n"
+        "DE.02\tBavaria\tBavaria\t2010\n"
+        "DE.16\tState of Berlin\tState of Berlin\t2011\n"
+        "FR.11\tÎle-de-France\tÎle-de-France\t2012\n"
+        "IT.04\tCampania\tCampania\t2013\n", encoding="utf-8")
+    (raw / "cities1000.txt").write_text("\n".join([
+        _city(1001, "Albuquerque", "US", "NM", 560000),
+        _city(1002, "Florham Park", "US", "NJ", 12000),
+        _city(1003, "Washington", "US", "DC", 690000),
+        _city(1004, "Denver", "US", "CO", 710000),
+        _city(1005, "Wilmington", "US", "DE", 70000),
+        _city(1006, "Toledo", "US", "OH", 265000),
+        _city(1007, "Toledo", "ES", "54", 86000),
+        _city(1008, "Durango", "US", "CO", 19000),
+        _city(1009, "Victoria de Durango", "MX", "10", 520000),
+        _city(1010, "Durango", "MX", "10", 1000),
+        _city(1011, "El Paso", "US", "TX", 700000),
+        _city(1012, "Lebanon", "US", "OH", 20000),
+        _city(1013, "Lebanon", "LB", "BA", 5000),
+        _city(1014, "La Spezia", "IT", "08", 90000),
+        _city(1015, "Toronto", "CA", "08", 2600000),
+        _city(1016, "Munich", "DE", "02", 1500000),
+        _city(1017, "Berlin", "DE", "16", 3600000),
+        _city(1018, "Paris", "FR", "11", 2100000),
+        _city(1019, "Bogotá", "CO", "DC", 7000000),
+        _city(1020, "Victoria", "CA", "02", 90000),
+        _city(1021, "Naples", "IT", "04", 950000),
+    ]) + "\n", encoding="utf-8")
+    (raw / "alternateNamesV2.txt").write_text("\n".join([
+        _alias(1, 3005, "de", "Deutschland"),
+        _alias(2, 3012, "nl", "Nederland"),
+        _alias(3, 1016, "de", "München"),
+        _alias(4, 1021, "it", "Napoli"),
+    ]) + "\n", encoding="utf-8")
+    path = costruisci_snapshot(raw, tmp_path / "current" / "geonames.sqlite3")
+    configura_snapshot(path)
+    yield path
+    configura_snapshot(None)
+
+
+# ── R1: _paese_dal_testo non legge «Mexico» in «New Mexico» ───────────────
+
+@pytest.mark.parametrize("testo,atteso", [
+    ("albuquerque, new mexico", None),
+    ("farmington, new mexico", None),
+    ("new mexico", None),
+    ("santa fe, new mexico, united states", "US"),
+    ("mexico", "MX"),
+    ("mexico city", "MX"),
+    ("puebla, mexico", "MX"),
+    ("paris, france", "FR"),
+    ("france and germany", None),
+])
+def test_r1_paese_dal_testo(testo, atteso):
+    assert _paese_dal_testo(testo) == atteso
+
+
+# ── R2/R3/R4: parsing da destra a sinistra e _stacca validato ────────────
+
+@pytest.mark.parametrize("loc,country,state,city", [
+    ("Albuquerque, New Mexico", "US", "New Mexico", "Albuquerque"),
+    ("Florham Park, New Jersey", "US", "New Jersey", "Florham Park"),
+    ("Washington, District of Columbia", "US", "District of Columbia", "Washington"),
+    ("Victoria, British Columbia", "CA", "British Columbia", "Victoria"),
+    ("Denver, CO", "US", "Colorado", "Denver"),
+    ("Wilmington, DE", "US", "Delaware", "Wilmington"),
+    ("Toledo, Ohio", "US", "Ohio", "Toledo"),
+    ("Durango, Colorado", "US", "Colorado", "Durango"),
+    ("El Paso, Texas", "US", "Texas", "El Paso"),
+    ("El Paso, TX, United States", "US", "Texas", "El Paso"),
+    ("München, DE", "DE", "Bavaria", "Munich"),
+    ("Berlin, DE", "DE", "State of Berlin", "Berlin"),
+    ("Paris, FR", "FR", "Île-de-France", "Paris"),
+    ("Bogotá, CO", "CO", None, "Bogotá"),
+    ("La Spezia", "IT", None, "La Spezia"),
+    ("Napoli IT", "IT", None, None),
+])
+def test_r2_r3_r4_destra_a_sinistra(snapshot_sintetico, loc, country, state, city):
+    with GeoNamesResolver(snapshot_sintetico) as r:
+        res = r.resolve(loc)
+    assert res.status == "resolved"
+    assert res.country == country
+    if state is not None:
+        assert res.state == state
+    if city is not None:
+        assert res.city == city
+
+
+@pytest.mark.parametrize("loc", ["N/A", "n/a", "TBD", "Various", "Varie", "-", "Toledo"])
+def test_r4_segnaposti_e_omonimi_ambigui_non_risolti(snapshot_sintetico, loc):
+    with GeoNamesResolver(snapshot_sintetico) as r:
+        res = r.resolve(loc)
+    assert res.country is None
+    assert res.status == "unresolved"
+
+
+def test_el_salvador_e_el_iso_restano_validi(snapshot_sintetico):
+    with GeoNamesResolver(snapshot_sintetico) as r:
+        assert r.resolve("El Salvador").country == "SV"
+        assert r.country("EL").country == "GR"
+
+
+# ── Multi-sede `;` e suffissi «- Hybrid» / «- Remote» ─────────────────────
+
+def test_multi_sede_stesso_paese_e_conflitto(snapshot_sintetico):
+    with GeoNamesResolver(snapshot_sintetico) as r:
+        stessa = r.resolve("Denver, CO - Hybrid; Toledo, OH - Remote")
+        assert (stessa.country, stessa.state, stessa.city) == ("US", "Colorado", "Denver")
+        conflitto = r.resolve("Denver, CO; Toronto, ON")
+        assert conflitto.country is None
+        assert conflitto.status == "unresolved"
+        conflitto_remote = r.resolve("Denver, CO - Hybrid; Toronto, ON - Hybrid")
+        assert conflitto_remote.country is None
+
+
+# ── R5: il paese/stato dichiarato dal feed vince sulle omonimie ───────────
+
+@pytest.mark.parametrize("raw,atteso", [
+    ({"country": "United States", "countryCode": "US", "state": "Ohio"}, ("US", "Ohio")),
+    ({"atsLocation": {"country": "United States", "state": "New Jersey"}},
+     ("United States", "New Jersey")),
+    ({"jobLocation": {"address": {"addressCountry": "Nederland"}}}, ("Nederland", None)),
+    ({"location": {"country": {"id": "PA", "name": "Panama"}, "state": {"id": "08"}}}, ("PA", "08")),
+    ({"address": {"postalAddress": {"addressCountry": "Singapore"}}}, ("Singapore", None)),
+    ({"workLocation": [{"Country": "US", "Region2": "CA", "TownOrCity": "Torrance"}]}, ("US", "CA")),
+    ({"locations": [{"countryCode": "US", "region": "Ohio", "city": "Lebanon"}]}, ("US", "Ohio")),
+])
+def test_r5_geo_dichiarata_raw(raw, atteso):
+    assert geo_dichiarata_raw(raw)[:2] == atteso
+
+
+def test_r5_geografia_pubblica_feed_vince_su_omonimo(snapshot_sintetico):
+    raw = {"country": "United States", "countryCode": "US", "state": "Ohio"}
+    geo = geografia_pubblica("Lebanon", None, None, "Lebanon", raw=raw)
+    assert (geo["country"], geo["state"], geo["geo_status"]) == ("US", "Ohio", "resolved")
+    # Senza feed raw, un country archiviato valido non viene scavalcato da un
+    # segmento solo omonimo; una localita' esplicita «City, State» invece corregge
+    # un country archiviato sporco.
+    assert geografia_pubblica("Lebanon", "US", "Ohio", "Lebanon")["country"] == "US"
+    assert geografia_pubblica("Albuquerque, New Mexico", "MX", None, None)["country"] == "US"
+    assert geografia_pubblica("N/A", "TK", None, None)["geo_status"] == "unresolved"
+
+
+def test_r5_paese_all_ingresso_e_scrittura_runner(snapshot_sintetico, monkeypatch):
+    j = SimpleNamespace(country=None, location="Lebanon", city="Lebanon",
+                        raw={"countryCode": "US", "state": "Ohio"})
+    assert runner._paese_all_ingresso(j) == "US"
+    j_vuoto = SimpleNamespace(country=None, location=None, city=None,
+                              raw={"jobLocation": {"address": {"addressCountry": "Nederland"}}})
+    assert runner._paese_all_ingresso(j_vuoto) == "NL"
+    j_nm = SimpleNamespace(country=None, location="Albuquerque, New Mexico", city=None, raw={})
+    assert runner._paese_all_ingresso(j_nm) == "US"
+
+    catturato = {}
+
+    class Cur:
+        def execute(self, sql, params=None):
+            catturato["sql"] = sql
+            catturato["params"] = params
+
+        def fetchone(self):
+            return (True,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+
+    monkeypatch.setattr(runner, "_paese_all_ingresso", lambda job: "MX")
+    stats = {"nuove": 0, "aggiornate": 0, "escluse": 0, "offerte": 0}
+    runner._scrivi_offerta(Conn(), SimpleNamespace(
+        title="Engineer", city="Albuquerque", country=None,
+        location="Albuquerque, New Mexico", platform_id="bamboohr", slug="acme",
+        external_id="1", url="https://example/1", posted_at=None, department=None,
+        raw={"atsLocation": {"country": "United States", "state": "New Mexico"}},
+    ), stats)
+    assert catturato["params"][6] == "US"
+    assert "COALESCE(EXCLUDED.country, ats_jobs.country)" in catturato["sql"]
+
+
+# ── Adapter: Workable, Ashby, Recruitee/Workday ───────────────────────────
+
+def test_adapter_workable_non_perde_stato(snapshot_sintetico):
+    class Client:
+        def get(self, *_a, **_k):
+            return SimpleNamespace(status_code=200, json=lambda: {"jobs": [{
+                "shortcode": "ABC123", "title": "Agronomist", "city": "Lebanon",
+                "state": "Ohio", "country": "United States", "countryCode": "US",
+            }]})
+
+    adapter = Workable()
+    adapter.client.close()
+    adapter.client = Client()
+    jobs = adapter.jobs("hiddenvalleyorchards")
+    assert jobs[0].location == "Lebanon, Ohio"
+    assert jobs[0].country == "US"
+
+
+def test_adapter_ashby_e_coda_recruitee_workday(snapshot_sintetico):
+    class ClientAshby:
+        def get(self, *_a, **_k):
+            return SimpleNamespace(
+                status_code=200, raise_for_status=lambda: None,
+                json=lambda: {"jobs": [{
+                    "id": "1", "title": "Ops", "location": "Valencia, CA",
+                    "address": {"postalAddress": {"addressCountry": "United States"}},
+                }]})
+
+    adapter = Ashby()
+    adapter.client.close()
+    adapter.client = ClientAshby()
+    assert adapter.jobs("acme")[0].country == "US"
+    assert _paese_da_coda("Denver, CO", ["Denver", "CO"]) == "US"
+    assert _paese_da_coda("Bogotá, CO", ["Bogotá", "CO"]) == "CO"
+    assert _paese_da_coda("Austin, Texas, United States", ["Austin", "Texas", "United States"]) == "US"
+    assert Recruitee is not None and Workday is not None
+
+
+# ── Snapshot reale di produzione: 40 esempi + collisioni internazionali ───
+
+CASI_REALI_40 = [
+    ("Albuquerque, New Mexico", None, None, "US"),
+    ("Farmington, New Mexico", None, None, "US"),
+    ("Washington, District of Columbia", None, None, "US"),
+    ("Florham Park, New Jersey", "US", "New Jersey", "US"),
+    ("GLASSBORO, New Jersey", None, None, "US"),
+    ("Neptune, New Jersey", None, None, "US"),
+    ("Toledo, Ohio", None, None, "US"),
+    ("Lebanon", "US", "Ohio", "US"),
+    (("Denver, CO - Hybrid; New York, NY - Hybrid; San Francisco, CA - Hybrid; "
+      "Scottsdale, AZ - Hybrid"), None, None, "US"),
+    ("Washington DC, District of Columbia", None, None, "US"),
+    ("Esquimalt, British Columbia", None, None, "CA"),
+    ("N/A", None, None, None),
+    ("El Paso, TX, United States", None, None, "US"),
+    ("Valencia, CA - Sunrise at Sterling Canyon", None, None, "US"),
+    ("Dedham, MA", None, None, "US"),
+    ("Kingston upon Thames", "GB", "Greater London", "GB"),
+    ("Hattiesburg MS", "US", None, "US"),
+    ("Remote", "NG", None, "NG"),
+    ("Venda Do Pinheiro, PT, 2665-618", None, None, "PT"),
+    ("N/A, California", "US", "California", "US"),
+    ("Le Creusot, D, FR", None, None, "FR"),
+    ("Columbia, Maryland", None, None, "US"),
+    ("Columbia, MD", "US", None, "US"),
+    ("Roswell, New Mexico", None, None, "US"),
+    ("Santa Fe, New Mexico, United States", "US", "New Mexico", "US"),
+    ("Victoria, British Columbia, CA, V8Z 0B9", None, None, "CA"),
+    ("Barranquilla, Colombia; Bogota, Colombia; Medellin, Colombia; Mexico City, Mexico",
+     None, None, None),
+    ("Eclectic, AL", None, None, "US"),
+    ("La Rochelle, 17, FR", None, None, "FR"),
+    ("Freiburg, Freiburg, CH", "CH", "Freiburg", "CH"),
+    (("Austin, Texas, United States; Santa Clara, California, United States; "
+      "Toronto, Ontario, Canada"), None, None, None),
+    ("Brandon, Manitoba", None, None, "CA"),
+    ("Kouroussa, Kankan", None, None, "GN"),
+    ("Panama City, PA", "PA", None, "PA"),
+    ("Puebla", "MX", None, "MX"),
+    ("Jersey", None, None, "JE"),
+    ("Georgia", None, None, "GE"),
+    ("Tbilisi, Georgia", None, None, "GE"),
+    ("Atlanta, Georgia", None, None, "US"),
+    ("Lebanon", None, None, "LB"),
+    ("Columbia", None, None, "CO"),
+    ("Colombia", None, None, "CO"),
+]
+
+COLLISIONI_INTERNAZIONALI = [
+    ("Toronto, ON", "CA", "Ontario"),
+    ("Vancouver, BC", "CA", "British Columbia"),
+    ("St. John's, NL", "CA", "Newfoundland and Labrador"),
+    ("Sydney, NSW", "AU", "New South Wales"),
+    ("Adelaide, SA", "AU", "South Australia"),
+    ("Perth, WA", "AU", "Western Australia"),
+    ("Melbourne, VIC", "AU", "Victoria"),
+    ("München, BY", "DE", "Bavaria"),
+    ("Berlin, BE", "DE", "State of Berlin"),
+    ("Hamburg, HH", "DE", "Hamburg"),
+    ("Mumbai, MH", "IN", "Maharashtra"),
+    ("Bengaluru, KA", "IN", "Karnataka"),
+    ("Chennai, TN", "IN", "Tamil Nadu"),
+    ("Ahmedabad, GJ", "IN", "Gujarat"),
+    ("São Paulo, SP", "BR", "São Paulo"),
+    ("Rio de Janeiro, RJ", "BR", "Rio de Janeiro"),
+    ("Monterrey, NL", "MX", "Nuevo León"),
+    ("Guadalajara, JAL", "MX", "Jalisco"),
+    ("Napoli, NA", "IT", "Campania"),
+    ("Torino, TO", "IT", "Piedmont"),
+    ("Milano, MI", "IT", "Lombardy"),
+    ("Palermo, PA", "IT", "Sicily"),
+    ("Firenze, FI", "IT", "Tuscany"),
+    ("Roma, RM", "IT", "Lazio"),
+    ("Geneva, GE", "CH", "Geneva"),
+    ("Lugano, TI", "CH", "Ticino"),
+]
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,country,state,atteso", CASI_REALI_40)
+def test_40_esempi_indagine_su_snapshot_reale(loc, country, state, atteso):
+    with GeoNamesResolver(SNAPSHOT_REALE) as r:
+        res, _ = r.resolve_con_evidenza(loc, country=country, state=state)
+    assert (res.country if res else None) == atteso
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,country,state", COLLISIONI_INTERNAZIONALI)
+def test_collisioni_iso3166_2_su_snapshot_reale(loc, country, state):
+    with GeoNamesResolver(SNAPSHOT_REALE) as r:
+        res = r.resolve(loc)
+    assert (res.country, res.state) == (country, state)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_tabella_iso3166_2_coerente_con_snapshot():
+    with GeoNamesResolver(SNAPSHOT_REALE) as r:
+        for cc, mappa in _SUDDIVISIONI_ISO.items():
+            for sigla, admin1 in mappa.items():
+                row = r._connection().execute(
+                    "SELECT 1 FROM luoghi WHERE tipo='admin1' AND country=? AND admin1=?",
+                    (cc, admin1)).fetchone()
+                assert row is not None, f"{cc}-{sigla} -> admin1 {admin1} mancante"
+                assert admin1 in {s["admin1"] for s in r._suddivisioni_da_codice(sigla, cc)}

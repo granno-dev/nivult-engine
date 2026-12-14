@@ -312,6 +312,122 @@ _SPECIALI_PAESI = {
     "uk": "GB", "u k": "GB", "el": "GR", "usa": "US", "u s": "US",
     "u s a": "US", "uae": "AE", "u a e": "AE",
 }
+_PLACEHOLDER = re.compile(
+    r"^(?:n\s*/\s*a|n\.a\.|n\s*/\s*d|tbd|tbc|various|varie|varios|divers[ei]|"
+    r"unbekannt|unknown|indefinit[oa]|non\s+specificat[oa]|sconosciut[oa]|"
+    r"da\s+definire|a\s+definirsi|other|altro|sonstige?s?|divers|"
+    r"[-–—._?]+)$", re.IGNORECASE)
+_CAP = re.compile(
+    r"^(?:\d{3,10}(?:-\d{3,4})?|[A-Z]\d[A-Z]\s*\d[A-Z]\d|"
+    r"[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})$", re.IGNORECASE)
+_RUMORE_STATO = frozenset({
+    "greater", "metro", "metropolitan", "area", "region", "regione", "province",
+    "provincia", "county", "state", "stato", "land", "canton", "kanton",
+    "city", "citta", "municipality", "comune", "departamento", "department",
+    "district", "distretto", "prefecture", "oblast", "emirate", "emirates",
+})
+_CODICE_BREVE = re.compile(r"[A-Za-z]{2,3}")
+
+# Codici standard ISO 3166-2 (e sigle postali in uso nei feed) per i paesi i
+# cui `admin1` in GeoNames sono numerici: `admin1CodesASCII` non li porta e
+# `alternateNamesV2` non li ha. Mappano la sigla al codice `admin1` GeoNames,
+# cosi' la stessa regola citta'->suddivisione vale ovunque, non solo per gli USA.
+_SUDDIVISIONI_ISO: dict[str, dict[str, str]] = {
+    "CA": {
+        "AB": "01", "BC": "02", "MB": "03", "NB": "04", "NL": "05",
+        "NS": "07", "ON": "08", "PE": "09", "QC": "10", "SK": "11",
+        "YT": "12", "NT": "13", "NU": "14",
+    },
+    "AU": {
+        "ACT": "01", "NSW": "02", "NT": "03", "QLD": "04",
+        "SA": "05", "TAS": "06", "VIC": "07", "WA": "08",
+    },
+    "DE": {
+        "BW": "01", "BY": "02", "HB": "03", "HH": "04", "HE": "05",
+        "NI": "06", "NW": "07", "RP": "08", "SL": "09", "SH": "10",
+        "BB": "11", "MV": "12", "SN": "13", "ST": "14", "TH": "15",
+        "BE": "16",
+    },
+    "BR": {
+        "AC": "01", "AL": "02", "AP": "03", "AM": "04", "BA": "05",
+        "CE": "06", "DF": "07", "ES": "08", "MS": "11", "MA": "13",
+        "MT": "14", "MG": "15", "PA": "16", "PB": "17", "PR": "18",
+        "PI": "20", "RJ": "21", "RN": "22", "RS": "23", "RO": "24",
+        "RR": "25", "SC": "26", "SP": "27", "SE": "28", "GO": "29",
+        "PE": "30", "TO": "31",
+    },
+    "MX": {
+        "AG": "01", "AGU": "01", "BC": "02", "BCN": "02", "BS": "03",
+        "BCS": "03", "CM": "04", "CAM": "04", "CS": "05", "CHP": "05",
+        "CHH": "06", "CO": "07", "COA": "07", "CL": "08", "COL": "08",
+        "DF": "09", "CMX": "09", "DG": "10", "DUR": "10", "GT": "11",
+        "GUA": "11", "GR": "12", "GRO": "12", "HG": "13", "HID": "13",
+        "JA": "14", "JAL": "14", "MX": "15", "MEX": "15", "MI": "16",
+        "MIC": "16", "MO": "17", "MOR": "17", "NA": "18", "NAY": "18",
+        "NL": "19", "NLE": "19", "OA": "20", "OAX": "20", "PU": "21",
+        "PUE": "21", "QT": "22", "QUE": "22", "QR": "23", "ROO": "23",
+        "SLP": "24", "SI": "25", "SIN": "25", "SO": "26", "SON": "26",
+        "TB": "27", "TAB": "27", "TM": "28", "TAM": "28", "TL": "29",
+        "TLA": "29", "VE": "30", "VER": "30", "YU": "31", "YUC": "31",
+        "ZA": "32", "ZAC": "32",
+    },
+    "IN": {
+        "AP": "02", "AR": "30", "AS": "03", "BR": "34", "CH": "05",
+        "CT": "37", "CG": "37", "DD": "52", "DL": "07", "GA": "33",
+        "GJ": "09", "HP": "11", "HR": "10", "JH": "38", "JK": "12",
+        "KA": "19", "KL": "13", "LA": "41", "LD": "14", "MH": "16",
+        "ML": "18", "MN": "17", "MP": "35", "MZ": "31", "NL": "20",
+        "OD": "21", "OR": "21", "PB": "23", "PY": "22", "RJ": "24",
+        "SK": "29", "TN": "25", "TS": "40", "TG": "40", "TR": "26",
+        "UP": "36", "UK": "39", "UT": "39", "WB": "28",
+    },
+    "IT": {
+        "ABR": "01", "BAS": "02", "CAL": "03", "CAM": "04", "EMR": "05",
+        "FVG": "06", "LAZ": "07", "LIG": "08", "LOM": "09", "MAR": "10",
+        "MOL": "11", "PMN": "12", "PUG": "13", "SAR": "14", "SIC": "15",
+        "TOS": "16", "TAA": "17", "UMB": "18", "VDA": "19", "VEN": "20",
+        "CH": "01", "AQ": "01", "PE": "01", "TE": "01",
+        "MT": "02", "PZ": "02",
+        "CS": "03", "CZ": "03", "KR": "03", "RC": "03", "VV": "03",
+        "AV": "04", "BN": "04", "CE": "04", "NA": "04", "SA": "04",
+        "BO": "05", "FC": "05", "FE": "05", "MO": "05", "PC": "05",
+        "PR": "05", "RA": "05", "RE": "05", "RN": "05",
+        "GO": "06", "PN": "06", "TS": "06", "UD": "06",
+        "FR": "07", "LT": "07", "RI": "07", "RM": "07", "VT": "07",
+        "GE": "08", "IM": "08", "SP": "08", "SV": "08",
+        "BG": "09", "BS": "09", "CO": "09", "CR": "09", "LC": "09",
+        "LO": "09", "MB": "09", "MI": "09", "MN": "09", "NO": "09",
+        "PV": "09", "SO": "09", "VA": "09",
+        "AN": "10", "AP": "10", "FM": "10", "MC": "10", "PU": "10",
+        "CB": "11", "IS": "11",
+        "AL": "12", "AT": "12", "BI": "12", "CN": "12", "TO": "12",
+        "VB": "12", "VC": "12",
+        "BA": "13", "BT": "13", "BR": "13", "FG": "13", "LE": "13",
+        "TA": "13",
+        "CA": "14", "CI": "14", "MD": "14", "NU": "14", "OG": "14",
+        "OR": "14", "OT": "14", "SS": "14", "SU": "14", "VS": "14",
+        "AG": "15", "CL": "15", "CT": "15", "EN": "15", "ME": "15",
+        "PA": "15", "RG": "15", "SR": "15", "TP": "15",
+        "AR": "16", "FI": "16", "GR": "16", "LI": "16", "LU": "16",
+        "MS": "16", "PI": "16", "PO": "16", "PT": "16", "SI": "16",
+        "BZ": "17", "TN": "17",
+        "PG": "18", "TR": "18",
+        "AO": "19",
+        "BL": "20", "PD": "20", "RO": "20", "TV": "20", "VE": "20",
+        "VI": "20", "VR": "20",
+    },
+    "NL": {
+        "DR": "01", "FR": "02", "FY": "02", "GE": "03", "GR": "04",
+        "LI": "05", "NB": "06", "NH": "07", "UT": "09", "ZE": "10",
+        "ZH": "11", "OV": "15", "FL": "16",
+    },
+    "ES": {
+        "AN": "51", "AR": "52", "AS": "34", "CB": "39", "CE": "CE",
+        "CL": "55", "CM": "54", "CN": "53", "CT": "56", "EX": "57",
+        "GA": "58", "IB": "07", "MC": "31", "MD": "29", "ML": "ML",
+        "NC": "32", "PV": "59", "RI": "27", "VC": "60",
+    },
+}
 
 
 class GeoNamesResolver:
@@ -379,14 +495,25 @@ class GeoNamesResolver:
         return GeoResult(geonameid=row["geonameid"], country=row["country"],
                          state=row["nome"], remote_scope=remote_scope, status="resolved")
 
-    def _paese(self, testo: str | None) -> sqlite3.Row | None:
+    def _paese(self, testo: str | None, *, strutturato: bool = False) -> sqlite3.Row | None:
         chiave = _chiave(testo)
         if not chiave:
             return None
         conn = self._connection()
+        grezzo = (testo or "").strip()
         speciale = _SPECIALI_PAESI.get(chiave)
-        codice = speciale or (testo.strip().upper() if testo and re.fullmatch(
-            r"[A-Za-z]{2,3}", testo.strip()) else None)
+        # «EL» (Grecia, codice Eurostat) vale solo come codice strutturato o
+        # maiuscolo: «El» nei testi liberi e' l'articolo spagnolo (El Paso).
+        if speciale == "GR" and not (strutturato or grezzo == "EL"):
+            speciale = None
+        # Nei testi liberi «La», «St», «De», «Al», «In», «Ca», «Co», «Pa»…
+        # sono articoli/preposizioni/titoli, non ISO2: un codice a 2-3 lettere
+        # vale come paese solo se maiuscolo («DE», «USA») o minuscolo («de»).
+        codice = speciale or (
+            grezzo.upper()
+            if _CODICE_BREVE.fullmatch(grezzo)
+            and (strutturato or grezzo.isupper() or grezzo.islower())
+            else None)
         if codice:
             righe = conn.execute(
                 "SELECT * FROM luoghi WHERE tipo='country' AND (country=? OR iso3=?)",
@@ -423,26 +550,73 @@ class GeoNamesResolver:
         righe = self._stati(testo, country)
         return righe[0] if len(righe) == 1 else None
 
-    def _stacca(self, parte: str, funzione) -> tuple[sqlite3.Row | None, str]:
+    def _suddivisioni_da_codice(self, token: str | None,
+                                country: str | None = None) -> list[sqlite3.Row]:
+        grezzo = (token or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{2,3}", grezzo):
+            return []
+        if not (grezzo.isupper() or grezzo.islower()):
+            return []
+        codice = grezzo.upper()
+        conn = self._connection()
+        sql = "SELECT * FROM luoghi WHERE tipo='admin1' AND admin1=?"
+        params: list[object] = [codice]
+        if country:
+            sql += " AND country=?"
+            params.append(country)
+        righe = list(conn.execute(sql, params).fetchall())
+        visti = {r["geonameid"] for r in righe}
+        for cc, mappa in _SUDDIVISIONI_ISO.items():
+            if country and cc != country:
+                continue
+            admin1 = mappa.get(codice)
+            if admin1 is None:
+                continue
+            for r in conn.execute(
+                    "SELECT * FROM luoghi WHERE tipo='admin1' AND country=? AND admin1=?",
+                    (cc, admin1)).fetchall():
+                if r["geonameid"] not in visti:
+                    visti.add(r["geonameid"])
+                    righe.append(r)
+        return righe
+
+    @staticmethod
+    def _stacca(parte: str, funzione, valida_resto=None) -> tuple[sqlite3.Row | None, str]:
         parte = parte.strip()
         trovato = funzione(parte)
         if trovato is not None:
             return trovato, ""
         parole = parte.split()
         for n in range(min(6, len(parole) - 1), 0, -1):
-            trovato = funzione(" ".join(parole[-n:]))
-            if trovato is not None:
-                return trovato, " ".join(parole[:-n])
-            trovato = funzione(" ".join(parole[:n]))
-            if trovato is not None:
-                return trovato, " ".join(parole[n:])
+            for cand, resto in ((" ".join(parole[-n:]), " ".join(parole[:-n])),
+                                (" ".join(parole[:n]), " ".join(parole[n:]))):
+                if len(cand) < 2:
+                    continue
+                trovato = funzione(cand)
+                if trovato is not None and (valida_resto is None or valida_resto(resto, trovato)):
+                    return trovato, resto
         return None, parte
 
-    def _citta(self, testo: str, country: str | None,
-               stato: sqlite3.Row | None) -> sqlite3.Row | None:
+    def _resto_valido(self, resto: str, paese: sqlite3.Row) -> bool:
+        resto = _PREFISSO.sub("", resto).strip(" -–—")
+        if not resto:
+            return True
+        parole = _chiave(resto).split()
+        rumore = _RUMORE_STATO | {"of", "di", "de", "del", "der", "the", "la", "le", "el"}
+        if parole and len(parole) <= 3 and all(p in rumore for p in parole):
+            return True
+        codice = paese["country"]
+        if self._stato(resto, codice) is not None or self._citta(resto, codice, None) is not None:
+            return True
+        stato, citta_testo = self._stacca(resto, lambda t: self._stato(t, codice))
+        return stato is not None and (
+            not citta_testo or self._citta(citta_testo, codice, stato) is not None)
+
+    def _citta_righe(self, testo: str, country: str | None,
+                     stato: sqlite3.Row | None) -> list[sqlite3.Row]:
         chiave = _chiave(_PREFISSO.sub("", testo).strip())
         if not chiave:
-            return None
+            return []
         args: list[object] = [chiave]
         filtro = ""
         if country:
@@ -451,10 +625,14 @@ class GeoNamesResolver:
         if stato is not None:
             filtro += " AND l.admin1=?"
             args.append(stato["admin1"])
-        righe = self._connection().execute(f"""
+        return self._connection().execute(f"""
             SELECT DISTINCT l.* FROM nomi n JOIN luoghi l USING (geonameid)
             WHERE n.nome_chiave=? AND l.tipo='city'{filtro}
             ORDER BY l.popolazione DESC, l.geonameid""", args).fetchall()
+
+    def _citta(self, testo: str, country: str | None,
+               stato: sqlite3.Row | None) -> sqlite3.Row | None:
+        righe = self._citta_righe(testo, country, stato)
         if not righe:
             return None
         if country is None and stato is None and len({r["country"] for r in righe}) != 1:
@@ -473,108 +651,331 @@ class GeoNamesResolver:
                          state=nome_stato, city=row["nome"], lat=row["lat"], lon=row["lon"],
                          remote_scope=remote_scope, status="resolved")
 
+    @staticmethod
+    def _segmenti(testo: str) -> list[str]:
+        out: list[str] = []
+        for p in re.split(r"[,/|():;]+|\s+[-–—]\s+", testo):
+            p = re.sub(r"\s+\d{3,10}(?:-\d{3,4})?$", "", p.strip(" \t-–—"))
+            if not p or p.isdigit() or len(p) == 1:
+                continue
+            if _PLACEHOLDER.fullmatch(p) or _CAP.fullmatch(p):
+                continue
+            out.append(p)
+        return out
+
+    @staticmethod
+    def _precedente(segs: list[str], indice: int) -> tuple[int, str | None]:
+        for j in range(indice - 1, -1, -1):
+            if not _CODICE_BREVE.fullmatch(segs[j]) or len(segs[j]) > 2:
+                return j, segs[j]
+        return -1, None
+
+    def _valuta_coda(self, precedente: str | None, token: str,
+                     country: str | None = None):
+        subs = self._suddivisioni_da_codice(token, country)
+        paese = self._paese(token)
+        if country and (paese is None or paese["country"] != country):
+            paese = None
+        if not subs and paese is None:
+            return None
+        if precedente is None:
+            if paese is not None:
+                return paese, None, None, "paese_esplicito"
+            if len({s["country"] for s in subs}) == 1:
+                return self._paese(subs[0]["country"]), subs[0], None, "suddivisione"
+            return None
+        opzioni = []
+        for s in subs:
+            citta_row = self._citta(precedente, s["country"], s)
+            if citta_row is not None:
+                opzioni.append((citta_row["popolazione"], s["country"], s, citta_row, "suddivisione"))
+        if paese is not None:
+            citta_row = self._citta(precedente, paese["country"], None)
+            if citta_row is not None:
+                opzioni.append((citta_row["popolazione"], paese["country"], None, citta_row,
+                                "paese_esplicito"))
+        if not opzioni:
+            for s in subs:
+                citta_row = self._citta(precedente, s["country"], None)
+                if citta_row is not None:
+                    opzioni.append((citta_row["popolazione"], s["country"], None, citta_row,
+                                    "suddivisione"))
+        if not opzioni:
+            return None
+        opzioni.sort(key=lambda x: -x[0])
+        if len(opzioni) > 1 and opzioni[0][0] == opzioni[1][0] and opzioni[0][1] != opzioni[1][1]:
+            return None
+        _, cc, st, citta_row, ev = opzioni[0]
+        if st is None and citta_row["admin1"]:
+            st = self._stato(citta_row["admin1"], cc)
+        return self._paese(cc), st, citta_row, ev
+
+    def _finisci(self, paese_row: sqlite3.Row | None, stato_row: sqlite3.Row | None,
+                 citta_row: sqlite3.Row | None, restanti: list[str], city: str | None,
+                 remote_scope: str | None) -> tuple[GeoResult, str]:
+        codice = paese_row["country"] if paese_row is not None else None
+        if stato_row is not None:
+            codice = stato_row["country"]
+            paese_row = self._paese(codice)
+        candidati_citta: list[str] = []
+        intento_stato = stato_row is not None
+        for parte in restanti:
+            if stato_row is None:
+                stato_row = self._stato(parte, codice)
+                if stato_row is None and _CODICE_BREVE.fullmatch(parte):
+                    subs = self._suddivisioni_da_codice(parte, codice)
+                    if len(subs) == 1:
+                        stato_row = subs[0]
+                if stato_row is None and len(parte.split()) > 1:
+                    stato_row, resto = self._stacca(
+                        parte, lambda t, cc=codice: self._stato(t, cc))
+                    if stato_row is not None and resto:
+                        candidati_citta.append(resto)
+                    if stato_row is not None:
+                        intento_stato = True
+                        continue
+                if stato_row is not None:
+                    codice = stato_row["country"]
+                    paese_row = self._paese(codice)
+                    intento_stato = True
+                    continue
+            if self._stati(_PREFISSO.sub("", parte), codice):
+                intento_stato = True
+            candidati_citta.append(parte)
+        if citta_row is None and (not intento_stato or city or candidati_citta):
+            for cand in ([city] if city else []) + candidati_citta:
+                pulito = _PREFISSO.sub("", cand).strip()
+                if not pulito:
+                    continue
+                trovata = self._citta(pulito, codice, stato_row)
+                if trovata is None:
+                    continue
+                if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
+                    return self._unresolved(remote_scope), "non_risolto"
+                citta_row = trovata
+        scope = remote_scope
+        if citta_row is not None:
+            if scope == "unknown":
+                scope = "city"
+            return self._city_result(citta_row, stato_row, scope), "citta"
+        if stato_row is not None:
+            if scope == "unknown":
+                scope = "state"
+            return self._state_result(stato_row, scope), "suddivisione"
+        if paese_row is not None:
+            if scope == "unknown":
+                scope = "country"
+            return self._country_result(paese_row, scope), "paese_esplicito"
+        return self._unresolved(scope), "non_risolto"
+
+    def _singolo(self, parte: str, remote_scope: str | None) -> tuple[GeoResult, str]:
+        paese = self._paese(parte)
+        if paese is not None:
+            return self._finisci(paese, None, None, [], None, remote_scope)
+        citta_row = self._citta(parte, None, None)
+        if citta_row is not None:
+            return self._finisci(self._paese(citta_row["country"]), None, citta_row, [],
+                                 None, remote_scope)
+        righe_citta = self._citta_righe(parte, None, None)
+        if len({r["country"] for r in righe_citta}) > 1:
+            return self._unresolved(remote_scope), "non_risolto"
+        stato = self._stato(parte)
+        if stato is not None:
+            return self._finisci(self._paese(stato["country"]), stato, None, [],
+                                 None, remote_scope)
+        paese, resto = self._stacca(parte, self._paese, valida_resto=self._resto_valido)
+        if paese is not None:
+            return self._finisci(paese, None, None, [resto] if resto else [], None, remote_scope)
+        stato, resto = self._stacca(parte, self._stato)
+        if stato is not None:
+            return self._finisci(self._paese(stato["country"]), stato, None,
+                                 [resto] if resto else [], None, remote_scope)
+        return self._unresolved(remote_scope), "non_risolto"
+
+    def _multi(self, segs: list[str], paese_row: sqlite3.Row | None,
+               stato_row: sqlite3.Row | None, city: str | None,
+               remote_scope: str | None) -> tuple[GeoResult, str]:
+        restanti = list(segs)
+        citta_row = None
+        if paese_row is None:
+            for i in range(len(segs) - 1, 0, -1):
+                token = segs[i]
+                j, prec = self._precedente(segs, i)
+                if _CODICE_BREVE.fullmatch(token):
+                    subs = self._suddivisioni_da_codice(token)
+                    paese = self._paese(token)
+                    if paese is not None and not subs:
+                        paese_row = paese
+                        restanti = segs[:i]
+                        break
+                    esito = self._valuta_coda(prec, token)
+                    if esito is not None:
+                        paese_row, stato_row, citta_row, _ = esito
+                        restanti = segs[:j] if citta_row is not None else segs[:i]
+                        break
+                else:
+                    paese = self._paese(token)
+                    stati = self._stati(token)
+                    if paese is not None and not stati:
+                        paese_row = paese
+                        restanti = segs[:i]
+                        break
+                    if stati and prec is not None and (paese is not None or len(stati) > 1):
+                        esito = self._valuta_coda_nome(prec, paese, stati)
+                        if esito is not None:
+                            paese_row, stato_row, citta_row, _ = esito
+                            restanti = segs[:j]
+                            break
+                    if paese is None and len(stati) == 1:
+                        st = stati[0]
+                        paese_row = self._paese(st["country"])
+                        stato_row = st
+                        restanti = segs[:i]
+                        if prec is not None:
+                            citta_row = (self._citta(prec, st["country"], st)
+                                         or self._citta(prec, st["country"], None))
+                            if citta_row is not None:
+                                restanti = segs[:j]
+                        break
+                    if i == len(segs) - 1:
+                        staccato, resto = self._stacca(
+                            token, self._paese, valida_resto=self._resto_valido)
+                        if staccato is not None:
+                            paese_row = staccato
+                            restanti = segs[:i] + ([resto] if resto else [])
+                            break
+        if paese_row is not None and citta_row is None:
+            cc = paese_row["country"]
+            while restanti and self._paese(restanti[-1]) is not None \
+                    and self._paese(restanti[-1])["country"] == cc \
+                    and not self._suddivisioni_da_codice(restanti[-1], cc):
+                restanti = restanti[:-1]
+            if stato_row is None and len(restanti) >= 2:
+                token = restanti[-1]
+                j, prec = self._precedente(restanti, len(restanti) - 1)
+                if _CODICE_BREVE.fullmatch(token):
+                    esito = self._valuta_coda(prec, token, country=cc)
+                    if esito is not None:
+                        _, stato_row, citta_row, _ = esito
+                        restanti = restanti[:j] if citta_row is not None else restanti[:-1]
+                else:
+                    stati = [s for s in self._stati(token, cc)]
+                    if len(stati) == 1:
+                        stato_row = stati[0]
+                        if prec is not None:
+                            citta_row = (self._citta(prec, cc, stato_row)
+                                         or self._citta(prec, cc, None))
+                            if citta_row is not None:
+                                restanti = restanti[:j]
+                            else:
+                                restanti = restanti[:-1]
+        return self._finisci(paese_row, stato_row, citta_row, restanti, city, remote_scope)
+
+    def _valuta_coda_nome(self, precedente: str, paese: sqlite3.Row | None,
+                          stati: list[sqlite3.Row]):
+        opzioni = []
+        for s in stati:
+            citta_row = self._citta(precedente, s["country"], s)
+            if citta_row is not None:
+                opzioni.append((citta_row["popolazione"], s["country"], s, citta_row, "suddivisione"))
+        if paese is not None:
+            citta_paese = self._citta(precedente, paese["country"], None)
+            if citta_paese is not None:
+                opzioni.append((citta_paese["popolazione"], paese["country"], None, citta_paese,
+                                "paese_esplicito"))
+        if not opzioni:
+            return None
+        opzioni.sort(key=lambda x: -x[0])
+        if len(opzioni) > 1 and opzioni[0][0] == opzioni[1][0] and opzioni[0][1] != opzioni[1][1]:
+            return None
+        _, _, st, citta_row, ev = opzioni[0]
+        return self._paese(citta_row["country"]), st, citta_row, ev
+
     def country(self, nome: str | None) -> GeoResult | None:
         try:
-            row = self._paese(nome)
+            row = self._paese(nome, strutturato=True)
             return self._country_result(row) if row is not None else self._unresolved()
         except (OSError, sqlite3.Error):
             return self._unresolved()
 
-    def resolve(self, location: str | None = None, *, country: str | None = None,
-                state: str | None = None, city: str | None = None) -> GeoResult | None:
+    def resolve_con_evidenza(self, location: str | None = None, *, country: str | None = None,
+                             state: str | None = None, city: str | None = None,
+                             country_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
         if not any(v and str(v).strip() for v in (location, country, state, city)):
-            return None
+            return None, "non_risolto"
         testo = str(location or "")
         remote = bool(_REMOTE.search(testo))
         worldwide = bool(_WORLDWIDE.search(testo))
         testo = _REMOTE.sub(" ", testo)
         remote_scope = "worldwide" if worldwide else ("unknown" if remote else None)
         try:
-            paese_row = self._paese(country) if country else None
+            paese_row = self._paese(country, strutturato=True) if country else None
             if country and paese_row is None:
-                return self._unresolved(remote_scope)
+                return self._unresolved(remote_scope), "non_risolto"
             codice = paese_row["country"] if paese_row is not None else None
             stato_row = self._stato(state, codice) if state else None
-            if state and stato_row is None:
-                return self._unresolved(remote_scope)
+            if state and stato_row is None and not country:
+                stati = self._stati(state)
+                if len({s["country"] for s in stati}) == 1:
+                    stato_row = stati[0]
+                else:
+                    return self._unresolved(remote_scope), "non_risolto"
             if stato_row is not None:
                 if codice and stato_row["country"] != codice:
-                    return self._unresolved(remote_scope)
+                    return self._unresolved(remote_scope), "non_risolto"
                 codice = stato_row["country"]
                 paese_row = self._paese(codice)
-            parti = [p.strip() for p in re.split(r"[,/|():]+", testo) if p.strip()]
-            restanti: list[str] = []
-            intento_stato = False
-            for parte in parti:
-                if paese_row is None:
-                    candidato, resto = self._stacca(parte, self._paese)
-                    if candidato is not None:
-                        # Georgia e altre collisioni admin/paese restano admin
-                        # quando il contesto contiene una localita' separata.
-                        if len(parti) > 1 and not resto and self._stati(parte):
-                            restanti.append(parte)
-                            continue
-                        paese_row = candidato
-                        codice = candidato["country"]
-                        parte = resto
-                if parte:
-                    restanti.append(parte)
-            residue: list[str] = []
-            for parte in restanti:
-                if stato_row is not None and (len(parti) > 1 or len(parte.split()) > 1):
-                    ripetuto, resto = self._stacca(
-                        parte, lambda t, codice=codice: self._stato(t, codice))
-                    if ripetuto is not None:
-                        if ripetuto["geonameid"] != stato_row["geonameid"]:
-                            return self._unresolved(remote_scope)
-                        if resto:
-                            residue.append(resto)
-                        continue
-                if stato_row is None:
-                    candidato, resto = self._stacca(
-                        parte, lambda t, codice=codice: self._stato(t, codice))
-                    if candidato is not None:
-                        stato_row = candidato
-                        intento_stato = True
-                        if codice and candidato["country"] != codice:
-                            return self._unresolved(remote_scope)
-                        codice = candidato["country"]
-                        paese_row = self._paese(codice)
-                        if resto:
-                            residue.append(resto)
-                        continue
-                    if self._stati(_PREFISSO.sub("", parte), codice):
-                        intento_stato = True
-                if parte:
-                    residue.append(parte)
-            candidate_citta = ([city] if city else []) + residue
-            citta_row = None
-            if not intento_stato or city or residue:
-                for candidato in candidate_citta:
-                    pulito = _PREFISSO.sub("", candidato).strip()
-                    if not pulito:
-                        continue
-                    trovata = self._citta(pulito, codice, stato_row)
-                    if trovata is None:
-                        continue
-                    if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
-                        return self._unresolved(remote_scope)
-                    citta_row = trovata
-            if citta_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "city"
-                return self._city_result(citta_row, stato_row, remote_scope)
-            if stato_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "state"
-                return self._state_result(stato_row, remote_scope)
-            if paese_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "country"
-                return self._country_result(paese_row, remote_scope)
-            return self._unresolved(remote_scope)
+            alternative = [a.strip() for a in testo.split(";") if a.strip()] or [""]
+            if len(alternative) > 1:
+                risolte = []
+                primo_esito = None
+                for alt in alternative:
+                    res, ev = self.resolve_con_evidenza(
+                        alt, country=country, state=state, city=city,
+                        country_dichiarato=country_dichiarato)
+                    if primo_esito is None and res is not None:
+                        primo_esito = (res, ev)
+                    if res is not None and res.status == "resolved":
+                        risolte.append((res, ev))
+                if not risolte:
+                    return primo_esito or (self._unresolved(remote_scope), "non_risolto")
+                if country_dichiarato and paese_row is not None:
+                    nel_paese = [x for x in risolte if x[0].country == paese_row["country"]]
+                    return nel_paese[0] if nel_paese else self._finisci(
+                        paese_row, stato_row, None, [], None, remote_scope)
+                if len({x[0].country for x in risolte}) > 1:
+                    return self._unresolved(remote_scope), "non_risolto"
+                return risolte[0]
+            segmenti = self._segmenti(testo)
+            if not segmenti:
+                if (paese_row is not None and not country_dichiarato and testo.strip()
+                        and _PLACEHOLDER.fullmatch(testo.strip())):
+                    return self._unresolved(remote_scope), "non_risolto"
+                if paese_row is not None and (not testo.strip() or _PLACEHOLDER.fullmatch(testo.strip())
+                                              or _REMOTE.fullmatch(str(location or "").strip())):
+                    return self._finisci(paese_row, stato_row, None, [], city, remote_scope)
+                if country_dichiarato and paese_row is not None:
+                    return self._finisci(paese_row, stato_row, None, [], None, remote_scope)
+                return self._unresolved(remote_scope), "non_risolto"
+            if len(segmenti) == 1 and paese_row is None and stato_row is None and not city:
+                return self._singolo(segmenti[0], remote_scope)
+            esito, evidenza = self._multi(segmenti, paese_row, stato_row, city, remote_scope)
+            if (country_dichiarato and paese_row is not None
+                    and (esito.status != "resolved" or esito.country != paese_row["country"])):
+                return self._finisci(paese_row, stato_row, None, [], None, remote_scope)
+            if evidenza == "citta":
+                evidenza = "suddivisione" if stato_row is not None or len(segmenti) > 1 else "citta"
+            return esito, evidenza
         except (OSError, sqlite3.Error):
-            return self._unresolved(remote_scope)
+            return self._unresolved(remote_scope), "non_risolto"
+
+    def resolve(self, location: str | None = None, *, country: str | None = None,
+                state: str | None = None, city: str | None = None,
+                country_dichiarato: bool = False) -> GeoResult | None:
+        esito, _ = self.resolve_con_evidenza(
+            location, country=country, state=state, city=city,
+            country_dichiarato=country_dichiarato)
+        return esito
 
     risolvi = resolve
 
@@ -608,11 +1009,24 @@ def resolver_globale() -> GeoNamesResolver | None:
 
 
 def risolvi(localita: str | None = None, *, country: str | None = None,
-            state: str | None = None, city: str | None = None) -> GeoResult | None:
+            state: str | None = None, city: str | None = None,
+            country_dichiarato: bool = False) -> GeoResult | None:
     resolver = resolver_globale()
     if resolver is None:
         return None
-    return resolver.resolve(localita, country=country, state=state, city=city)
+    return resolver.resolve(localita, country=country, state=state, city=city,
+                            country_dichiarato=country_dichiarato)
+
+
+def risolvi_con_evidenza(localita: str | None = None, *, country: str | None = None,
+                         state: str | None = None, city: str | None = None,
+                         country_dichiarato: bool = False):
+    resolver = resolver_globale()
+    if resolver is None:
+        return None, "non_risolto"
+    return resolver.resolve_con_evidenza(
+        localita, country=country, state=state, city=city,
+        country_dichiarato=country_dichiarato)
 
 
 def risolvi_paese(nome: str | None) -> GeoResult | None:

@@ -152,6 +152,14 @@ def _paese_all_ingresso(j) -> str | None:
     come correzione e ripiego (paese dominante dell'azienda)."""
     if j.country:
         return j.country
+    from .normalizzazione import geo_dichiarata_raw
+    feed_country, _, _ = geo_dichiarata_raw(j.raw)
+    if feed_country:
+        from .geonames import risolvi_paese, snapshot_configurato
+        if snapshot_configurato():
+            esito = risolvi_paese(feed_country)
+            if esito is not None and esito.status == "resolved":
+                return esito.country
     testo = ((j.location or "") + " " + (j.city or "")).strip()
     if not testo:
         return None
@@ -160,8 +168,8 @@ def _paese_all_ingresso(j) -> str | None:
         from .geografia import paese_da_localita
     except Exception:  # noqa: BLE001 — geonamescache assente: si resta senza
         return None
-    return (_paese_dal_testo(testo.lower()) or paese_da_localita(j.location)
-            or paese_da_localita(j.city))
+    return (paese_da_localita(j.location) or paese_da_localita(j.city)
+            or _paese_dal_testo(testo.lower()))
 
 ATS_DSN = os.environ.get(
     "ATS_DATABASE_URL",
@@ -317,7 +325,7 @@ def _scrivi_offerta(conn, j, stats: dict[str, int]) -> None:
     from .geonames import resolver_globale
     from .normalizzazione import geografia_pubblica
 
-    geo = geografia_pubblica(j.location, j.country, None, j.city)
+    geo = geografia_pubblica(j.location, j.country, None, j.city, raw=j.raw)
     geo["city"] = _citta_o_none(geo.get("city"))
     resolver = resolver_globale()
     geo_version = resolver.version if resolver is not None else "pending"

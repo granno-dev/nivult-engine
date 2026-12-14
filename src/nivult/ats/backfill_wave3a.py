@@ -153,7 +153,8 @@ def _prepara_lavori(righe, versione_snapshot: str) -> dict:
     dettagli_nuovi = []
     registry = []
     for r in righe:
-        geo = geografia_pubblica(r["location"], r["country"], r["state"], r["city"])
+        geo = geografia_pubblica(r["location"], r["country"], r["state"], r["city"],
+                                 raw=r.get("raw"))
         record_job = {
             "id": str(r["id"]), "seniority": normalizza_seniority(r["seniority"]),
             "remote": remote_da_localita(r["location"], r["remote"]),
@@ -294,7 +295,7 @@ def _select(conn, entita: str, after, batch_size: int, retry_ids: set[str]):
             params = (VERSIONE,)
     else:
         select = """
-            SELECT j.id, j.location, j.country, j.city, j.seniority, j.remote,
+            SELECT j.id, j.location, j.country, j.city, j.raw, j.seniority, j.remote,
                    j.employment_type, j.remote_scope, j.geoname_id,
                    j.geo_snapshot_version, j.geo_status, j.dq_version,
                    d.job_id AS detail_job_id, d.state, d.latitude, d.longitude, d.geo_da,
