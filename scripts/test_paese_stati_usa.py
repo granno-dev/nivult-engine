@@ -57,7 +57,8 @@ def snapshot_sintetico(tmp_path):
         "DE.02\tBavaria\tBavaria\t2010\n"
         "DE.16\tState of Berlin\tState of Berlin\t2011\n"
         "FR.11\tÎle-de-France\tÎle-de-France\t2012\n"
-        "IT.04\tCampania\tCampania\t2013\n", encoding="utf-8")
+        "IT.04\tCampania\tCampania\t2013\n"
+        "US.CA\tCalifornia\tCalifornia\t2014\n", encoding="utf-8")
     (raw / "cities1000.txt").write_text("\n".join([
         _city(1001, "Albuquerque", "US", "NM", 560000),
         _city(1002, "Florham Park", "US", "NJ", 12000),
@@ -80,6 +81,7 @@ def snapshot_sintetico(tmp_path):
         _city(1019, "Bogotá", "CO", "DC", 7000000),
         _city(1020, "Victoria", "CA", "02", 90000),
         _city(1021, "Naples", "IT", "04", 950000),
+        _city(1022, "Los Angeles", "US", "CA", 3900000),
     ]) + "\n", encoding="utf-8")
     (raw / "alternateNamesV2.txt").write_text("\n".join([
         _alias(1, 3005, "de", "Deutschland"),
@@ -129,6 +131,7 @@ def test_r1_paese_dal_testo(testo, atteso):
     ("Bogotá, CO", "CO", None, "Bogotá"),
     ("La Spezia", "IT", None, "La Spezia"),
     ("Napoli IT", "IT", None, None),
+    ("Los Angeles: S Figueroa St/ 8th St", "US", "California", "Los Angeles"),
 ])
 def test_r2_r3_r4_destra_a_sinistra(snapshot_sintetico, loc, country, state, city):
     with GeoNamesResolver(snapshot_sintetico) as r:
@@ -139,6 +142,15 @@ def test_r2_r3_r4_destra_a_sinistra(snapshot_sintetico, loc, country, state, cit
         assert res.state == state
     if city is not None:
         assert res.city == city
+
+
+def test_conflitto_paese_regione_dichiarati_nel_feed(snapshot_sintetico):
+    raw = {"jobLocation": {"address": {
+        "addressCountry": "CO", "addressRegion": "Bavaria", "addressLocality": "Munich"}}}
+    # addressCountry=CO (Colombia) + addressRegion=Bavaria (DE): non aggancia
+    # una cittadina omonima in CO, ricade sulla regione/citta' esplicite (DE).
+    geo = geografia_pubblica("Munich", None, None, "Munich", raw=raw)
+    assert geo["country"] == "DE"
 
 
 @pytest.mark.parametrize("loc", ["N/A", "n/a", "TBD", "Various", "Varie", "-", "Toledo"])

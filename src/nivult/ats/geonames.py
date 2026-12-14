@@ -720,6 +720,9 @@ class GeoNamesResolver:
         candidati_citta: list[str] = []
         intento_stato = stato_row is not None
         for parte in restanti:
+            if codice is None:
+                candidati_citta.append(parte)
+                continue
             if stato_row is None:
                 stato_row = self._stato(parte, codice)
                 if stato_row is None and _CODICE_BREVE.fullmatch(parte):
@@ -900,7 +903,8 @@ class GeoNamesResolver:
 
     def resolve_con_evidenza(self, location: str | None = None, *, country: str | None = None,
                              state: str | None = None, city: str | None = None,
-                             country_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
+                             country_dichiarato: bool = False,
+                             state_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
         if not any(v and str(v).strip() for v in (location, country, state, city)):
             return None, "non_risolto"
         testo = str(location or "")
@@ -914,6 +918,13 @@ class GeoNamesResolver:
                 return self._unresolved(remote_scope), "non_risolto"
             codice = paese_row["country"] if paese_row is not None else None
             stato_row = self._stato(state, codice) if state else None
+            if state and stato_row is None and country and country_dichiarato and state_dichiarato:
+                # Il feed dichiara insieme paese e regione di due paesi diversi
+                # (es. addressCountry='CU' + addressRegion='Huila Department'):
+                # non forzare il paese su una cittadina omonima.
+                stati = self._stati(state)
+                if stati and all(s["country"] != codice for s in stati):
+                    return self._unresolved(remote_scope), "non_risolto"
             if state and stato_row is None and not country:
                 stati = self._stati(state)
                 if len({s["country"] for s in stati}) == 1:
@@ -932,7 +943,8 @@ class GeoNamesResolver:
                 for alt in alternative:
                     res, ev = self.resolve_con_evidenza(
                         alt, country=country, state=state, city=city,
-                        country_dichiarato=country_dichiarato)
+                        country_dichiarato=country_dichiarato,
+                        state_dichiarato=state_dichiarato)
                     if primo_esito is None and res is not None:
                         primo_esito = (res, ev)
                     if res is not None and res.status == "resolved":
@@ -971,10 +983,12 @@ class GeoNamesResolver:
 
     def resolve(self, location: str | None = None, *, country: str | None = None,
                 state: str | None = None, city: str | None = None,
-                country_dichiarato: bool = False) -> GeoResult | None:
+                country_dichiarato: bool = False,
+                state_dichiarato: bool = False) -> GeoResult | None:
         esito, _ = self.resolve_con_evidenza(
             location, country=country, state=state, city=city,
-            country_dichiarato=country_dichiarato)
+            country_dichiarato=country_dichiarato,
+            state_dichiarato=state_dichiarato)
         return esito
 
     risolvi = resolve
@@ -1010,23 +1024,27 @@ def resolver_globale() -> GeoNamesResolver | None:
 
 def risolvi(localita: str | None = None, *, country: str | None = None,
             state: str | None = None, city: str | None = None,
-            country_dichiarato: bool = False) -> GeoResult | None:
+            country_dichiarato: bool = False,
+            state_dichiarato: bool = False) -> GeoResult | None:
     resolver = resolver_globale()
     if resolver is None:
         return None
     return resolver.resolve(localita, country=country, state=state, city=city,
-                            country_dichiarato=country_dichiarato)
+                            country_dichiarato=country_dichiarato,
+                            state_dichiarato=state_dichiarato)
 
 
 def risolvi_con_evidenza(localita: str | None = None, *, country: str | None = None,
                          state: str | None = None, city: str | None = None,
-                         country_dichiarato: bool = False):
+                         country_dichiarato: bool = False,
+                         state_dichiarato: bool = False):
     resolver = resolver_globale()
     if resolver is None:
         return None, "non_risolto"
     return resolver.resolve_con_evidenza(
         localita, country=country, state=state, city=city,
-        country_dichiarato=country_dichiarato)
+        country_dichiarato=country_dichiarato,
+        state_dichiarato=state_dichiarato)
 
 
 def risolvi_paese(nome: str | None) -> GeoResult | None:
