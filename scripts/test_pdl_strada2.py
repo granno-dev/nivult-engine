@@ -35,7 +35,7 @@ import duckdb
 import pytest
 
 from nivult import migrate
-from nivult.ats import company_shadow, esporta, pdl_merge, shadow_export
+from nivult.ats import aziende_pdl, company_shadow, esporta, pdl_merge, shadow_export
 from nivult.ats.company_claims import integra_pdl_merge_nel_build
 from nivult.ats.company_outcore import (
     _create_golden,
@@ -762,3 +762,213 @@ def test_migrazione_0136_scope_ats_lock_e_nessuna_fk():
     assert not re.search(r"\bFOREIGN\s+KEY\b|\bREFERENCES\b", testo, re.IGNORECASE)
     assert "PRIMARY KEY (golden_id, dominio)" in testo
     assert (percorso / "0135_wikidata_merge_values.sql").is_file()
+
+
+# ── --carica-schede / --annulla-schede (recupero orfani, Variante B) ─────
+
+def _csv_schede(percorso: Path, righe, intestazione=None) -> Path:
+    with percorso.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(intestazione or aziende_pdl._COLONNE_CARICA)
+        w.writerows(righe)
+    return percorso
+
+
+def _righe_schede_esempio():
+    f = aziende_pdl.FONTE
+    return [
+        ("ACME.COM", "pid1", "acme", "1990", "11-50", "london", "england",
+         "GB", "united kingdom", "software", "linkedin.com/company/acme", f),
+        ("beta.io", "pid2", "beta", "", "1-10", "", "", "", "", "", "", f),
+    ]
+
+
+class _CtxFinto:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _ConnCaricaFinta:
+    def __init__(self, cur):
+        self._cur = cur
+        self.transazioni = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return self._cur
+
+    def transaction(self):
+        self.transazioni += 1
+        return _CtxFinto()
+
+
+class _CurCaricaFinto:
+    """SELECT dominio/fonte con due liste (prima/dopo); registra tutto il SQL."""
+
+    def __init__(self, esistenti_prima, esistenti_dopo=None):
+        self._liste = [list(esistenti_prima),
+                       list(esistenti_prima if esistenti_dopo is None else esistenti_dopo)]
+        self.sql = []
+
+    def execute(self, sql, params=None):
+        self.sql.append((sql, params))
+        return self
+
+    def fetchall(self):
+        return self._liste.pop(0) if self._liste else []
+
+    def executemany(self, sql, lotti):
+        self.sql.append((sql, list(lotti)))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_carica_schede_csv_validato_normalizza_e_rifiuta(tmp_path):
+    p = _csv_schede(tmp_path / "ok.csv", _righe_schede_esempio())
+    schede = aziende_pdl._leggi_schede_csv(str(p))
+    assert schede == [
+        ("acme.com", "pid1", "acme", 1990, "11-50", "london", "england",
+         "GB", "united kingdom", "software", "linkedin.com/company/acme"),
+        ("beta.io", "pid2", "beta", None, "1-10", None, None, None, None,
+         None, None),
+    ]
+
+    with pytest.raises(SystemExit, match="intestazione"):
+        aziende_pdl._leggi_schede_csv(str(
+            _csv_schede(tmp_path / "head.csv", [], intestazione=("dominio",))))
+    with pytest.raises(SystemExit, match="fondata"):
+        aziende_pdl._leggi_schede_csv(str(_csv_schede(
+            tmp_path / "fondata.csv",
+            [("x.com", "p", "n", "millenovantanove", "", "", "", "", "", "",
+              "", aziende_pdl.FONTE)])))
+    with pytest.raises(SystemExit, match="duplicato"):
+        aziende_pdl._leggi_schede_csv(str(_csv_schede(
+            tmp_path / "dup.csv",
+            [("dup.com", "p1", "n", "", "", "", "", "", "", "", "",
+              aziende_pdl.FONTE),
+             ("dup.com", "p2", "n", "", "", "", "", "", "", "", "",
+              aziende_pdl.FONTE)])))
+    with pytest.raises(SystemExit, match="fonte inattesa"):
+        aziende_pdl._leggi_schede_csv(str(_csv_schede(
+            tmp_path / "fonte.csv",
+            [("y.com", "p", "n", "", "", "", "", "", "", "", "", "altro")])))
+
+
+def test_carica_schede_dry_run_readonly_e_conferma_transazione_unica(
+        tmp_path, monkeypatch):
+    p = _csv_schede(tmp_path / "schede.csv", _righe_schede_esempio())
+    cur = _CurCaricaFinto(esistenti_prima=[], esistenti_dopo=[
+        (d[0].lower(), aziende_pdl.MARCA_RECUPERO) for d in _righe_schede_esempio()])
+    conn = _ConnCaricaFinta(cur)
+    connessioni = []
+
+    def _connect(dsn, **kw):
+        connessioni.append(kw)
+        return conn
+
+    monkeypatch.setattr(aziende_pdl.psycopg, "connect", _connect)
+    rep = aziende_pdl.carica_schede(str(p), "postgresql://127.0.0.1:1/mai_usato")
+    assert rep["prima"]["da_inserire"] == 2
+    assert rep["eseguito"] is None
+    assert connessioni[0]["options"] == "-c default_transaction_read_only=on"
+    assert not any(s.lstrip().upper().startswith("INSERT") for s, _ in cur.sql)
+    assert conn.transazioni == 0
+    assert (tmp_path / "schede.csv.report.json").is_file()
+
+    cur2 = _CurCaricaFinto(esistenti_prima=[], esistenti_dopo=[
+        (d[0].lower(), aziende_pdl.MARCA_RECUPERO) for d in _righe_schede_esempio()])
+    conn2 = _ConnCaricaFinta(cur2)
+    monkeypatch.setattr(aziende_pdl.psycopg, "connect",
+                        lambda dsn, **kw: conn2)
+    backup = tmp_path / "backup.dump"
+    backup.write_bytes(b"pg_dump finto")
+    rep2 = aziende_pdl.carica_schede(
+        str(p), "postgresql://127.0.0.1:1/mai_usato",
+        conferma=True, backup_file=str(backup))
+    insert = [(s, par) for s, par in cur2.sql
+              if s.lstrip().upper().startswith("INSERT")]
+    assert len(insert) == 1
+    assert "ON CONFLICT DO NOTHING" in insert[0][0]
+    lotti = insert[0][1]
+    assert len(lotti) == 2
+    assert all(l["marcatore"] == aziende_pdl.MARCA_RECUPERO for l in lotti)
+    assert all("fonte" not in l for l in lotti)
+    assert conn2.transazioni == 1
+    assert rep2["eseguito"] == {"inserite": 2}
+    assert rep2["dopo"]["gia_marcate"] == 2
+    assert rep2["dopo"]["da_inserire"] == 0
+
+
+def test_carica_schede_idempotente_salta_marcate_e_presenti(tmp_path, monkeypatch):
+    righe = _righe_schede_esempio() + [
+        ("gamma.eu", "pid3", "gamma", "", "", "", "", "IT", "italy", "", "",
+         aziende_pdl.FONTE)]
+    p = _csv_schede(tmp_path / "schede.csv", righe)
+    esistenti = [("acme.com", aziende_pdl.MARCA_RECUPERO),
+                 ("beta.io", aziende_pdl.FONTE)]
+    cur = _CurCaricaFinto(esistenti_prima=esistenti, esistenti_dopo=esistenti)
+    conn = _ConnCaricaFinta(cur)
+    monkeypatch.setattr(aziende_pdl.psycopg, "connect", lambda dsn, **kw: conn)
+    backup = tmp_path / "backup.dump"
+    backup.write_bytes(b"pg_dump finto")
+    rep = aziende_pdl.carica_schede(
+        str(p), "postgresql://127.0.0.1:1/mai_usato",
+        conferma=True, backup_file=str(backup))
+    assert rep["prima"] == {"righe_file": 3, "domini_file": 3,
+                            "gia_marcate": 1, "gia_presenti_altro": 1,
+                            "da_inserire": 1}
+    insert = [(s, par) for s, par in cur.sql
+              if s.lstrip().upper().startswith("INSERT")]
+    assert len(insert[0][1]) == 1
+    assert insert[0][1][0]["dominio"] == "gamma.eu"
+
+
+def test_carica_schede_conferma_richiede_backup_prima_di_connettersi(
+        tmp_path, monkeypatch):
+    p = _csv_schede(tmp_path / "schede.csv", _righe_schede_esempio())
+    monkeypatch.setattr(
+        aziende_pdl.psycopg, "connect",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("connessione senza backup")))
+    with pytest.raises(SystemExit, match="backup"):
+        aziende_pdl.carica_schede(
+            str(p), "postgresql://127.0.0.1:1/mai_usato", conferma=True)
+
+
+def test_annulla_schede_cancella_solo_marcatore_in_transazione_unica(
+        tmp_path, monkeypatch):
+    cur = _CursoreFinto([(3,)])
+    conn = _ConnFinta(cur)
+    monkeypatch.setattr(aziende_pdl.psycopg, "connect", lambda *a, **k: conn)
+    rep = aziende_pdl.annulla_schede("postgresql://127.0.0.1:1/mai_usato")
+    assert rep["righe_prima"] == 3 and rep["eseguito"] is None
+    assert not any(s.lstrip().upper().startswith("DELETE") for s, _ in cur.sql)
+    assert conn.transazioni == 0
+
+    cur2 = _CursoreFinto([(3,), (0,)])
+    cur2.execute = _wrap_rowcount(cur2.execute, [3])
+    conn2 = _ConnFinta(cur2)
+    monkeypatch.setattr(aziende_pdl.psycopg, "connect", lambda *a, **k: conn2)
+    backup = tmp_path / "backup.dump"
+    backup.write_bytes(b"pg_dump finto")
+    rep2 = aziende_pdl.annulla_schede(
+        "postgresql://127.0.0.1:1/mai_usato", conferma=True,
+        backup_file=str(backup))
+    delete = [s for s, _ in cur2.sql if s.lstrip().upper().startswith("DELETE")]
+    assert len(delete) == 1
+    assert "DELETE FROM aziende_pdl WHERE fonte = %s" in delete[0]
+    assert conn2.transazioni == 1
+    assert rep2["eseguito"] == {"cancellate": 3}
+    assert rep2["righe_dopo"] == 0

@@ -71,6 +71,13 @@
       "motivo": "falso_abbinamento_letto_a_mano: rete dentistica Dental365 con 136 offerte US (fascia dichiarata 501-1000) vs scheda PDL 'dental365 nederland' Amsterdam NL 51-200 (pdl_id osservato FWp77So0u4oUOxP4aJ8iMAKpgAXE)",
       "fonte": "pdl-strada2-prep-20261213.md §3.1 (dubbio di perimetro confermato alla revisione del 14/12)",
       "deciso_il": "2026-12-14"
+    },
+    {
+      "dominio": "wfs.com",
+      "golden_id": "cff2dbdf-39f2-5203-b9b5-6ba3b8061fa7",
+      "motivo": "falso_abbinamento_letto_a_mano: tenant WFS con offerte GB/US vs scheda PDL 'world financial symposiums' US (pdl_id osservato dIhD6hKRjF3derAGKTBX6wo9afJD); omonimia, il Golden non e' il simposio",
+      "fonte": "pdl-variante-b-scrittura-20261214.md (lettura a mano del 14/12, approvata da Giuseppe)",
+      "deciso_il": "2026-12-14"
     }
   ]
 }
