@@ -50,6 +50,27 @@
       "motivo": "perimetro_sede_locale: scheda PDL 1-10 della singola residenza Rogersville (pdl_id osservato KPbB3fBujBGoOE3CEJP2zAkoTjZu) vs gruppo da 5.001-10.000",
       "fonte": "pdl-secco4-20261213.md (H4, unico scarto fascia giusto)",
       "deciso_il": "2026-12-13"
+    },
+    {
+      "dominio": "highpriority.gr",
+      "golden_id": "b6337de2-964f-5bbd-8b12-4fc6a64751ec",
+      "motivo": "falso_abbinamento_letto_a_mano: tenant 'Electric Power Systems International' con 55 offerte US vs scheda PDL 'high priority promotions' Atene GR 1-10 events services (pdl_id osservato Szo3CcJK9VmGwC7NHINBegimMSsE); perimetro fuorviante",
+      "fonte": "pdl-strada2-prep-20261213.md §3.1 (dubbio di perimetro confermato alla revisione del 14/12)",
+      "deciso_il": "2026-12-14"
+    },
+    {
+      "dominio": "ille-et-vilaine.fr",
+      "golden_id": "a43e1887-050c-52c3-88f6-a33414360355",
+      "motivo": "falso_abbinamento_letto_a_mano: CAF d'Ille et Vilaine (ente 11-50 dichiarato) vs scheda PDL 'departement d'ille-et-vilaine' 1001-5000 (pdl_id osservato qShxeY0hbC4Re0bCSBNC4wEsR1Ym), 1 sola offerta FR",
+      "fonte": "pdl-strada2-prep-20261213.md §3.1 (dubbio di perimetro confermato alla revisione del 14/12)",
+      "deciso_il": "2026-12-14"
+    },
+    {
+      "dominio": "dental365.nl",
+      "golden_id": "6644d92b-0e97-5ac5-a4ee-7e355858d905",
+      "motivo": "falso_abbinamento_letto_a_mano: rete dentistica Dental365 con 136 offerte US (fascia dichiarata 501-1000) vs scheda PDL 'dental365 nederland' Amsterdam NL 51-200 (pdl_id osservato FWp77So0u4oUOxP4aJ8iMAKpgAXE)",
+      "fonte": "pdl-strada2-prep-20261213.md §3.1 (dubbio di perimetro confermato alla revisione del 14/12)",
+      "deciso_il": "2026-12-14"
     }
   ]
 }
