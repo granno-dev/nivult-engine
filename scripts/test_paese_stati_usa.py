@@ -336,6 +336,9 @@ CASI_REALI_40 = [
     ("Lebanon", None, None, "LB"),
     ("Columbia", None, None, "CO"),
     ("Colombia", None, None, "CO"),
+    ("Ontario", None, None, "CA"),
+    ("Toronto; Ontario", None, None, "CA"),
+    ("Toronto, Ontario", None, None, "CA"),
 ]
 
 COLLISIONI_INTERNAZIONALI = [

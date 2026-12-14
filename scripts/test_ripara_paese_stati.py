@@ -140,6 +140,20 @@ def test_guardia_proc_esclude_flusso_e_se_stessi(tmp_path):
     assert all("999" not in t and "--flusso" not in t for t in trovati)
 
 
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_serve_raw_check_copre_anche_fuori_dai_44():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        assert ripara_mod.serve_raw_check("workday", "München, DE", "US") is True
+        assert ripara_mod.serve_raw_check("jsonld", "Emmen LU", "LU") is True
+        assert ripara_mod.serve_raw_check("workable", "Lebanon", "LB") is True
+        assert ripara_mod.serve_raw_check("jsonld", None, "NE") is True
+        assert ripara_mod.serve_raw_check("greenhouse", "Detmold", "DE") is False
+        assert ripara_mod.serve_raw_check("bamboohr", "Brandon, Manitoba", "CA") is False
+    finally:
+        configura_snapshot(None)
+
+
 def test_sql_lotti_audit_e_rollback_condizionato():
     assert "FOR UPDATE SKIP LOCKED" in ripara_mod.SQL_LOCK_LOTTO
     assert "ORDER BY j.id" in ripara_mod.SQL_LOCK_LOTTO

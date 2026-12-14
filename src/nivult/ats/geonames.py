@@ -776,13 +776,24 @@ class GeoNamesResolver:
         if paese is not None:
             return self._finisci(paese, None, None, [], None, remote_scope)
         citta_row = self._citta(parte, None, None)
+        righe_citta = self._citta_righe(parte, None, None)
+        paesi_citta = {r["country"] for r in righe_citta}
+        stato = self._stato(parte)
+        if stato is not None and stato["nome_chiave"] == _chiave(parte):
+            # Nome canonico esatto di una regione («Ontario», «New Mexico»,
+            # «Puebla»): vince sulle cittadine omonime estere; se invece le
+            # citta' omonime spaziano su piu' paesi («Manchester», «Durango»)
+            # resta ambiguo e non ricade sull'admin1.
+            if len(paesi_citta) > 1:
+                return self._unresolved(remote_scope), "non_risolto"
+            citta_nel_paese = citta_row if paesi_citta == {stato["country"]} else None
+            return self._finisci(self._paese(stato["country"]), stato, citta_nel_paese, [],
+                                 None, remote_scope)
+        if len(paesi_citta) > 1:
+            return self._unresolved(remote_scope), "non_risolto"
         if citta_row is not None:
             return self._finisci(self._paese(citta_row["country"]), None, citta_row, [],
                                  None, remote_scope)
-        righe_citta = self._citta_righe(parte, None, None)
-        if len({r["country"] for r in righe_citta}) > 1:
-            return self._unresolved(remote_scope), "non_risolto"
-        stato = self._stato(parte)
         if stato is not None:
             return self._finisci(self._paese(stato["country"]), stato, None, [],
                                  None, remote_scope)

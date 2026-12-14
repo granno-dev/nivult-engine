@@ -13,6 +13,13 @@ Per ogni offerta riparata aggiorna nella stessa transazione del lotto:
     (trg_delta_dettagli attivo). Se geo_da='dichiarato' (GPS dal feed) le
     coordinate dichiarate non vengono sovrascritte.
 
+Scandisce TUTTE le offerte attive in due passaggi: prima colonne strette
+(senza detoast di `raw`) per selezionare le candidate — cambio paese senza raw
+oppure localita' vuota/remota/singolo segmento non univoca su feed con paese
+strutturato — poi `raw` + `offerte_dettagli` solo sulle candidate.
+Così copre anche i falsi finiti fuori dai 44 sospetti (es. `München, DE`->US,
+`Paris, FR`->CH, `Emmen LU`->LU, `Cambridge, MA`->GB).
+
 Prerequisito per --conferma: migrazione 0137 applicata
 (`ats_jobs_geo_repair_audit`). Lotti 1.000–2.000 (default 1.000) con
 `ORDER BY id FOR UPDATE SKIP LOCKED`, connessione dedicata e commit per lotto,
@@ -54,6 +61,11 @@ SOSPETTE_44 = frozenset({
     "GN", "TK", "NF", "IM", "JM", "VC", "GD", "MS", "MQ", "GP", "RE", "SK",
     "TO", "NI", "OM", "KE", "BY", "AF", "GR", "RU",
 })
+PID_CON_RAW = frozenset({
+    "jsonld", "bamboohr", "workable", "smartrecruiters", "breezy", "ashby",
+    "oracle", "lever", "softgarden", "recruiterbox", "teamtailor",
+    "cornerstone", "icims", "jibe",
+})
 JOB_BLOCCANTI = (
     re.compile(r"nivult\.ats\.[e]sporta"),
     re.compile(r"[p]g_basebackup"),
@@ -64,7 +76,18 @@ JOB_BLOCCANTI = (
 CURSORE_DEFAULT = "/opt/nivult/ats-nightly-state/ripara-paese-stati-cursore.json"
 TABELLA_AUDIT = "ats_jobs_geo_repair_audit"
 
+# Passo A: scansione stretta di TUTTE le attive (niente detoast di raw).
 SQL_CANDIDATI = """
+SELECT j.id, j.platform_id, j.location, j.city, j.country
+  FROM ats_jobs j
+ WHERE j.expired_at IS NULL
+   AND j.id > %s
+ ORDER BY j.id
+ LIMIT %s
+"""
+
+# Passo B: raw + offerte_dettagli solo per le candidate (in --conferma con lock).
+SQL_RIGHE_PER_ID = """
 SELECT j.id, j.platform_id, j.slug, j.location, j.city, j.country,
        j.geoname_id, j.geo_status, j.geo_snapshot_version, j.remote_scope,
        j.dq_version, j.dq_normalized_at, j.content_updated_at, j.raw,
@@ -72,11 +95,8 @@ SELECT j.id, j.platform_id, j.slug, j.location, j.city, j.country,
        d.longitude, d.geo_da
   FROM ats_jobs j
   LEFT JOIN offerte_dettagli d ON d.job_id = j.id
- WHERE j.expired_at IS NULL
-   AND j.id > %s
-   AND j.country = ANY(%s)
- ORDER BY j.id
- LIMIT %s
+ WHERE j.id = ANY(%s::uuid[])
+   AND j.expired_at IS NULL
 """
 
 SQL_LOCK_LOTTO = """
@@ -399,6 +419,27 @@ def _riepilogo_aziende_e_ponte(conn, job_ids: list[str]) -> dict:
     }
 
 
+def serve_raw_check(pid: str, loc: str | None, old_country: str | None) -> bool:
+    """Filtro senza raw: cambio paese, oppure localita' non univoca (vuota,
+    remota, segnaposto, singolo segmento o citta' omonima) su feed con paese
+    strutturato. Se gia' risolve a un'unica citta' nel paese corrente, il raw
+    non ha omonimie da sciogliere (es. «Detmold»->DE, «München»->DE)."""
+    nuovo_c = geografia_pubblica(loc, old_country, None, None)["country"]
+    if nuovo_c != old_country:
+        return True
+    if pid not in PID_CON_RAW:
+        return False
+    segmenti = GeoNamesResolver._segmenti(str(loc or "")) if loc else []
+    if not loc or not loc.strip() or len(segmenti) <= 1:
+        resolver = resolver_globale()
+        if resolver is not None and segmenti:
+            citta = resolver._citta(segmenti[0], None, None)
+            if citta is not None and citta["country"] == old_country:
+                return False
+        return True
+    return False
+
+
 def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            annulla: bool = False, pausa_ms: int = 100, finestra: str = "08:00-22:30",
            cursore: str = CURSORE_DEFAULT, limite: int | None = None) -> dict:
@@ -446,42 +487,51 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 break
             if limite is not None and st["viste"] >= limite:
                 break
-            righe = conn.execute(SQL_CANDIDATI, (last_id, sorted(SOSPETTE_44), lotto)).fetchall()
+            righe = conn.execute(SQL_CANDIDATI, (last_id, lotto)).fetchall()
             if not righe:
                 break
             last_id = str(righe[-1][0])
+            st["viste"] += len(righe)
+            cand_ids = []
+            for jid, pid, loc, _city, old_country in righe:
+                if serve_raw_check(pid, loc, old_country):
+                    cand_ids.append(str(jid))
+            st["candidate_da_raw"] += len(cand_ids)
             preparati = []
-            for t in righe:
-                riga = _riga_da_tuple(t)
-                st["viste"] += 1
-                esito = valuta_fascia_a(riga, versione_snapshot)
-                if esito is None:
-                    continue
-                st["fascia_a"] += 1
-                if not esito["fascia_a_piena"]:
-                    st["fascia_a_solo_stato_singolo"] += 1
-                paesi_da[esito["prev_country"]] += 1
-                paesi_a[esito["new_country"]] += 1
-                regole[esito["regola"]] += 1
-                coppie[(esito["prev_country"], esito["new_country"])] += 1
-                if esito["new_country"] is None:
-                    st["a_non_risolto"] += 1
-                if esito["prev_detail_exists"] and (
-                        esito["prev_state"] != esito["new_state"]
-                        or esito["prev_latitude"] != esito["new_latitude"]
-                        or esito["prev_longitude"] != esito["new_longitude"]
-                        or esito["prev_geo_da"] != esito["new_geo_da"]):
-                    st["dettagli_da_aggiornare"] += 1
-                preparati.append(esito)
+            if cand_ids:
+                complete = conn.execute(SQL_RIGHE_PER_ID, (cand_ids,)).fetchall()
+                for t in complete:
+                    riga = _riga_da_tuple(t)
+                    esito = valuta_fascia_a(riga, versione_snapshot)
+                    if esito is None:
+                        continue
+                    st["fascia_a"] += 1
+                    if esito["prev_country"] not in SOSPETTE_44:
+                        st["fuori_44_sospetti"] += 1
+                    if not esito["fascia_a_piena"]:
+                        st["fascia_a_solo_stato_singolo"] += 1
+                    paesi_da[esito["prev_country"]] += 1
+                    paesi_a[esito["new_country"]] += 1
+                    regole[esito["regola"]] += 1
+                    coppie[(esito["prev_country"], esito["new_country"])] += 1
+                    if esito["new_country"] is None:
+                        st["a_non_risolto"] += 1
+                    if esito["prev_detail_exists"] and (
+                            esito["prev_state"] != esito["new_state"]
+                            or esito["prev_latitude"] != esito["new_latitude"]
+                            or esito["prev_longitude"] != esito["new_longitude"]
+                            or esito["prev_geo_da"] != esito["new_geo_da"]):
+                        st["dettagli_da_aggiornare"] += 1
+                    preparati.append(esito)
 
             if preparati and conferma:
                 bloccanti = processi_bloccanti()
                 if bloccanti:
                     raise SystemExit(f"Job partito durante la riparazione: stop: {bloccanti}")
+                ids = [p["job_id"] for p in preparati]
                 for tentativo in range(5):
                     try:
                         with conn.transaction():
-                            ids = [p["job_id"] for p in preparati]
                             sbloccate = {str(r[0]) for r in conn.execute(
                                 SQL_LOCK_LOTTO, (ids,)).fetchall()}
                             scrivibili = [p for p in preparati if p["job_id"] in sbloccate]
@@ -505,7 +555,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             if pausa_ms and conferma:
                 time.sleep(pausa_ms / 1000)
 
-        esito_cascata = _riepilogo_aziende_e_ponte(conn, job_ids_cambiati[:5000])
+        esito_cascata = _riepilogo_aziende_e_ponte(conn, job_ids_cambiati)
         vacuum_eseguito = False
         if conferma and not annulla and _puo_vacuum(conn):
             conn.execute("VACUUM (ANALYZE) public.ats_jobs")
