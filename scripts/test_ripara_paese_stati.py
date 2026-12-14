@@ -176,3 +176,71 @@ def test_migrazione_0137_scope_ats_e_campi_completi():
                 "prev_longitude REAL", "prev_geo_da", "new_country", "new_state",
                 "rolled_back_at"):
         assert col in sql
+
+
+# ── Giro 2 (14/12 sera): salti D1/D2 contati, D4.1 in fascia A, residui ────
+
+from collections import Counter
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("riga,atteso_a", [
+    (_riga(location="Philadelphia PA", country="PA"), "US"),
+    (_riga(location="US-NY-Jamaica", country="JM", platform_id="icims"), "US"),
+    (_riga(location="MD - Olney", country="MD"), "US"),
+    (_riga(location="86 - MIGNE AUXANCES", country="MQ", platform_id="agenzie"), "FR"),
+    (_riga(location="Nottinghamshire", country="TK", platform_id="workday"), "GB"),
+    (_riga(location="317 Commercial St. NE, Albuquerque NM 87102", country="NE"), "US"),
+    (_riga(location="SAINT JEAN DES MAUVRETS", country="JE", platform_id="agenzie"), "FR"),
+])
+def test_giro2_d4_1_forme_esplicite_in_fascia_a(riga, atteso_a):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        out = ripara_mod.valuta_fascia_a(riga, None)
+        assert out is not None
+        assert out["new_country"] == atteso_a
+        assert out["regola"] == "R1_R2_R3_R4_localita_esplicita"
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("riga,motivo_contatore", [
+    # D1: città univoca altrove, feed senza prova -> saltata e contata
+    (_riga(location="Berlin", country="NL", platform_id="jsonld",
+           raw={"countryCode": "NL"}), "saltate_conflitto_feed"),
+    (_riga(location="Beringe Limburg Netherlands", country="DE", platform_id="jsonld",
+           raw={"countryCode": "DE"}), "saltate_conflitto_feed"),
+    (_riga(location="Latin America", country="US", platform_id="jsonld",
+           raw={"countryCode": "IT"}), "saltate_conflitto_feed"),
+    # D2: più paesi nella stessa stringa -> saltata e contata
+    (_riga(location="Charlotte, New York, Santa Clara, Remote - US, Canada",
+           country="US", platform_id="greenhouse"), "saltate_multi_paese"),
+    # D4.2: micro-territorio da città singola -> resta e viene conteggiato
+    (_riga(location="Norfolk", country="NF", platform_id="jsonld"), "residuo_micro_fascia_b"),
+    (_riga(location="Jersey", country="JE", platform_id="jsonld"), "residuo_micro_fascia_b"),
+])
+def test_giro2_saltate_e_residui_contati(riga, motivo_contatore):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        contatori = Counter()
+        assert ripara_mod.valuta_fascia_a(riga, None, contatori=contatori) is None
+        assert contatori[motivo_contatore] == 1
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_giro2_conflitto_feed_marcato_nel_geo():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        riga = _riga(location="Berlin", country="NL", platform_id="jsonld",
+                     raw={"countryCode": "NL"})
+        geo = ripara_mod.geografia_pubblica(
+            riga["location"], riga["country"], riga["state"], riga["city"],
+            raw=riga["raw"])
+        assert geo["country"] == "DE"
+        assert geo["motivo_salto"] == "conflitto_feed"
+        assert geo["conflitto"] is True
+    finally:
+        configura_snapshot(None)

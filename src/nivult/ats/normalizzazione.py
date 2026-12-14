@@ -12,8 +12,9 @@ from .enums import (
     normalizza_source_type,
 )
 from .geonames import (
-    GeoNamesResolver,
+    _RESIDUO_MICRO,
     GeoResult,
+    resolver_globale,
     risolvi,
     risolvi_con_evidenza,
     risolvi_paese,
@@ -165,7 +166,9 @@ def geografia_pubblica(
                 location or feed_city or city, country=feed_country,
                 state=feed_state or state, city=feed_city or city,
                 country_dichiarato=True, state_dichiarato=bool(feed_state))
-            if risultato is not None and risultato.status == "unresolved" and feed_state:
+            motivo = getattr(risultato, "motivo_salto", None) if risultato is not None else None
+            if (risultato is not None and risultato.status == "unresolved"
+                    and feed_state and not motivo):
                 senza_stato, _ = risolvi_con_evidenza(location or feed_city or city)
                 if (senza_stato is not None and senza_stato.status == "resolved"
                         and senza_stato.country != feed_cc):
@@ -176,19 +179,33 @@ def geografia_pubblica(
                     risultato = risolvi(location or feed_city or city,
                                         country=feed_country, city=feed_city or city)
         else:
-            segmenti = GeoNamesResolver._segmenti(str(location or "")) if location else []
-            if _paese_valido(country) and len(segmenti) <= 1:
-                # Un segmento solo («Lebanon», «Berlin») non scavalca il paese
-                # gia' noto: prima si prova dentro quel paese, poi senza vincolo.
-                risultato = risolvi(location or city, country=country, state=state, city=city)
-                if risultato is None or risultato.status not in ("resolved", "remote"):
-                    risultato, _ = risolvi_con_evidenza(
-                        location or city, state=None if location else state, city=city)
-            else:
-                risultato, _ = risolvi_con_evidenza(
-                    location or city, state=None if location else state, city=city)
-                if (country or state) and (risultato is None or risultato.status != "resolved"):
-                    risultato = risolvi(location or city, country=country, state=state, city=city)
+            # D1/D4: prima il testo libero da solo (prova esplicita), poi —
+            # solo se non risolve — il vincolo del paese storico. Così
+            # «Philadelphia PA» con paese storico PA va negli US (la città è
+            # prova esplicita) invece di restare Panama per fallback.
+            testo_loc = location or city
+            stato_loc = None if location else state
+            risultato, evidenza = risolvi_con_evidenza(testo_loc, state=stato_loc, city=city)
+            paese_noto = risolvi_paese(country).country if _paese_valido(country) else None
+            if risultato is None or risultato.status != "resolved":
+                if paese_noto is not None and not getattr(
+                        risultato, "motivo_salto", None):
+                    vincolato = risolvi(testo_loc, country=country, state=state, city=city)
+                    if vincolato is not None and vincolato.status == "resolved":
+                        risultato = vincolato
+            elif (paese_noto in _RESIDUO_MICRO and risultato.country != paese_noto
+                    and (evidenza or "") == "citta" and risultato.city):
+                # D4.2: micro-territorio storico sfidato solo da una cittadina
+                # omonima (nome con 2+ riscontri in GeoNames): resta (non si
+                # azzera) e la riparazione lo conta. Un nome unico al mondo
+                # («Saint-Jean-des-Mauvrets», «Castelnuovo») è prova piena.
+                resolver = resolver_globale()
+                righe = (resolver._citta_righe(risultato.city, None, None)
+                         if resolver is not None else [])
+                if len(righe) > 1:
+                    vincolato = risolvi(testo_loc, country=country, state=state, city=city)
+                    if vincolato is not None and vincolato.status == "resolved":
+                        risultato = vincolato
         if risultato is None:
             risultato = GeoResult()
         return {
@@ -200,6 +217,8 @@ def geografia_pubblica(
             "remote_scope": risultato.remote_scope,
             "latitude": risultato.lat,
             "longitude": risultato.lon,
+            "conflitto": bool(getattr(risultato, "conflitto", False)),
+            "motivo_salto": getattr(risultato, "motivo_salto", None),
         }
     return {
         "country": country,

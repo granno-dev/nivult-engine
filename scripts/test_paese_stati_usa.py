@@ -329,7 +329,8 @@ CASI_REALI_40 = [
     ("Kouroussa, Kankan", None, None, "GN"),
     ("Panama City, PA", "PA", None, "PA"),
     ("Puebla", "MX", None, "MX"),
-    ("Jersey", None, None, "JE"),
+    # Giro 2 (G1/D4.2): nome breve di micro-territorio da solo -> non risolto.
+    ("Jersey", None, None, None),
     ("Georgia", None, None, "GE"),
     ("Tbilisi, Georgia", None, None, "GE"),
     ("Atlanta, Georgia", None, None, "US"),
@@ -419,3 +420,229 @@ def test_tabella_iso3166_2_coerente_con_snapshot():
                     (cc, admin1)).fetchone()
                 assert row is not None, f"{cc}-{sigla} -> admin1 {admin1} mancante"
                 assert admin1 in {s["admin1"] for s in r._suddivisioni_da_codice(sigla, cc)}
+
+
+# ── Giro 2 (14/12 sera): D1 feed-vs-città, D2 multi-paese, D3 stato, D4.1 ──
+
+def _geo_feed(loc, feed_cc, feed_stato=None, db=None):
+    raw = {"_jobposting": {"address": {"addressCountry": feed_cc}}}
+    if feed_stato:
+        raw["_jobposting"]["address"]["addressRegion"] = feed_stato
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        return geografia_pubblica(loc, db, None, None, raw=raw)
+    finally:
+        configura_snapshot(None)
+
+
+# D1: il feed vince solo con (a) città esistente nel paese del feed, (b) stato
+# coerente con la località, (c) località vuota/segnaposto/indirizzo. Altrimenti
+# conflitto: vale la località se univoca, altrimenti non risolto; la
+# riparazione storica salta e conta (motivo_salto='conflitto_feed').
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,feed,atteso_cc,atteso_salto", [
+    ("Berlin", "NL", "DE", "conflitto_feed"),          # città univoca altrove
+    ("Porto", "NL", "PT", "conflitto_feed"),
+    ("Alicante", "NL", "ES", "conflitto_feed"),
+    ("Lagos", "NL", "NG", "conflitto_feed"),
+    ("Mannheim", "AT", "DE", "conflitto_feed"),
+    ("Beringe Limburg Netherlands", "DE", "NL", "conflitto_feed"),
+    ("Viet Nam", "US", None, "conflitto_feed"),        # paese esplicito diverso
+    ("Mirzapur", "US", None, "conflitto_feed"),        # omonima, non univoca
+    ("Barcelona", "US", None, "conflitto_feed"),       # 1.7M vs 815k: ambigua
+    ("Latin America", "IT", None, "conflitto_feed"),   # descrittore d'area
+    ("Kampen", "DE", None, "conflitto_feed"),          # NL/FI omonime
+])
+def test_d1_feed_non_sovrascrive_citta_univoca(loc, feed, atteso_cc, atteso_salto):
+    geo = _geo_feed(loc, feed, db=feed)
+    assert geo["country"] == atteso_cc
+    assert geo["motivo_salto"] == atteso_salto
+    assert geo["conflitto"] == (atteso_cc is not None)
+
+
+# D1 casi che devono restare validi: la città esiste nel paese del feed (a) o
+# il feed dichiara uno stato coerente con la località (b).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,feed,feed_stato,atteso_cc,atteso_stato", [
+    ("Paris", "US", "Texas", "US", "Texas"),
+    ("Vienna", "US", "Missouri", "US", "Missouri"),
+    ("Dublin", "US", "Virginia", "US", "Virginia"),
+    ("Alexandria", "US", None, "US", "Virginia"),      # esiste nel feed: spareggio
+    ("Manchester", "GB", None, "GB", "England"),
+    ("Lebanon", "US", "Ohio", "US", "Ohio"),           # città nel feed + stato
+    ("St. John", "US", None, "US", "Indiana"),
+    ("Victoria", "CA", None, "CA", "British Columbia"),
+])
+def test_d1_feed_vince_con_prova(loc, feed, feed_stato, atteso_cc, atteso_stato):
+    geo = _geo_feed(loc, feed, feed_stato, db=feed)
+    assert geo["country"] == atteso_cc
+    assert geo["state"] == atteso_stato
+    assert geo["motivo_salto"] is None
+
+
+# D2: più paesi distinti nella stessa stringa -> non risolto, mai l'ultimo token.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc", [
+    "Charlotte, New York, Santa Clara, Remote - US, Canada",
+    ("Canada (Remote), United States (Remote), United Kingdom (Remote) "
+     "Mexico City, Mexico - Hybrid"),
+    "Berlin, DE; Amsterdam, NL",
+])
+def test_d2_multi_paese_non_collassa(loc):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = geografia_pubblica(loc, "US", None, None)
+        assert geo["country"] is None
+        assert geo["motivo_salto"] == "multi_paese"
+    finally:
+        configura_snapshot(None)
+
+
+# D3: la regione rispetta lo stato scritto nella località; senza prova della
+# regione non si inventa (non la città omonima più popolosa di un altro stato).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,feed,feed_stato,atteso_cc,atteso_stato,atteso_citta", [
+    ("Malta, NY", "US", None, "US", "New York", None),     # Malta non è in NY
+    ("MORA", "SE", None, "SE", "Dalarna", "Mora"),
+    ("San Mateo", "US", "Florida", "US", "California", "San Mateo"),  # D3: FL cade
+])
+def test_d3_stato_nella_localita_vince_sul_feed(loc, feed, feed_stato,
+                                                atteso_cc, atteso_stato, atteso_citta):
+    geo = _geo_feed(loc, feed, feed_stato, db=atteso_cc)
+    assert (geo["country"], geo["state"], geo["city"]) == (
+        atteso_cc, atteso_stato, atteso_citta)
+
+
+# D4.1: le forme con prova esplicita vanno riconosciute (fascia A).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,db,atteso_cc,atteso_stato,atteso_citta", [
+    ("Philadelphia PA", "PA", "US", "Pennsylvania", "Philadelphia"),
+    ("Seneca SC", "SC", "US", "South Carolina", "Seneca"),
+    ("Charlotte NC - 214 North Tryon Street", "VC", "US", "North Carolina", "Charlotte"),
+    ("Roadtex, Woodridge IL", "IL", "US", "Illinois", "Woodridge"),
+    ("MD - Olney", "MD", "US", "Maryland", "Olney"),
+    ("GA - Canton", "GA", "US", "Georgia", "Canton"),
+    ("US-NY-Jamaica", "JM", "US", "New York", "Jamaica"),
+    ("Canada-British Columbia", "CO", "CA", "British Columbia", None),
+    ("317 Commercial St. NE, Albuquerque NM 87102", "NE", "US", "New Mexico", "Albuquerque"),
+    ("Nottinghamshire", "TK", "GB", None, None),
+    ("86 - MIGNE AUXANCES", "MQ", "FR", None, "Migné"),
+    ("SAINT JEAN DES MAUVRETS", "JE", "FR", None, "Saint-Jean-des-Mauvrets"),
+    ("Castelnuovo", "ME", "IT", None, "Castelnuovo"),
+    ("Northwest, AL and Northeast, MS", "AL", "US", None, None),
+])
+def test_d4_1_forme_esplicite_riconosciute(loc, db, atteso_cc, atteso_stato, atteso_citta):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = geografia_pubblica(loc, db, None, None)
+        assert geo["country"] == atteso_cc
+        if atteso_stato is not None:
+            assert geo["state"] == atteso_stato
+        if atteso_citta is not None:
+            assert geo["city"] == atteso_citta
+    finally:
+        configura_snapshot(None)
+
+
+# D4.2: micro-territorio da città singola senza altra prova -> non risolto
+# all'ingresso; nello storico resta (non si azzera) ed è conteggiato.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,db", [
+    ("Norfolk", "NF"),
+    ("Jersey", "JE"),
+    ("Guernsey", "GG"),
+])
+def test_d4_2_micro_territori_nome_breve(loc, db):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        resolver = GeoNamesResolver(SNAPSHOT_REALE)
+        res, _ = resolver.resolve_con_evidenza(loc)
+        assert res.country is None or res.country != db
+        geo = geografia_pubblica(loc, db, None, None)
+        assert geo["country"] == db          # storico: resta, non si azzera
+    finally:
+        configura_snapshot(None)
+
+
+# G1-b boomerang: nome di paese + sigla omonima di suddivisione NON risale al
+# nome-paese->codice->stato (Malta->MT->Montana). Coppie: tutta la lista
+# dinamica (nome ISO2 anche codice admin1 di un altro paese) + le 5 note.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_g1_boomerang_coppie_complete_dallo_snapshot():
+    with GeoNamesResolver(SNAPSHOT_REALE) as r:
+        conn = r._connection()
+        paesi = {row["country"]: row["nome"] for row in conn.execute(
+            "SELECT country, nome FROM luoghi WHERE tipo='country'")}
+        admin1_codici = {row[0] for row in conn.execute(
+            "SELECT DISTINCT admin1 FROM luoghi WHERE tipo='admin1' AND admin1 IS NOT NULL")}
+        coppie = [(iso, nome) for iso, nome in paesi.items() if iso in admin1_codici]
+        assert len(coppie) >= 24, f"attese >=24 coppie boomerang, trovate {len(coppie)}"
+        note = {"PA": "Panama", "CO": "Colombia", "GE": "Georgia",
+                "IN": "India", "MT": "Malta"}
+        for iso, nome in note.items():
+            assert (iso, nome) in coppie, f"coppia nota {iso}/{nome} non nello snapshot"
+        # la catena proibita non scatta MAI: «Nome ISO2» dà il paese o non risolto
+        for iso, nome in coppie:
+            res = r.resolve(f"{nome} {iso}")
+            assert res is None or res.country in (iso, None), \
+                f"{nome} {iso} -> {res.country} (boomerang!)"
+            res2 = r.resolve(f"{iso} {nome}")
+            assert res2 is None or res2.country in (iso, None), \
+                f"{iso} {nome} -> {res2.country} (boomerang!)"
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso_cc", [
+    ("Malta MT", "MT"),
+    ("Malta, MT", "MT"),
+    ("Panama PA", "PA"),
+    ("India IN", "IN"),
+    ("Georgia GA", "GE"),       # sigla != codice ISO del paese: vince il paese
+    ("Colombia SC", "CO"),
+    ("Malta, NY", "US"),        # D3: stato testuale rispettato, città vuota
+])
+def test_g1_boomerang_casi_nominati(loc, atteso_cc):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        resolver = GeoNamesResolver(SNAPSHOT_REALE)
+        res, _ = resolver.resolve_con_evidenza(loc)
+        assert res.country == atteso_cc
+    finally:
+        configura_snapshot(None)
+
+
+# Casi validi del giro 1 che devono restare tali (senza feed: prova testuale).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,db,atteso_cc", [
+    ("Haciendas del Canada", "MX", "MX"),
+    ("Brandon, Manitoba", "CA", "CA"),
+    ("Kouroussa", "GN", "GN"),
+    ("Panama City, PA", "PA", "PA"),
+    ("Puebla", "MX", "MX"),
+    ("Horn TG", "TG", "CH"),
+    ("Küssnacht SZ", "SZ", "CH"),
+])
+def test_casi_validi_giro1_restan_validi(loc, db, atteso_cc):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = geografia_pubblica(loc, db, None, None)
+        assert geo["country"] == atteso_cc
+    finally:
+        configura_snapshot(None)
+
+
+# Casi validi del giro 1 con feed coerente (R5) che devono restare tali.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,feed,atteso_cc", [
+    ("Halle", "DE", "DE"),
+    ("Marlow", "DE", "DE"),
+    ("Windsor", "GB", "GB"),
+    ("BURGDORF", "CH", "CH"),
+    ("Victoria", "CA", "CA"),
+    ("Champoluc", "IT", "IT"),
+    ("Al Ahsa Governorate", "SA", "SA"),
+])
+def test_casi_validi_giro1_con_feed_restan_validi(loc, feed, atteso_cc):
+    geo = _geo_feed(loc, feed, db=feed)
+    assert geo["country"] == atteso_cc
+    assert geo["motivo_salto"] is None

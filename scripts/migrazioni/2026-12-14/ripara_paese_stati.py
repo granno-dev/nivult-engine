@@ -1,9 +1,17 @@
 """Riparazione storico «paesi finti» (14/12/2026) — dry-run di default.
 
 Ripara SOLO la fascia A (prova diretta: paese/stato dichiarato nel raw del feed
-oppure suddivisione/paese esplicito nella localita' a piu' segmenti). La fascia B
-(citta' singola omonima senza riscontro raw) non viene toccata; il paese non si
-azzaera mai (se il nuovo resolver non risolve, `country` resta quello storico).
+oppure suddivisione/paese esplicito nella localita' a piu' segmenti o forma
+esplicita D4.1). La fascia B (citta' singola omonima senza riscontro raw) non
+viene toccata; il paese non si azzera mai (se il nuovo resolver non risolve,
+`country` resta quello storico).
+
+Saltate e contate a parte (giro 2, D1/D2/D4.2):
+  - conflitto feed-vs-localita': la localita' nomina un altro paese o una
+    citta' che non esiste nel paese del feed (`saltate_conflitto_feed`);
+  - multi-paese: 2+ paesi distinti nella stessa stringa (`saltate_multi_paese`);
+  - micro-territorio storico con prova solo cittadina singola: resta e viene
+    contato (`residuo_micro_fascia_b`).
 
 Per ogni offerta riparata aggiorna nella stessa transazione del lotto:
   - ats_jobs: country, city, geoname_id, geo_status, geo_snapshot_version,
@@ -46,7 +54,12 @@ from pathlib import Path
 import psycopg
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "src"))
-from nivult.ats.geonames import GeoNamesResolver, resolver_globale, risolvi_paese
+from nivult.ats.geonames import (
+    _RESIDUO_MICRO,
+    GeoNamesResolver,
+    resolver_globale,
+    risolvi_paese,
+)
 from nivult.ats.gleif_bulk import _dsn_ats
 from nivult.ats.normalizzazione import (
     geo_dichiarata_raw,
@@ -230,11 +243,14 @@ def nella_finestra(adesso: dt.datetime, finestra: str) -> bool:
     return inizio <= minuti < fine
 
 
-def valuta_fascia_a(riga: dict, versione_snapshot: str | None) -> dict | None:
+def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
+                    contatori: Counter | None = None) -> dict | None:
     """Ricalcola la riga e decide se c'e' prova diretta (fascia A).
 
     Ritorna None se non c'e' prova diretta (fascia B: citta' singola senza
-    country nel raw) o se il paese non cambierebbe.
+    country nel raw) o se il paese non cambierebbe, oppure se la riga va
+    saltata e contata a parte (conflitto feed-vs-localita' D1, multi-paese D2,
+    residuo micro-territorio D4.2) — il paese non si azzera mai.
     """
     loc = riga.get("location")
     raw = riga.get("raw")
@@ -245,6 +261,11 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None) -> dict | None:
     vecchio_db = riga.get("country")
 
     geo = geografia_pubblica(loc, vecchio_db, riga.get("state"), riga.get("city"), raw=raw)
+    motivo_salto = geo.get("motivo_salto")
+    if motivo_salto:
+        if contatori is not None:
+            contatori[f"saltate_{motivo_salto}"] += 1
+        return None
     nuovo_c = geo["country"]
     if feed_valido:
         if nuovo_c != feed_ok.country:
@@ -264,15 +285,21 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None) -> dict | None:
     if regola is None and vecchio_db != nuovo_c and nuovo_c is not None:
         # Prova testuale diretta: suddivisione/paese esplicito in location a
         # piu' segmenti («City, ST», «City, State», «City, Country», multi-sede)
-        # oppure segmento singolo che e' esso stesso uno stato/provincia/paese.
+        # o segmento singolo che e' esso stesso uno stato/provincia/paese, oppure
+        # una delle forme esplicite riconosciute dal resolver (D4.1: prefissi
+        # ATS, «Città XX», «NN - COMUNE», contee note non in GeoNames).
         esplicito = len(segmenti) >= 2
-        if not esplicito and segmenti:
-            resolver = resolver_globale()
-            if resolver is not None:
-                esplicito = bool(resolver._stati(segmenti[0]) or resolver._paese(segmenti[0]))
+        resolver = resolver_globale()
+        if not esplicito and segmenti and resolver is not None:
+            esplicito = bool(resolver._stati(segmenti[0]) or resolver._paese(segmenti[0]))
+        if not esplicito and resolver is not None:
+            esplicito, _motivo_esplicito = resolver.prova_esplicita(loc)
         if esplicito:
             regola = "R1_R2_R3_R4_localita_esplicita"
     if regola is None:
+        if (contatori is not None and vecchio_db in _RESIDUO_MICRO
+                and len(segmenti) <= 1):
+            contatori["residuo_micro_fascia_b"] += 1
         return None
 
     # «Il paese non si azzera mai»: senza nuovo paese non si tocca la riga.
@@ -502,7 +529,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 complete = conn.execute(SQL_RIGHE_PER_ID, (cand_ids,)).fetchall()
                 for t in complete:
                     riga = _riga_da_tuple(t)
-                    esito = valuta_fascia_a(riga, versione_snapshot)
+                    esito = valuta_fascia_a(riga, versione_snapshot, contatori=st)
                     if esito is None:
                         continue
                     st["fascia_a"] += 1
