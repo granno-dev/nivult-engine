@@ -14,6 +14,7 @@ esplicitamente il supporto; ``kosovo="escludi"`` e' l'unica altra policy.
 """
 from __future__ import annotations
 
+import html
 import os
 import re
 import sqlite3
@@ -423,6 +424,25 @@ _NOMI_REGIONE_EXTRA = {
 _DIPARTIMENTI_FR = frozenset(
     {f"{n:02d}" for n in list(range(1, 20)) + list(range(21, 96))}
     | {"2A", "2B", "971", "972", "973", "974", "975", "976"})
+# Dipartimenti d'oltremare 971-976: il comune va cercato nel territorio ISO
+# proprio (GP/MQ/GF/RE/YT), mai nella Francia metropolitana (campione 4):
+# «974 - Saint-Leu» e' Saint-Leu de La Reunion, non il comune della Saone.
+_OLTREMARE_FR = {"971": "GP", "972": "MQ", "973": "GF", "974": "RE", "976": "YT"}
+# Parole comuni che NON sono mai sigle di suddivisione: «St»/«St.»/«ST» e'
+# «Saint» o «Street», mai uno stato/provincia (Streymoy FO rubava il verdetto
+# su «St James Hospital» e «2310 N 1ST ST», campione 4, 15/12).
+_PAROLE_NO_STATO = frozenset({"st", "ste", "saint", "street"})
+# Contee inglesi assenti da GeoNames admin1 (le contee sono admin2): con una
+# citta' che esiste in GB sono prova di GB («Norwich, Norfolk» -> GB, mai NF).
+_CONTEE_GB = frozenset({
+    "norfolk", "devon", "suffolk", "kent", "essex", "surrey", "sussex",
+    "hampshire", "dorset", "somerset", "cornwall", "wiltshire", "oxfordshire",
+    "cambridgeshire", "gloucestershire", "leicestershire", "lancashire",
+    "cheshire", "staffordshire", "derbyshire", "nottinghamshire",
+    "warwickshire", "berkshire", "buckinghamshire", "hertfordshire",
+    "bedfordshire", "northamptonshire", "shropshire", "herefordshire",
+    "worcestershire", "cumbria",
+})
 _VIA_INDICATORI = frozenset({
     "street", "road", "avenue", "av", "boulevard", "blvd", "lane", "ln",
     "drive", "suite", "ste", "unit", "building", "garage", "plaza", "floor",
@@ -639,7 +659,7 @@ class GeoNamesResolver:
 
     def _stati(self, testo: str | None, country: str | None = None) -> list[sqlite3.Row]:
         chiave = _chiave(testo)
-        if not chiave:
+        if not chiave or chiave in _PAROLE_NO_STATO:
             return []
         chiave_cache = (chiave, country)
         if chiave_cache in self._cache_stati:
@@ -853,6 +873,10 @@ class GeoNamesResolver:
         «86 - Migne Auxances». Ogni forma e' adottata solo con validazione."""
         m = _ATS_GERARCHIA.match(testo)
         if m:
+            if re.search(r"[|/;]", m.group(3)):
+                # «CA-BC-Vancouver | US-NV»: piu' sedi in piu' paesi, la
+                # gerarchia non deve inghiottire la coda «| US-NV» (A6).
+                return None
             paese = self._paese(m.group(1), strutturato=True)
             if paese is not None:
                 cc = paese["country"]
@@ -895,6 +919,15 @@ class GeoNamesResolver:
         m = _ATS_DIPARTIMENTO.match(testo)
         if m:
             comune = m.group(2)
+            # Dipartimenti d'oltremare 971-976: il comune si cerca nel
+            # territorio ISO proprio (GP/MQ/GF/RE/YT), mai nella Francia
+            # metropolitana («974 - Saint-Leu» -> RE, «971 - Port-Louis» -> GP).
+            cc_oltre = _OLTREMARE_FR.get(m.group(1))
+            if cc_oltre is not None:
+                citta_row = self._citta(comune, cc_oltre, None)
+                if citta_row is None and comune.split():
+                    citta_row = self._citta(comune.split()[0], cc_oltre, None)
+                return self._paese(cc_oltre), None, citta_row
             citta_row = self._citta(comune, "FR", None)
             if citta_row is None and comune.split():
                 citta_row = self._citta(comune.split()[0], "FR", None)
@@ -912,7 +945,7 @@ class GeoNamesResolver:
         """La località porta una prova geografica esplicita (D4.1): prefissi
         ATS, «Città XX», stato/paese per nome, «NN - COMUNE» francese, contee
         note non in GeoNames. Usata dalla riparazione per la fascia A."""
-        testo = str(testo or "").strip()
+        testo = html.unescape(str(testo or "")).strip()
         if not testo:
             return False, None
         if self._prefissi_ats(testo) is not None:
@@ -929,6 +962,13 @@ class GeoNamesResolver:
             return True, "nome_paese_stato"
         if self._parse_citta_codice(parte) is not None:
             return True, "citta_codice"
+        # Sigla-prima «XX Citta'» con XX stato USA e citta' in quello stato
+        # («NE Omaha» -> US Nebraska, D4 campione 4).
+        m = re.match(r"^([A-Z]{2})\s+(\D.+)$", parte)
+        if m:
+            subs_us = self._suddivisioni_da_codice(m.group(1), "US")
+            if len(subs_us) == 1 and self._citta(m.group(2), "US", subs_us[0]) is not None:
+                return True, "sigla_prima_us"
         # Città singola che risolve in un solo paese: prova piena (es.
         # «Castelnuovo» IT, «Saint-Jean-des-Mauvrets» FR), non omonimia.
         if self._citta(parte, None, None) is not None:
@@ -993,14 +1033,37 @@ class GeoNamesResolver:
             if res_u.country == feed_cc:
                 return res_u, ev_u, None
             nome = res_u.city or (segmenti[0] if segmenti else None)
-            # (a) la città esiste anche nel paese del feed: spareggio -> feed
-            if nome and self._citta(nome, feed_cc, None) is not None:
-                r, e = self._finisci(paese_row, stato_row, None, [nome], city,
-                                     remote_scope)
-                return r, e, None
+            # (a) la città esiste anche nel paese del feed: spareggio -> feed.
+            # Vale per la città del verdetto testuale O per il candidato
+            # principale del testo: «San Diego - Headquarters» propone
+            # Stansted GB, ma San Diego esiste negli US e il feed e' US -> US
+            # (campione 4).
+            for prova_nome in ([nome] if nome else []) + (
+                    [segmenti[0]] if segmenti and segmenti[0] != nome else []):
+                if self._citta(prova_nome, feed_cc, None) is not None:
+                    r, e = self._finisci(paese_row, stato_row, None,
+                                         [prova_nome], city, remote_scope)
+                    return r, e, None
             univoca = None
             if nome:
                 univoca, _ = self._citta_univoca(nome)
+            # Stato del feed coerente col paese del feed = prova sufficiente
+            # quando la città non risolve altrove: il verdetto testuale senza
+            # città (alias di paese, stato staccato da un indirizzo), una
+            # città diversa dal candidato principale («Forest Town» -> GG
+            # «Forest»), una città presente nel paese del feed in un ALTRO
+            # stato (B: mai l'omonima di un altro stato) oppure una città
+            # assente dallo snapshot: tutti paese=feed, regione=stato del feed
+            # (Amenia US/NY, La Sal US/UT, Ontario Center US/NY, Shikarpur
+            # IN/Karnataka, Forest Town GB, campione 4).
+            if stato_row is not None and (
+                    res_u.city is None
+                    or _chiave(res_u.city) != _chiave(segmenti[0] if segmenti else "")
+                    or self._citta(nome, feed_cc, None) is not None
+                    or not self._citta_righe(nome, None, None)):
+                r, e = self._finisci(paese_row, stato_row, None, [], city,
+                                     remote_scope)
+                return r, e, None
             if univoca is not None and univoca["country"] == res_u.country:
                 return replace(res_u, conflitto=True), ev_u, "conflitto_feed"
             return self._unresolved(remote_scope), "non_risolto", "conflitto_feed"
@@ -1015,6 +1078,31 @@ class GeoNamesResolver:
                 r, e = self._finisci(paese_row, stato_row, None, [cand], city,
                                      remote_scope)
                 return r, e, None
+            if stato_row is not None:
+                # Elenco di 2+ citta' del paese del feed: NON e' un conflitto —
+                # paese = feed, regione/citta' vuote (C, campione 4: «Leipzig,
+                # Chemnitz, Dresden, Halle» DE, «Hilversum - Zeewolde -
+                # Thuis» NL, «Naumburg/Laucha» DE).
+                citta_lista = [s for s in segmenti
+                               if self._citta(s, feed_cc, None) is not None]
+                if len(citta_lista) >= 2:
+                    r, e = self._finisci(paese_row, None, None, [], city,
+                                         remote_scope)
+                    return r, e, None
+                # B/C: stato del feed valido ma la città non è in quello
+                # stato: paese=feed, regione=stato del feed, città vuota
+                # (Canning CA/NS, Somerton AU/VIC, Lopez US/PA, Ashton US/MD —
+                # la città esiste altrove NEL PAESE del feed: mai l'omonima di
+                # un altro stato, vince lo stato dichiarato). Se invece la
+                # città esiste SOLO in un altro paese e li' e' dominante, il
+                # conflitto e' vero e si salta (Malaga con feed AU resta
+                # conflitto ES, campione 4).
+                univoca_c, _mc = self._citta_univoca(cand)
+                if (univoca_c is None or univoca_c["country"] == feed_cc
+                        or self._citta(cand, feed_cc, None) is not None):
+                    r, e = self._finisci(paese_row, stato_row, None, [], city,
+                                         remote_scope)
+                    return r, e, None
             if self._citta(cand, feed_cc, None) is not None:
                 r = self.resolve(testo_p, country=feed_cc, city=city)
                 if r is not None and r.status == "resolved":
@@ -1056,16 +1144,33 @@ class GeoNamesResolver:
                          remote_scope=remote_scope, status="resolved")
 
     @staticmethod
-    def _segmenti(testo: str) -> list[str]:
+    def _segmenti_info(testo: str) -> tuple[list[str], set[str]]:
+        """Segmenti piu' l'insieme delle chiavi dei token racchiusi in
+        parentesi: «(BS)» dopo un comune e' una provincia/cantone/Land, mai
+        un paese ISO (campione 4) — serve a non far risalire la sigla al
+        Bahamas/… quando la coppia (citta', sigla) non si verifica."""
         out: list[str] = []
+        parentesi: set[str] = set()
+        for grp in re.findall(r"\(([^()]*)\)", testo):
+            for w in grp.split():
+                k = _chiave(w)
+                if k:
+                    parentesi.add(k)
         for p in re.split(r"[,/|():;]+|\s+[-–—]\s+", testo):
-            p = re.sub(r"\s+\d{3,10}(?:-\d{3,4})?$", "", p.strip(" \t-–—"))
+            p = re.sub(
+                r"(?:\s+\d{3,10}(?:-\d{3,4})?|"
+                r"\s+[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z][A-Z\d])$", "",
+                p.strip(" \t-–—"))
             if not p or p.isdigit() or len(p) == 1:
                 continue
             if _PLACEHOLDER.fullmatch(p) or _CAP.fullmatch(p):
                 continue
             out.append(p)
-        return out
+        return out, parentesi
+
+    @staticmethod
+    def _segmenti(testo: str) -> list[str]:
+        return GeoNamesResolver._segmenti_info(testo)[0]
 
     @staticmethod
     def _precedente(segs: list[str], indice: int) -> tuple[int, str | None]:
@@ -1075,9 +1180,13 @@ class GeoNamesResolver:
         return -1, None
 
     def _valuta_coda(self, precedente: str | None, token: str,
-                     country: str | None = None):
+                     country: str | None = None,
+                     parentesi: set[str] | None = None):
         subs = self._suddivisioni_da_codice(token, country)
         paese = self._paese(token)
+        if parentesi and _chiave(token) in parentesi:
+            # Sigla fra parentesi dopo un comune: mai un paese ISO (A1).
+            paese = None
         if country and (paese is None or paese["country"] != country):
             paese = None
         if not subs and paese is None:
@@ -1139,6 +1248,32 @@ class GeoNamesResolver:
             # riconoscibile altrove vale stato = sigla, città vuota.
             if len(subs) == 1 and paese is None and self._citta_righe(precedente, None, None):
                 return self._paese(subs[0]["country"]), subs[0], None, "suddivisione"
+            if paese is not None:
+                # La sigla e' anche un paese ISO: 1) sigla di STATO USA -> US
+                # con quello stato e citta' vuota, anche se la citta' non e'
+                # nello snapshot per quello stato (A2: «Wareham, MA» e'
+                # Massachusetts, non GB). Non scatta se la citta' esiste nel
+                # paese della sigla («Berlin, DE» resta Germania) e richiede
+                # una testa riconoscibile come citta' altrove (con indirizzi
+                # come testa vale la sigla ISO esplicita, vedi sotto).
+                if (self._citta_righe(precedente, None, None)
+                        and self._citta(precedente, paese["country"], None) is None):
+                    subs_us = [s for s in subs if s["country"] == "US"]
+                    if len(subs_us) == 1:
+                        return self._paese("US"), subs_us[0], None, "suddivisione"
+                # 2) sigla ISO esplicita (il codice e' proprio quello del
+                # paese, non un alias tipo «UK»->GB) le cui suddivisioni sono
+                # tutte estere: vale il paese («Königslutter - Beienrode, …,
+                # DE, 38154» -> DE, non Delaware US). Richiede una testa
+                # riconoscibile — citta' altrove o indirizzo con cifre —
+                # altrimenti resta il comportamento fail-closed del giro 3
+                # («National, ZA» -> non risolto, 2+ sigle -> insieme).
+                testa_reale = bool(self._citta_righe(precedente, None, None)) \
+                    or any(ch.isdigit() for ch in precedente)
+                if (subs and testa_reale
+                        and paese["country"] == (token or "").strip().upper()
+                        and all(s["country"] != paese["country"] for s in subs)):
+                    return paese, None, None, "paese_esplicito"
             return None
         opzioni.sort(key=lambda x: -x[0])
         if len(opzioni) > 1 and opzioni[0][0] == opzioni[1][0] and opzioni[0][1] != opzioni[1][1]:
@@ -1158,6 +1293,8 @@ class GeoNamesResolver:
             paese_row = self._paese(codice)
         candidati_citta: list[str] = []
         intento_stato = stato_row is not None
+        n_stati_parte = 0
+        lista_citta = False
         for parte in restanti:
             if codice is None:
                 # «Città XX» senza virgola dentro un testo piu' lungo (G1):
@@ -1176,14 +1313,39 @@ class GeoNamesResolver:
                     # deve rubare il verdetto (campione 3, 15/12).
                     intento_stato = True
                     continue
+                # Segmento multi-parola «Citta NomeStato» senza paese noto:
+                # «Bellmawr New Jersey, Philadelphia Pennsylvania» -> US New
+                # Jersey + Bellmawr (D4, campione 4). Vale solo con prova
+                # completa: il resto e' una citta' DENTRO quello stato. Cosi'
+                # «Mexico City» resta citta' (resto «City» non e' in MX) e
+                # «West Midlands» non diventa la Midlands Province dello ZW.
+                if len(parte.split()) > 1:
+                    stato_x, resto_x = self._stacca(parte, self._stato)
+                    if (stato_x is not None and resto_x.strip()
+                            and self._citta(resto_x, stato_x["country"], stato_x)
+                            is not None):
+                        stato_row = stato_x
+                        codice = stato_x["country"]
+                        paese_row = self._paese(codice)
+                        intento_stato = True
+                        candidati_citta.append(resto_x)
+                        continue
                 candidati_citta.append(parte)
                 continue
             if stato_row is None:
-                stato_row = self._stato(parte, codice)
-                if stato_row is None and _CODICE_BREVE.fullmatch(parte):
-                    subs = self._suddivisioni_da_codice(parte, codice)
-                    if len(subs) == 1:
-                        stato_row = subs[0]
+                if _CODICE_BREVE.fullmatch(parte):
+                    # La sigla non deve essere ambigua fra paesi: «Borroloola,
+                    # NT» vincolato al paese storico PA non attacca il «NT» di
+                    # Panama quando NT e' anche l'Australia (A2/D4).
+                    subs_w = self._suddivisioni_da_codice(parte)
+                    if all(s["country"] == codice for s in subs_w):
+                        stato_row = self._stato(parte, codice)
+                        if stato_row is None:
+                            subs = [s for s in subs_w if s["country"] == codice]
+                            if len(subs) == 1:
+                                stato_row = subs[0]
+                else:
+                    stato_row = self._stato(parte, codice)
                 if stato_row is None and len(parte.split()) > 1:
                     stato_row, resto = self._stacca(
                         parte, lambda t, cc=codice: self._stato(t, cc))
@@ -1196,7 +1358,6 @@ class GeoNamesResolver:
                     codice = stato_row["country"]
                     paese_row = self._paese(codice)
                     intento_stato = True
-                    stato_esplicito = True
                     continue
             stati_parte = self._stati(_PREFISSO.sub("", parte), codice)
             if stati_parte:
@@ -1209,6 +1370,8 @@ class GeoNamesResolver:
                     # (campione 3, 15/12). Senza città che confermi: non
                     # risolto, il paese storico resta.
                     continue
+                if codice is not None and paesi_stato == {codice}:
+                    n_stati_parte += 1
             candidati_citta.append(parte)
         if citta_row is None and (not intento_stato or city or candidati_citta):
             for cand in ([city] if city else []) + candidati_citta:
@@ -1229,22 +1392,30 @@ class GeoNamesResolver:
                     # francese «Us» resta fuori). Città vere a 2-3 lettere non
                     # sigla («Io», «Ax»...) ammesse.
                     continue
+                if self._paese(pulito) is not None:
+                    # Un token che e' il nome di un PAESE non si passa mai al
+                    # lookup citta': «Remote - Australia: Select locations»
+                    # trovava la micro-localita' «Australia» a Cuba (A3).
+                    continue
                 trovata = self._citta(pulito, codice, stato_row)
-                if trovata is None and stato_row is not None and codice \
-                        and not stato_esplicito:
-                    # D3: lo stato arriva solo da feed/DB e la città non esiste
-                    # lì dentro: vince la prova della città in un altro stato
-                    # dello stesso paese, non lo stato dichiarato.
-                    rilassata = self._citta(pulito, codice, None)
-                    if rilassata is not None:
-                        trovata = rilassata
-                        if rilassata["admin1"]:
-                            stato_row = self._stato(rilassata["admin1"], codice) or stato_row
                 if trovata is None:
                     continue
                 if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
+                    if citta_row["country"] == trovata["country"]:
+                        # Elenco di 2+ citta' dello stesso paese: non e' un
+                        # conflitto — paese si', citta' vuota (C, campione 4:
+                        # «Leipzig, Chemnitz, Dresden, Halle» DE).
+                        lista_citta = True
+                        break
                     return self._unresolved(remote_scope), "non_risolto"
                 citta_row = trovata
+        if lista_citta:
+            citta_row = None
+        if (stato_row is not None and citta_row is None and n_stati_parte >= 2):
+            # Elenco di piu' stati dello stesso paese («California, New
+            # Mexico, Florida, Massachusetts»): paese si', regione vuota.
+            stato_row = None
+            paese_row = self._paese(codice)
         scope = remote_scope
         if citta_row is not None:
             if scope == "unknown":
@@ -1283,7 +1454,8 @@ class GeoNamesResolver:
                 return self._country_result(paese_row, scope), "paese_esplicito"
         return self._unresolved(scope), "non_risolto"
 
-    def _singolo(self, parte: str, remote_scope: str | None) -> tuple[GeoResult, str]:
+    def _singolo(self, parte: str, remote_scope: str | None,
+                 parentesi: set[str] | None = None) -> tuple[GeoResult, str]:
         chiave_p = _chiave(parte)
         # Micro-territori (G1/D4.2): il nome breve da solo («Norfolk»,
         # «Jersey», «Guernsey») non assegna il paese-territorio, in nessuna
@@ -1291,6 +1463,9 @@ class GeoNamesResolver:
         if chiave_p in _MICRO_NOMI_BREVI:
             return self._unresolved(remote_scope), "non_risolto"
         paese = self._paese(parte)
+        if parentesi is not None and chiave_p in parentesi:
+            # Token fra parentesi: mai un paese ISO (A1).
+            paese = None
         if paese is not None:
             return self._finisci(paese, None, None, [], None, remote_scope)
         citta_row = self._citta(parte, None, None)
@@ -1341,6 +1516,19 @@ class GeoNamesResolver:
                 if not resto or _chiave(resto) == _chiave(pw["nome"]) \
                         or resto.strip().upper() == pw["country"]:
                     return self._finisci(pw, None, None, [], None, remote_scope)
+        # Sigla-prima «XX Citta'» senza trattino («NE Omaha», «AZ Phoenix»):
+        # se XX e' uno stato USA e la citta' esiste in quello stato, vale
+        # quello (D4, campione 4). «AZ Phoenix» gia' risolve via _stato
+        # unico; questa regola copre le sigle ambigue fra piu' paesi (NE =
+        # Nebraska US + Neuchatel CH).
+        m = re.match(r"^([A-Z]{2})\s+(\D.+)$", parte)
+        if m:
+            subs_us = self._suddivisioni_da_codice(m.group(1), "US")
+            if len(subs_us) == 1:
+                citta_us = self._citta(m.group(2), "US", subs_us[0])
+                if citta_us is not None:
+                    return self._finisci(self._paese("US"), subs_us[0],
+                                         citta_us, [], None, remote_scope)
         paese, resto = self._stacca(parte, self._paese, valida_resto=self._resto_valido)
         if paese is not None:
             return self._finisci(paese, None, None, [resto] if resto else [], None, remote_scope)
@@ -1352,7 +1540,8 @@ class GeoNamesResolver:
 
     def _multi(self, segs: list[str], paese_row: sqlite3.Row | None,
                stato_row: sqlite3.Row | None, city: str | None,
-               remote_scope: str | None) -> tuple[GeoResult, str]:
+               remote_scope: str | None,
+               parentesi: set[str] | None = None) -> tuple[GeoResult, str]:
         restanti = list(segs)
         citta_row = None
         stato_esplicito = False
@@ -1363,11 +1552,14 @@ class GeoNamesResolver:
                 if _CODICE_BREVE.fullmatch(token):
                     subs = self._suddivisioni_da_codice(token)
                     paese = self._paese(token)
+                    if parentesi and _chiave(token) in parentesi:
+                        # Sigla fra parentesi: mai un paese ISO (A1).
+                        paese = None
                     if paese is not None and not subs:
                         paese_row = paese
                         restanti = segs[:i]
                         break
-                    esito = self._valuta_coda(prec, token)
+                    esito = self._valuta_coda(prec, token, parentesi=parentesi)
                     if esito is not None:
                         paese_row, stato_row, citta_row, _ = esito
                         stato_esplicito = stato_row is not None
@@ -1376,6 +1568,19 @@ class GeoNamesResolver:
                 else:
                     paese = self._paese(token)
                     stati = self._stati(token)
+                    if _chiave(token) in _CONTEE_GB and prec is not None:
+                        # Contea inglese non in GeoNames admin1: con la citta'
+                        # che esiste in GB e' prova di GB («Norwich, Norfolk»,
+                        # «Great Yarmouth, Norfolk», «HMP Norwich, Norfolk
+                        # NR1 4LU» — la citta' puo' stare in un testo piu'
+                        # lungo, D4 campione 4).
+                        citta_contea, _resto = self._stacca(
+                            prec, lambda t: self._citta(t, "GB", None))
+                        if citta_contea is not None:
+                            paese_row = self._paese("GB")
+                            citta_row = citta_contea
+                            restanti = segs[:j]
+                            break
                     if paese is not None and not stati:
                         paese_row = paese
                         restanti = segs[:i]
@@ -1417,7 +1622,8 @@ class GeoNamesResolver:
                 token = restanti[-1]
                 j, prec = self._precedente(restanti, len(restanti) - 1)
                 if _CODICE_BREVE.fullmatch(token):
-                    esito = self._valuta_coda(prec, token, country=cc)
+                    esito = self._valuta_coda(prec, token, country=cc,
+                                              parentesi=parentesi)
                     if esito is not None:
                         _, stato_row, citta_row, _ = esito
                         stato_esplicito = stato_row is not None
@@ -1469,10 +1675,14 @@ class GeoNamesResolver:
                              state_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
         if not any(v and str(v).strip() for v in (location, country, state, city)):
             return None, "non_risolto"
-        testo = str(location or "")
+        testo = html.unescape(str(location or ""))
         remote = bool(_REMOTE.search(testo))
         worldwide = bool(_WORLDWIDE.search(testo))
         testo = _REMOTE.sub(" ", testo)
+        # Parentesi che contengono separatori di sedi: sono elenco di quartieri
+        # («Vancouver (NE Downtown / Harbour Centre / …), Canada»), non sedi
+        # multiple — tolte prima dello split per non trattarle come « / » (A6).
+        testo = re.sub(r"\([^()]*[/|;][^()]*\)", " ", testo)
         remote_scope = "worldwide" if worldwide else ("unknown" if remote else None)
         try:
             paese_row = self._paese(country, strutturato=True) if country else None
@@ -1510,7 +1720,8 @@ class GeoNamesResolver:
                     return self._unresolved(remote_scope), "non_risolto"
                 codice = stato_row["country"]
                 paese_row = self._paese(codice)
-            alternative = [a.strip() for a in testo.split(";") if a.strip()] or [""]
+            alternative = [a.strip() for a in re.split(
+                r"\s*;\s*|\s*\|\s*|\s+/\s+", testo) if a.strip()] or [""]
             if len(alternative) > 1:
                 risolte = []
                 primo_esito = None
@@ -1527,13 +1738,24 @@ class GeoNamesResolver:
                     return primo_esito or (self._unresolved(remote_scope), "non_risolto")
                 if country_dichiarato and paese_row is not None:
                     nel_paese = [x for x in risolte if x[0].country == paese_row["country"]]
-                    return nel_paese[0] if nel_paese else self._finisci(
-                        paese_row, stato_row, None, [], None, remote_scope)
+                    if nel_paese:
+                        return nel_paese[0]
+                    # Le alternative risolvono tutte altrove: se in un solo
+                    # paese e' il D1 (conflitto feed, la localita' resta e si
+                    # conta), se in piu' paesi e' multi-paese. Il feed non
+                    # vince MAI di default («Noida, New Delhi / NCR» con feed
+                    # US resta conflitto IN, campione 4).
+                    unica_cc = {x[0].country for x in risolte}
+                    if len(unica_cc) == 1:
+                        res0, ev0 = risolte[0]
+                        return replace(res0, conflitto=True), ev0
+                    return replace(self._unresolved(remote_scope),
+                                   motivo_salto="multi_paese"), "multi_paese"
                 if len({x[0].country for x in risolte}) > 1:
                     return replace(self._unresolved(remote_scope),
                                    motivo_salto="multi_paese"), "multi_paese"
                 return risolte[0]
-            segmenti = self._segmenti(testo)
+            segmenti, parentesi = self._segmenti_info(testo)
             if not segmenti:
                 if (paese_row is not None and not country_dichiarato and testo.strip()
                         and _PLACEHOLDER.fullmatch(testo.strip())):
@@ -1550,7 +1772,7 @@ class GeoNamesResolver:
                     r, _e = self._finisci(ats[0], ats[1], ats[2], [], city,
                                           remote_scope, stato_esplicito=True)
                     return r, "prefisso_ats"
-                return self._singolo(segmenti[0], remote_scope)
+                return self._singolo(segmenti[0], remote_scope, parentesi)
             # Prefissi ATS gerarchici anche a piu' segmenti («Canada-British
             # Columbia», «86 - Migne Auxances»), prima delle altre regole e
             # senza paese dichiarato.
@@ -1561,7 +1783,9 @@ class GeoNamesResolver:
                                           remote_scope, stato_esplicito=True)
                     return r, "prefisso_ats"
             # Multi-paese (D2/G1): 2+ paesi distinti nella stessa stringa ->
-            # non collassare sull'ultimo token.
+            # non collassare sull'ultimo token. Vale anche per sedi multiple
+            # con separatori «;» «|» « / » (lo split in alternative avviene
+            # prima: se le alternative risolvono in paesi diversi -> qui).
             if len(self._paesi_menzionati(segmenti)) >= 2:
                 return replace(self._unresolved(remote_scope),
                                motivo_salto="multi_paese"), "multi_paese"
@@ -1571,7 +1795,8 @@ class GeoNamesResolver:
                 if esito is not None and salto:
                     esito = replace(esito, motivo_salto=salto)
                 return esito, evidenza
-            esito, evidenza = self._multi(segmenti, paese_row, stato_row, city, remote_scope)
+            esito, evidenza = self._multi(segmenti, paese_row, stato_row, city,
+                                          remote_scope, parentesi)
             if evidenza == "citta":
                 evidenza = "suddivisione" if stato_row is not None or len(segmenti) > 1 else "citta"
             return esito, evidenza

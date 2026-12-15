@@ -62,11 +62,17 @@ cursore su file per riprendere, audit ON CONFLICT per idempotenza.
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py [--dry-run]
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --conferma
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --annulla [--conferma]
+
+--salva-righe FILE.jsonl.gz (dry-run) scrive per ogni offerta di fascia A:
+job_id, regola, location, paese_raw, stato_raw, prev/new country/state/city:
+dal prossimo dry-run i campioni a mano si pescano da li' senza rileggere il DB
+(giro 4, 15/12).
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import json
 import logging
 import os
@@ -665,18 +671,51 @@ def serve_raw_check(pid: str, loc: str | None, old_country: str | None) -> bool:
     return False
 
 
+def riga_salvataggio(esito: dict, location: str | None,
+                     paese_raw: str | None, stato_raw: str | None) -> dict:
+    """Riga per --salva-righe: il minimo per pescare i campioni a mano e
+    rifare i conteggi per regola SENZA rileggere il DB (giro 4, 15/12)."""
+    return {
+        "job_id": esito["job_id"],
+        "regola": esito["regola"],
+        "location": location,
+        "paese_raw": paese_raw,
+        "stato_raw": stato_raw,
+        "prev_country": esito["prev_country"],
+        "new_country": esito["new_country"],
+        "prev_state": esito["prev_state"],
+        "new_state": esito["new_state"],
+        "prev_city": esito["prev_city"],
+        "new_city": esito["new_city"],
+    }
+
+
 def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            annulla: bool = False, pausa_ms: int = 100, finestra: str = "08:00-22:30",
            cursore: str = CURSORE_DEFAULT, limite: int | None = None,
            ripristina_marcatori: bool = True,
-           max_wal_slot_gb: float = 8.0) -> dict:
+           max_wal_slot_gb: float = 8.0,
+           salva_righe: str | None = None) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
+    if salva_righe and conferma:
+        raise ValueError("--salva-righe e' pensato per il dry-run: in "
+                         "--conferma l'audit e' la fonte dei campioni")
     bloccanti = processi_bloccanti()
     if bloccanti and conferma:
         raise SystemExit(f"Job in corso, riparazione rifiutata: {bloccanti}")
     if bloccanti:
         log.warning("Job in corso (in dry-run proseguo in sola lettura): %s", bloccanti)
+
+    fh_righe = None
+    if salva_righe:
+        percorso = Path(salva_righe)
+        percorso.parent.mkdir(parents=True, exist_ok=True)
+        # il file resta aperto per tutta la scansione: chiuso nel finally di
+        # ripara() insieme alla connessione (indentare tutto il corpo in un
+        # with renderebbe il diff illeggibile).
+        fh_righe = gzip.open(percorso, "wt", encoding="utf-8")  # noqa: SIM115
+        log.info("Righe di fascia A in dry-run -> %s", percorso)
 
     st = Counter()
     t0 = time.time()
@@ -747,6 +786,12 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                     if esito is None:
                         continue
                     st["fascia_a"] += 1
+                    if fh_righe is not None:
+                        rc_r, rs_r, _rc = geo_dichiarata_raw(riga.get("raw"))
+                        fh_righe.write(json.dumps(
+                            riga_salvataggio(esito, riga.get("location"),
+                                             rc_r, rs_r),
+                            ensure_ascii=False, default=str) + "\n")
                     if esito["prev_country"] not in SOSPETTE_44:
                         st["fuori_44_sospetti"] += 1
                     if not esito["fascia_a_piena"]:
@@ -814,6 +859,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         elif conferma:
             log.warning("Ruolo senza privilegio VACUUM: segnalato, nessun GRANT manuale")
     finally:
+        if fh_righe is not None:
+            fh_righe.close()
         conn.close()
 
     matrice = [{"da": a, "a": b, "offerte": n} for (a, b), n in coppie.most_common(40)]
@@ -917,6 +964,11 @@ def main(argv=None) -> int:
     ap.add_argument("--max-wal-slot-gb", type=float, default=8.0,
                     help="pre-volo: rifiuta se uno slot replica trattiene "
                          "piu' di questo valore di WAL (default 8)")
+    ap.add_argument("--salva-righe", metavar="FILE.jsonl.gz", default=None,
+                    help="dry-run: scrive una riga JSON per ogni offerta di "
+                         "fascia A (job_id, regola, location, paese_raw, "
+                         "stato_raw, prev/new country/state/city) così i "
+                         "campioni si pescano senza rileggere il DB")
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
@@ -926,7 +978,8 @@ def main(argv=None) -> int:
                  annulla=args.annulla, pausa_ms=args.pausa_ms, finestra=args.finestra,
                  cursore=args.cursore, limite=args.limite,
                  ripristina_marcatori=args.ripristina_marcatori,
-                 max_wal_slot_gb=args.max_wal_slot_gb)
+                 max_wal_slot_gb=args.max_wal_slot_gb,
+                 salva_righe=args.salva_righe)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 

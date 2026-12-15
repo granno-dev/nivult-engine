@@ -362,3 +362,33 @@ def test_preflight_blocca_slot_con_xmin_o_troppo_wal():
     with pytest.raises(SystemExit):
         ripara_mod.preflight_trigger_e_replica(
             _ConnFinto(_trigger_ok(), slot_wal), conferma=True, max_wal_slot_gb=8.0)
+
+
+# ── Giro 4 (15/12 sera): --salva-righe per campioni senza rileggere il DB ──
+
+def test_giro4_salva_righe_formato_riga():
+    esito = {
+        "job_id": "11111111-1111-1111-1111-111111111111",
+        "regola": "R5_feed_raw",
+        "prev_country": "MX", "new_country": "US",
+        "prev_state": "Guerrero", "new_state": "New Mexico",
+        "prev_city": None, "new_city": "Albuquerque",
+    }
+    riga = ripara_mod.riga_salvataggio(
+        esito, "Albuquerque, New Mexico", "United States", "New Mexico")
+    assert riga == {
+        "job_id": "11111111-1111-1111-1111-111111111111",
+        "regola": "R5_feed_raw",
+        "location": "Albuquerque, New Mexico",
+        "paese_raw": "United States",
+        "stato_raw": "New Mexico",
+        "prev_country": "MX", "new_country": "US",
+        "prev_state": "Guerrero", "new_state": "New Mexico",
+        "prev_city": None, "new_city": "Albuquerque",
+    }
+
+
+def test_giro4_salva_righe_rifiutato_con_conferma():
+    with pytest.raises(ValueError, match="salva-righe"):
+        ripara_mod.ripara("postgresql://finto", conferma=True,
+                          salva_righe="/tmp/x.jsonl.gz")

@@ -14,6 +14,7 @@ from .enums import (
 from .geonames import (
     _RESIDUO_MICRO,
     GeoResult,
+    _chiave,
     resolver_globale,
     risolvi,
     risolvi_con_evidenza,
@@ -160,6 +161,19 @@ def geografia_pubblica(
         raw=None) -> dict[str, object]:
     if snapshot_configurato():
         feed_country, feed_state, feed_city = geo_dichiarata_raw(raw)
+        resolver = resolver_globale()
+        if (feed_country and resolver is not None
+                and re.fullmatch(r"[A-Za-z]{2}", feed_country.strip())
+                and resolver._suddivisioni_da_codice(feed_country.strip(), "US")):
+            chiave_loc = f" {_chiave(location or '')} "
+            if ("united states" in chiave_loc or " usa " in chiave_loc
+                    or (feed_state
+                        and _chiave(feed_state) == _chiave(feed_country))):
+                # Il «paese» del feed coincide con la sigla di uno stato USA
+                # gia' presente nel testo o nello stato del feed: e' una
+                # sigla di stato, non un paese (A4: «Boston Massachusetts
+                # United States of» con feed «MA» resta US, non Marocco).
+                feed_country = None
         if _paese_valido(feed_country):
             feed_cc = risolvi_paese(feed_country).country
             risultato, _ = risolvi_con_evidenza(
@@ -199,15 +213,37 @@ def geografia_pubblica(
                 # omonima (nome con 2+ riscontri in GeoNames): resta (non si
                 # azzera) e la riparazione lo conta. Un nome unico al mondo
                 # («Saint-Jean-des-Mauvrets», «Castelnuovo») è prova piena.
+                # Vale solo per località a segmento singolo: con piu'
+                # segmenti (provincia + CAP espliciti, «Kingston, ON K7M 7G2»)
+                # la prova testuale vince sul micro-territorio (D, campione 4).
                 resolver = resolver_globale()
                 righe = (resolver._citta_righe(risultato.city, None, None)
                          if resolver is not None else [])
-                if len(righe) > 1:
+                n_seg = (len(resolver._segmenti(str(testo_loc or "")))
+                         if resolver is not None else 0)
+                if len(righe) > 1 and n_seg <= 1:
                     vincolato = risolvi(testo_loc, country=country, state=state, city=city)
                     if vincolato is not None and vincolato.status == "resolved":
                         risultato = vincolato
         if risultato is None:
             risultato = GeoResult()
+        if (risultato.status != "resolved" and feed_country and feed_state
+                and _paese_valido(feed_country) and resolver is not None
+                and resolver._stato(feed_state, risolvi_paese(feed_country).country) is None):
+            # Regione del feed assente da GeoNames admin1 (contea inglese:
+            # Oxfordshire, Nottinghamshire): se il testo non nomina un altro
+            # paese, paese = feed e regione = la stringa dichiarata (C,
+            # campione 4: Caversham GB/Oxfordshire, Forest Town GB).
+            feed_cc = risolvi_paese(feed_country).country
+            menzionati = resolver._paesi_menzionati(
+                resolver._segmenti(str(location or "")))
+            stati_feed = resolver._stati(feed_state)
+            if (not menzionati or menzionati <= {feed_cc}) and (
+                    not stati_feed
+                    or all(s["country"] == feed_cc for s in stati_feed)):
+                risultato = GeoResult(country=feed_cc,
+                                      state=feed_state.strip() or None,
+                                      status="resolved")
         return {
             "country": risultato.country,
             "state": risultato.state,
