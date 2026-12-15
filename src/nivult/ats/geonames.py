@@ -657,11 +657,12 @@ class GeoNamesResolver:
         paesi = {r["country"] for r in righe}
         return righe[0] if len(righe) == 1 and len(paesi) == 1 else None
 
-    def _stati(self, testo: str | None, country: str | None = None) -> list[sqlite3.Row]:
+    def _stati(self, testo: str | None, country: str | None = None,
+               *, da_codice: bool = False) -> list[sqlite3.Row]:
         chiave = _chiave(testo)
         if not chiave or chiave in _PAROLE_NO_STATO:
             return []
-        chiave_cache = (chiave, country)
+        chiave_cache = (chiave, country, da_codice)
         if chiave_cache in self._cache_stati:
             return self._cache_stati[chiave_cache]
         conn = self._connection()
@@ -672,7 +673,14 @@ class GeoNamesResolver:
             args.append(country)
         righe = conn.execute(f"""SELECT DISTINCT l.* FROM nomi n JOIN luoghi l USING (geonameid)
                                 WHERE n.nome_chiave=? AND l.tipo='admin1'{filtro}""", args).fetchall()
-        if not righe and re.fullmatch(r"[A-Za-z0-9]{1,3}", testo.strip()):
+        if not righe and re.fullmatch(r"[A-Za-z0-9]{1,3}", testo.strip()) \
+                and (da_codice or not testo.strip().isdigit()):
+            # Codici admin1 numerici (FIPS dei municipi PR/PH) non si
+            # risalgono da numeri di civico: «131 PIONEER ROAD» non e'
+            # San Sebastian di Puerto Rico (A7, campione 4). Quando invece
+            # il codice arriva dal campo admin1 di una citta' gia' trovata
+            # (`da_codice`) e' una traduzione legittima, cifre comprese
+            # (IT/DE/FR/CA/ES usano admin1 numerici in GeoNames).
             sql = "SELECT * FROM luoghi WHERE tipo='admin1' AND admin1=?"
             params: list[object] = [testo.strip().upper()]
             if country:
@@ -684,8 +692,9 @@ class GeoNamesResolver:
         self._cache_stati[chiave_cache] = righe
         return righe
 
-    def _stato(self, testo: str | None, country: str | None = None) -> sqlite3.Row | None:
-        righe = self._stati(testo, country)
+    def _stato(self, testo: str | None, country: str | None = None,
+               *, da_codice: bool = False) -> sqlite3.Row | None:
+        righe = self._stati(testo, country, da_codice=da_codice)
         return righe[0] if len(righe) == 1 else None
 
     def _suddivisioni_da_codice(self, token: str | None,
@@ -1137,7 +1146,7 @@ class GeoNamesResolver:
                      remote_scope: str | None) -> GeoResult:
         nome_stato = stato["nome"] if stato is not None else None
         if nome_stato is None and row["admin1"]:
-            stato = self._stato(row["admin1"], row["country"])
+            stato = self._stato(row["admin1"], row["country"], da_codice=True)
             nome_stato = stato["nome"] if stato is not None else None
         return GeoResult(geonameid=row["geonameid"], country=row["country"],
                          state=nome_stato, city=row["nome"], lat=row["lat"], lon=row["lon"],
@@ -1280,7 +1289,7 @@ class GeoNamesResolver:
             return None
         _, cc, st, citta_row, ev = opzioni[0]
         if st is None and citta_row["admin1"]:
-            st = self._stato(citta_row["admin1"], cc)
+            st = self._stato(citta_row["admin1"], cc, da_codice=True)
         return self._paese(cc), st, citta_row, ev
 
     def _finisci(self, paese_row: sqlite3.Row | None, stato_row: sqlite3.Row | None,
@@ -1463,8 +1472,13 @@ class GeoNamesResolver:
         if chiave_p in _MICRO_NOMI_BREVI:
             return self._unresolved(remote_scope), "non_risolto"
         paese = self._paese(parte)
-        if parentesi is not None and chiave_p in parentesi:
-            # Token fra parentesi: mai un paese ISO (A1).
+        if parentesi is not None and chiave_p in parentesi \
+                and self._suddivisioni_da_codice(parte):
+            # Sigla fra parentesi che e' anche una sigla di suddivisione
+            # (provincia/cantone/Land): mai un paese ISO — «(BS)» dopo un
+            # comune non e' mai il Bahamas (A1). Un codice da paese puro
+            # («(US)» in «Remote (US)», dove non e' una sigla di provincia)
+            # resta una menzione di paese.
             paese = None
         if paese is not None:
             return self._finisci(paese, None, None, [], None, remote_scope)
