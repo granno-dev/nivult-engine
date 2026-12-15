@@ -545,6 +545,10 @@ class GeoNamesResolver:
         self.capitale_sempre_univoca = capitale_sempre_univoca
         self._conn: sqlite3.Connection | None = None
         self._errore = False
+        # Cache di processo per le query piu' frequenti nelle scansioni da
+        # milioni di righe (riparazione/regressione): i nomi si ripetono.
+        self._cache_stati: dict[tuple, list] = {}
+        self._cache_suddivisioni: dict[tuple, list] = {}
 
     @property
     def version(self) -> str:
@@ -637,6 +641,9 @@ class GeoNamesResolver:
         chiave = _chiave(testo)
         if not chiave:
             return []
+        chiave_cache = (chiave, country)
+        if chiave_cache in self._cache_stati:
+            return self._cache_stati[chiave_cache]
         conn = self._connection()
         args: list[object] = [chiave]
         filtro = ""
@@ -652,6 +659,9 @@ class GeoNamesResolver:
                 sql += " AND country=?"
                 params.append(country)
             righe = conn.execute(sql, params).fetchall()
+        if len(self._cache_stati) > 50_000:
+            self._cache_stati.clear()
+        self._cache_stati[chiave_cache] = righe
         return righe
 
     def _stato(self, testo: str | None, country: str | None = None) -> sqlite3.Row | None:
@@ -666,6 +676,9 @@ class GeoNamesResolver:
         if not (grezzo.isupper() or grezzo.islower()):
             return []
         codice = grezzo.upper()
+        chiave_cache = (codice, country)
+        if chiave_cache in self._cache_suddivisioni:
+            return self._cache_suddivisioni[chiave_cache]
         conn = self._connection()
         sql = "SELECT * FROM luoghi WHERE tipo='admin1' AND admin1=?"
         params: list[object] = [codice]
@@ -686,6 +699,9 @@ class GeoNamesResolver:
                 if r["geonameid"] not in visti:
                     visti.add(r["geonameid"])
                     righe.append(r)
+        if len(self._cache_suddivisioni) > 20_000:
+            self._cache_suddivisioni.clear()
+        self._cache_suddivisioni[chiave_cache] = righe
         return righe
 
     @staticmethod

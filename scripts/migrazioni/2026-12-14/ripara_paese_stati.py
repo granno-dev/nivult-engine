@@ -700,6 +700,10 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         resolver = resolver_globale()
         if resolver is not None:
             versione_snapshot = resolver.version
+        else:
+            raise SystemExit(
+                "Snapshot GeoNames non configurato (NIVULT_GEONAMES_SNAPSHOT): "
+                "senza resolver la riparazione sarebbe un no-op silenzioso")
 
         esito_preflight = preflight_trigger_e_replica(
             conn, conferma=conferma, max_wal_slot_gb=max_wal_slot_gb)
