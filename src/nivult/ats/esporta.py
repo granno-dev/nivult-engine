@@ -314,9 +314,27 @@ def _riga(**kv) -> str:
     return json.dumps(campi_esportati(kv), ensure_ascii=False, default=str) + "\n"
 
 
+def _indice_chiave_keyset(description, chiave: str) -> int:
+    """Indice della colonna di ripresa keyset per NOME da ``cur.description``:
+    prima un alias dedicato ``_chiave``, altrimenti il nome nudo della colonna
+    (``ac.id`` -> ``id``). Mai una posizione fissa: aggiungere colonne in coda
+    alla SELECT non sposta la chiave. Zero o piu' colonne omonime = errore."""
+    nomi = [getattr(col, "name", None) or col[0] for col in description or ()]
+    candidati = [i for i, nome in enumerate(nomi) if nome == "_chiave"]
+    if not candidati:
+        colonna = chiave.rsplit(".", 1)[-1].strip().strip('"')
+        candidati = [i for i, nome in enumerate(nomi) if nome == colonna]
+    if len(candidati) != 1:
+        raise InvariantError(
+            f"chiave keyset {chiave!r}: attesa 1 colonna di ripresa, "
+            f"trovate {len(candidati)} in {nomi}")
+    return candidati[0]
+
+
 def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
-                    indice_id: int = 0, dimensione: int = 2000, massimo: int | None = None):
+                    dimensione: int = 2000, massimo: int | None = None):
     dopo = None
+    indice_id = None
     while True:
         limite = min(dimensione, massimo) if massimo is not None else dimensione
         seguito = f" AND {chiave} > %s" if dopo is not None else ""
@@ -325,6 +343,8 @@ def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
             cur.execute(
                 f"{select} {where}{seguito} ORDER BY {chiave} LIMIT %s", valori)
             righe = cur.fetchall()
+            if righe and indice_id is None:
+                indice_id = _indice_chiave_keyset(cur.description, chiave)
         if not righe:
             break
         yield righe
@@ -816,7 +836,7 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         cancello = CancelloPdl.da_connessione(conn)
         blocchi = _blocchi_keyset(
             conn, AZIENDE_SELECT.format(join_campione=join_campione),
-            "WHERE true", parametri, chiave="ac.id", indice_id=-1)
+            "WHERE true", parametri, chiave="ac.id")
         arricchite = {}
         for blocco in blocchi:
             for r in blocco:
