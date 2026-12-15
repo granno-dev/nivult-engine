@@ -1,8 +1,12 @@
 -- nivult:scope ats
 -- nivult:require-table public.ats_jobs
--- Riparazione «paesi finti» delle offerte (14/12/2026): audit laterale
+-- Riparazione «paesi finti» delle offerte (14-15/12/2026): audit laterale
 -- reversibile dei valori precedenti di TUTTI i campi geografici toccati su
 -- ats_jobs e offerte_dettagli (fascia A: prova diretta da localita'/feed raw).
+-- 15/12 (G3): aggiunti prev_profiled_at/prev_tec_v1_at — il trigger
+-- trg_wave3a_enrichment_invalidation (BEFORE) azzera i marcatori al cambio
+-- di country/city e lo script li ripristina con un secondo UPDATE nella
+-- stessa transazione usando questi due valori.
 -- NON applicare a mano sul caldo: la applica chi autorizza la riparazione
 -- (`python -m nivult.migrate up --scope ats --target 137`). Lo script
 -- scripts/migrazioni/2026-12-14/ripara_paese_stati.py la richiede gia'
@@ -41,6 +45,8 @@ CREATE TABLE IF NOT EXISTS ats_jobs_geo_repair_audit (
     new_latitude REAL,
     new_longitude REAL,
     new_geo_da TEXT,
+    prev_profiled_at TIMESTAMPTZ,
+    prev_tec_v1_at TIMESTAMPTZ,
     repaired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     rolled_back_at TIMESTAMPTZ
 );

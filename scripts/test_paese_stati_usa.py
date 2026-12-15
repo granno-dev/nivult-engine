@@ -19,7 +19,7 @@ from nivult.ats.geonames import (
     configura_snapshot,
     costruisci_snapshot,
 )
-from nivult.ats.normalizzazione import geo_dichiarata_raw, geografia_pubblica
+from nivult.ats.normalizzazione import geo_dichiarata_raw, geografia_export, geografia_pubblica
 from test_wave3a_geonames import _alias, _city, _country
 
 SNAPSHOT_REALE = Path("/opt/nivult/wave3-snapshots/geonames.sqlite3")
@@ -646,3 +646,130 @@ def test_casi_validi_giro1_con_feed_restan_validi(loc, feed, atteso_cc):
     geo = _geo_feed(loc, feed, db=feed)
     assert geo["country"] == atteso_cc
     assert geo["motivo_salto"] is None
+
+
+# ── G2 (15/12): geografia_export — l'export legge il paese dalla colonna DB ──
+
+def test_g2_export_paese_dalla_colonna_quando_resolver_divisa(snapshot_sintetico):
+    # «Paris» nel sintetico esiste solo in FR; il DB dice US (gia' riparato a
+    # mano o storico piu' attendibile): export = colonna, niente di coerente.
+    geo = geografia_export("Paris", "US", None, None)
+    assert geo["country"] == "US"
+    assert geo["city"] is None
+    assert geo["latitude"] is None
+    # il vecchio comportamento invece scavalcava la colonna:
+    assert geografia_pubblica("Paris", "US", None, None)["country"] == "FR"
+
+
+def test_g2_export_parita_identica_quando_resolver_concorda(snapshot_sintetico):
+    # Resolver e DB d'accordo: risultato IDENTICO a geografia_pubblica.
+    attesa = geografia_pubblica("Berlin, Germany", "DE", None, None)
+    geo = geografia_export("Berlin, Germany", "DE", None, None)
+    assert geo == attesa
+    assert geo["country"] == "DE"
+    assert geo["city"] == "Berlin"
+
+
+def test_g2_export_citta_coerente_col_paese_db(snapshot_sintetico):
+    # DB = Colombia, localita' «Bogotá»: il resolver la risolve a CO == DB:
+    # parita' piena, citta' popolata.
+    geo = geografia_export("Bogotá", "CO", None, None)
+    assert geo["country"] == "CO"
+    assert geo["city"] == "Bogotá"
+
+
+def test_g2_export_senza_snapshot_come_prima(snapshot_sintetico):
+    configura_snapshot(None)
+    try:
+        geo = geografia_export("Berlin", "DE", "Berlin", "Berlin")
+        assert geo["country"] == "DE"
+        assert geo["geo_status"] == "legacy"
+        assert geo["city"] == "Berlin"
+    finally:
+        configura_snapshot(snapshot_sintetico)
+
+
+@pytest.mark.parametrize("country", [None, "XX", ""])
+def test_g2_export_paese_db_non_valido_come_prima(snapshot_sintetico, country):
+    # Colonna assente/non valida: comportamento invariato (geografia_pubblica).
+    attesa = geografia_pubblica("Paris", country, None, None)
+    geo = geografia_export("Paris", country, None, None)
+    assert geo == attesa
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_g2_export_munster_parita_con_nuovo_resolver():
+    # Caso reale del giro 1 («solo export»: il resolver di MAIN dava IE/Munster
+    # su DB=DE): con il resolver del ramo geografia_pubblica concorda col DB,
+    # quindi geografia_export e' identica — la protezione G2 resta sui casi in
+    # cui il resolver propone ancora un paese diverso dalla colonna (es. il
+    # prefisso ATS del test seguente).
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        attesa = geografia_pubblica("Münster", "DE", None, None)
+        assert attesa["country"] == "DE"
+        geo = geografia_export("Münster", "DE", None, None)
+        assert geo == attesa
+        assert geo["city"] is not None
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_g2_export_jamaica_prefisso_ats_restano_colonna():
+    # «US-NY-Jamaica» con DB=JM: il resolver lo risolverebbe a US, l'export
+    # resta fedele alla colonna (la riparazione storica sistemera' il DB).
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        vecchia = geografia_pubblica("US-NY-Jamaica", "JM", None, None)
+        assert vecchia["country"] == "US"
+        geo = geografia_export("US-NY-Jamaica", "JM", None, None)
+        assert geo["country"] == "JM"
+    finally:
+        configura_snapshot(None)
+
+
+# ── Giro 3 (15/12): soglia «città univoca» parametrica + capitali ───────────
+
+def test_soglia_default_10x_non_risolve_toledo_sintetico(snapshot_sintetico):
+    resolver = GeoNamesResolver(snapshot_sintetico)
+    assert resolver.soglia_dominanza == 10.0     # default nel codice: 10x
+    riga, verdetto = resolver._citta_univoca("Toledo")   # US 265k vs ES 86k
+    assert riga is None and verdetto == "ambigua"
+
+
+def test_soglia_2x_risolve_toledo_sintetico(snapshot_sintetico):
+    resolver = GeoNamesResolver(snapshot_sintetico, soglia_dominanza=2.0)
+    riga, verdetto = resolver._citta_univoca("Toledo")
+    assert riga is not None and verdetto == "dominante" and riga["country"] == "US"
+    # pareggio di popolazione: mai forzato (St Claude/MB del giro 2)
+    resolver_1x = GeoNamesResolver(snapshot_sintetico, soglia_dominanza=1.0)
+    assert resolver_1x._citta_univoca("Toledo")[1] == "dominante"
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("nome,cc_10x,cc_2x", [
+    ("Toledo", None, None),      # reale ha >2 omonime (US/ES/PH): ambigua ovunque
+    ("Barcelona", None, "ES"),
+    ("Cordoba", None, "AR"),     # falso positivo atteso a 2x: vince l'Argentina
+    ("Valencia", None, None),    # ~2.02x: dipende dalle omonime, resta ambigua
+    ("Cambridge", None, None),
+])
+def test_soglia_verdetti_reali_10x_vs_2x(nome, cc_10x, cc_2x):
+    r10 = GeoNamesResolver(SNAPSHOT_REALE)
+    riga10, _ = r10._citta_univoca(nome)
+    assert (riga10["country"] if riga10 else None) == cc_10x
+    r2 = GeoNamesResolver(SNAPSHOT_REALE, soglia_dominanza=2.0)
+    riga2, _ = r2._citta_univoca(nome)
+    assert (riga2["country"] if riga2 else None) == cc_2x
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_variante_capitale_nazionale_sempre_univoca():
+    r10 = GeoNamesResolver(SNAPSHOT_REALE)
+    assert r10._citta_univoca("Dublin")[1] == "dominante"   # gia' 10x: IE >> US
+    rcap = GeoNamesResolver(SNAPSHOT_REALE, capitale_sempre_univoca=True)
+    riga, verdetto = rcap._citta_univoca("Victoria")   # capitale di SC, omonima CA
+    assert verdetto == "capitale" and riga["country"] == "SC"
+    # nome non capitale: invariato
+    assert rcap._citta_univoca("Cambridge")[0] is None

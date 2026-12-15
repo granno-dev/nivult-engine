@@ -21,6 +21,32 @@ Per ogni offerta riparata aggiorna nella stessa transazione del lotto:
     (trg_delta_dettagli attivo). Se geo_da='dichiarato' (GPS dal feed) le
     coordinate dichiarate non vengono sovrascritte.
 
+G3 — riaccodamento a profilo/tecnologie (via (2), 15/12): il trigger
+`trg_wave3a_enrichment_invalidation` (BEFORE UPDATE OF title, location,
+country, city, salary..., raw) azzera NEW.profiled_at/tec_v1_at DOPO i SET
+dello statement: ripristinarli nello STESSO UPDATE verrebbe riazzerato.
+Lo script esegue quindi un SECONDO UPDATE nella stessa transazione sui soli
+profiled_at/tec_v1_at, ripristinando i valori precedenti registrati
+nell'audit (prev_profiled_at/prev_tec_v1_at, migrazione 0137). Il secondo
+UPDATE non tocca nessuna colonna della lista `UPDATE OF` del trigger (che
+non scatta) ne' di trg_zz_content_updated; trg_opensearch_jobs scatta ma
+con diff vuoto sulle sue colonne -> nessuna coda. Il profilo (seniority/
+remote/skills) legge `coalesce(location, city)` + raw: location e raw NON
+cambiano, quindi ripristinando i marcatori resta «fresco» salvo le righe
+con location NULL dove entra la colonna city; tec_v1 legge solo il raw.
+Disattivabile con --no-ripristina-marcatori. Nota: esiste anche la
+variabile di sessione `nivult.skip_enrichment_invalidation` ('SET LOCAL'
+nella transazione del lotto) gia' usata dai backfill wave3: e' la
+via alternativa senza secondo UPDATE (meno WAL); qui si e' scelta la via
+richiesta da Giuseppe (ripristino, audit incluso).
+
+Pre-volo (sola lettura, prima di scansionare): elenca i trigger live su
+ats_jobs/offerte_dettagli e rifiuta (con --conferma) se compare un trigger
+non atteso o se l'outbox Fast-Track ats_jobs_export_raw_outbox non e' piu'
+inerte (funzione no-op della 0123); legge pg_replication_slots e rifiuta
+se uno slot trattiene xmin/catalog_xmin o piu' di --max-wal-slot-gb di WAL
+(replica N5). Stima i GB di WAL dei doppi UPDATE + offerte_dettagli.
+
 Scandisce TUTTE le offerte attive in due passaggi: prima colonne strette
 (senza detoast di `raw`) per selezionare le candidate — cambio paese senza raw
 oppure localita' vuota/remota/singolo segmento non univoca su feed con paese
@@ -104,6 +130,7 @@ SQL_RIGHE_PER_ID = """
 SELECT j.id, j.platform_id, j.slug, j.location, j.city, j.country,
        j.geoname_id, j.geo_status, j.geo_snapshot_version, j.remote_scope,
        j.dq_version, j.dq_normalized_at, j.content_updated_at, j.raw,
+       j.profiled_at, j.tec_v1_at,
        d.job_id AS detail_job_id, d.state, d.postal_code, d.latitude,
        d.longitude, d.geo_da
   FROM ats_jobs j
@@ -130,7 +157,8 @@ INSERT INTO {TABELLA_AUDIT} (
     prev_state, prev_postal_code, prev_latitude, prev_longitude, prev_geo_da,
     new_country, new_city, new_geoname_id, new_geo_status,
     new_geo_snapshot_version, new_remote_scope, new_dq_version,
-    new_state, new_postal_code, new_latitude, new_longitude, new_geo_da
+    new_state, new_postal_code, new_latitude, new_longitude, new_geo_da,
+    prev_profiled_at, prev_tec_v1_at
 ) VALUES (
     %(job_id)s, %(batch_id)s, %(regola)s,
     %(prev_country)s, %(prev_city)s, %(prev_geoname_id)s, %(prev_geo_status)s,
@@ -141,9 +169,27 @@ INSERT INTO {TABELLA_AUDIT} (
     %(new_country)s, %(new_city)s, %(new_geoname_id)s, %(new_geo_status)s,
     %(new_geo_snapshot_version)s, %(new_remote_scope)s, %(new_dq_version)s,
     %(new_state)s, %(new_postal_code)s, %(new_latitude)s, %(new_longitude)s,
-    %(new_geo_da)s
+    %(new_geo_da)s,
+    %(prev_profiled_at)s, %(prev_tec_v1_at)s
 )
 ON CONFLICT (job_id) DO NOTHING
+"""
+
+# G3: secondo UPDATE nella stessa transazione. Il trigger
+# trg_wave3a_enrichment_invalidation e' BEFORE e azzera NEW.profiled_at/
+# tec_v1_at DOPO i SET dello statement principale: lo stesso statement non
+# puo' ripristinarli. Questo UPDATE tocca solo le due colonne marcatori:
+# nessuna colonna della lista `UPDATE OF` del trigger (non scatta), nessuna
+# di trg_zz_content_updated; trg_opensearch_jobs scatta con diff vuoto.
+# Il WHERE `IS NULL` rende il ripristino idempotente e lascia NULL cio' che
+# era gia' NULL (il trigger non distingue: azzera sempre al cambio).
+SQL_RIPRISTINA_MARCATORI = """
+UPDATE ats_jobs
+   SET profiled_at = %(prev_profiled_at)s,
+       tec_v1_at = %(prev_tec_v1_at)s
+ WHERE id = %(job_id)s
+   AND profiled_at IS NULL
+   AND tec_v1_at IS NULL
 """
 
 SQL_UPDATE_JOB = """
@@ -376,6 +422,8 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
         "new_latitude": lat,
         "new_longitude": lon,
         "new_geo_da": geo_da,
+        "prev_profiled_at": riga.get("profiled_at"),
+        "prev_tec_v1_at": riga.get("tec_v1_at"),
         "feed_country": feed_ok.country if feed_valido else None,
         "fascia_a_piena": bool(feed_valido or len(segmenti) >= 2),
     }
@@ -386,6 +434,7 @@ def _riga_da_tuple(t: tuple) -> dict:
         "id", "platform_id", "slug", "location", "city", "country",
         "geoname_id", "geo_status", "geo_snapshot_version", "remote_scope",
         "dq_version", "dq_normalized_at", "content_updated_at", "raw",
+        "profiled_at", "tec_v1_at",
         "detail_job_id", "state", "postal_code", "latitude", "longitude", "geo_da",
     )
     return dict(zip(chiavi, t))
@@ -418,6 +467,155 @@ def _puo_vacuum(conn) -> bool:
           FROM pg_class WHERE oid = 'public.ats_jobs'::regclass
     """).fetchone()
     return bool(row and row[0])
+
+
+# Trigger attesi su ats_jobs/offerte_dettagli (migrazioni 0101/0103/0104/0117/
+# 0122/0123). Il pre-volo rifiuta la scrittura se compare un trigger non
+# atteso (possibile scrittore nascosto di code) o se manca uno atteso.
+TRIGGER_ATTESI = {
+    "ats_jobs": {
+        "trg_valida_country",           # 0117: upper/trim + validazione iso_paesi
+        "trg_riempi_posted_at",         # 0101/0117
+        "trg_sanifica_posted_at_insert",  # 0101/0117
+        "trg_ats_ciclo_vita_guardia",   # 0101/0117
+        "trg_zz_content_updated",       # 0101/0117: content_updated_at -> /v1/changes
+        "trg_wave3a_enrichment_invalidation",  # 0103/0117: azzera profiled_at/tec_v1_at
+        "trg_tecnologie_ricerca_posted_at",    # 0117
+        "trg_opensearch_jobs",          # 0117: outbox ricerca (con skip flag)
+        "ats_jobs_export_raw_outbox",   # 0122, reso INERTE dalla 0123 (no-op)
+    },
+    "offerte_dettagli": {
+        "trg_delta_dettagli",           # 0117: content_updated_at del job
+        "trg_opensearch_dettagli",      # 0117: outbox ricerca
+    },
+}
+
+# Colonne che fanno scattare trg_wave3a_enrichment_invalidation
+# (BEFORE UPDATE OF, migrazione 0117): il secondo UPDATE G3 non deve
+# toccarne nessuna, altrimenti il ripristino dei marcatori verrebbe
+# riazzerato dal trigger.
+COLONNE_TRIGGER_INVALIDAZIONE = {
+    "title", "location", "country", "city", "salary_min", "salary_max",
+    "salary_currency", "salary_period", "raw",
+}
+
+SQL_TRIGGER_LIVE = """
+SELECT c.relname, t.tgname, p.prosrc
+  FROM pg_trigger t
+  JOIN pg_class c ON c.oid = t.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_proc p ON p.oid = t.tgfoid
+ WHERE n.nspname = 'public'
+   AND c.relname = ANY(%s)
+   AND NOT t.tgisinternal
+ ORDER BY 1, 2
+"""
+
+SQL_SLOT_REPLICA = """
+SELECT slot_name, active,
+       xmin IS NOT NULL OR catalog_xmin IS NOT NULL AS trattiene_xmin,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS wal_retenuto_bytes
+  FROM pg_replication_slots
+ ORDER BY slot_name
+"""
+
+SQL_SLOT_REPLICA_SAFE = SQL_SLOT_REPLICA.replace(
+    "FROM pg_replication_slots",
+    ", safe_wal_size FROM pg_replication_slots")
+
+
+def preflight_trigger_e_replica(conn, *, conferma: bool,
+                                max_wal_slot_gb: float = 8.0) -> dict:
+    """Pre-volo in sola lettura (15/12, precisazioni Giuseppe): nessuna coda
+    nascosta su ats_jobs/offerte_dettagli e replica N5 in salute. Rifiuta la
+    partenza con conferma=True se (a) compare un trigger non atteso, (b) il
+    trigger dell'outbox Fast-Track non e' piu' inerte (la 0123 lo ha reso
+    no-op: con 308k UPDATE riconsegnerebbe tutto alla coda), (c) uno slot
+    replica trattiene xmin/catalog_xmin, (d) uno slot trattiene piu' di
+    max_wal_slot_gb di WAL. In dry-run solo segnalato."""
+    problemi = []
+    attesi = {tab: set(v) for tab, v in TRIGGER_ATTESI.items()}
+    trovati: dict[str, dict[str, str]] = {tab: {} for tab in attesi}
+    for tabella, nome, corpo in conn.execute(
+            SQL_TRIGGER_LIVE, (list(attesi),)).fetchall():
+        trovati[tabella][nome] = corpo
+        if nome not in attesi[tabella]:
+            problemi.append(f"trigger non atteso su {tabella}: {nome}")
+    for tabella, nomi in attesi.items():
+        for nome in sorted(nomi - set(trovati[tabella])):
+            problemi.append(f"trigger atteso assente su {tabella}: {nome}")
+    corpo_outbox = trovati["ats_jobs"].get("ats_jobs_export_raw_outbox", "")
+    outbox_inerte = "ats_jobs_export_outbox" not in corpo_outbox
+    if not outbox_inerte:
+        problemi.append(
+            "outbox Fast-Track NON inerte: ats_jobs_export_raw_outbox "
+            "riconsegnerebbe i job a ats_jobs_export_outbox (chi la svuota? "
+            "il sidecar e' spento dal Gate 100K/200K, migrazione 0123)")
+    try:
+        righe_slot = conn.execute(SQL_SLOT_REPLICA_SAFE).fetchall()
+        safe_disponibile = True
+    except psycopg.errors.UndefinedColumn:
+        righe_slot = [(s, a, x, w) for s, a, x, w in conn.execute(
+            SQL_SLOT_REPLICA).fetchall()]
+        safe_disponibile = False
+    slot = []
+    for riga in righe_slot:
+        if safe_disponibile:
+            nome, attivo, xmin, wal_bytes, safe = riga
+            safe_gb = (safe / 1024**3) if safe is not None else None
+        else:
+            nome, attivo, xmin, wal_bytes = riga
+            safe_gb = None
+        gb = (wal_bytes or 0) / 1024**3
+        slot.append({"slot": nome, "attivo": attivo, "trattiene_xmin": xmin,
+                     "wal_retenuto_gb": round(gb, 3), "safe_wal_size_gb": safe_gb})
+        if xmin:
+            problemi.append(f"slot {nome} trattiene xmin/catalog_xmin: "
+                            "il WAL non verrebbe riciclato")
+        if gb > max_wal_slot_gb:
+            problemi.append(f"slot {nome} trattiene {gb:.1f} GB di WAL "
+                            f"(soglia {max_wal_slot_gb} GB)")
+    esito = {"trigger_inattesi_o_mancanti_e_outbox_ok": not any(
+                 "trigger" in p or "outbox" in p for p in problemi),
+             "outbox_fast_track_inerte": outbox_inerte,
+             "slot": slot,
+             "safe_wal_size_disponibile": safe_disponibile,
+             "problemi": problemi}
+    if conferma and problemi:
+        raise SystemExit("Pre-volo fallito, riparazione rifiutata: "
+                         + "; ".join(problemi))
+    return esito
+
+
+def stima_wal_gb(conn, n_job: int, n_dettagli: int) -> dict:
+    """Stima a secco del WAL: n_job UPDATE doppi su ats_jobs (geografia +
+    ripristino marcatori, entrambi riscrivono la riga e TUTTI gli indici per
+    il nuovo ctid; i TOAST non toccati non vengono riscritti) piu' n_dettagli
+    upsert su offerte_dettagli. Larghezza media = (tabella + indici)/righe."""
+    def larghezza(tabella: str) -> float:
+        row = conn.execute("""
+            SELECT (pg_relation_size(c.oid)
+                    + COALESCE((SELECT sum(pg_relation_size(i.indexrelid))
+                                  FROM pg_index i WHERE i.indrelid = c.oid), 0))
+                   / NULLIF(GREATEST(c.reltuples, 1), 0)
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relname = %s
+        """, (tabella,)).fetchone()
+        return float(row[0]) if row and row[0] else 8000.0
+
+    w_job = larghezza("ats_jobs")
+    w_det = larghezza("offerte_dettagli")
+    gb = (n_job * 2 * w_job + n_dettagli * w_det) / 1024**3
+    return {
+        "larghezza_media_ats_jobs_bytes": round(w_job),
+        "larghezza_media_dettagli_bytes": round(w_det),
+        "update_ats_jobs_stimati": n_job * 2,
+        "upsert_dettagli_stimati": n_dettagli,
+        "wal_stimato_gb": round(gb, 2),
+        "nota": ("2 UPDATE/ats_jobs (geografia + ripristino marcatori); "
+                 "larghezze da pg_relation_size/reltuples (indici inclusi, "
+                 "TOAST escluso): margine reale +-50%."),
+    }
 
 
 def _riepilogo_aziende_e_ponte(conn, job_ids: list[str]) -> dict:
@@ -469,7 +667,9 @@ def serve_raw_check(pid: str, loc: str | None, old_country: str | None) -> bool:
 
 def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            annulla: bool = False, pausa_ms: int = 100, finestra: str = "08:00-22:30",
-           cursore: str = CURSORE_DEFAULT, limite: int | None = None) -> dict:
+           cursore: str = CURSORE_DEFAULT, limite: int | None = None,
+           ripristina_marcatori: bool = True,
+           max_wal_slot_gb: float = 8.0) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
     bloccanti = processi_bloccanti()
@@ -501,9 +701,19 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         if resolver is not None:
             versione_snapshot = resolver.version
 
+        esito_preflight = preflight_trigger_e_replica(
+            conn, conferma=conferma, max_wal_slot_gb=max_wal_slot_gb)
+        if esito_preflight["problemi"]:
+            log.warning("Pre-volo trigger/replica: %s", esito_preflight["problemi"])
+        else:
+            log.info("Pre-volo trigger/replica ok: %s",
+                     [(s["slot"], s["wal_retenuto_gb"]) for s in esito_preflight["slot"]])
+
         if annulla:
-            return _annulla(conn, lotto=lotto, conferma=conferma, pausa_ms=pausa_ms,
-                            finestra=finestra, st=st, t0=t0)
+            esito_annulla = _annulla(conn, lotto=lotto, conferma=conferma, pausa_ms=pausa_ms,
+                                     finestra=finestra, st=st, t0=t0)
+            esito_annulla["preflight"] = esito_preflight
+            return esito_annulla
 
         last_id = _leggi_cursore(cursore) if conferma else "00000000-0000-0000-0000-000000000000"
         batch_id = str(uuid.uuid4())
@@ -549,6 +759,10 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             or esito["prev_longitude"] != esito["new_longitude"]
                             or esito["prev_geo_da"] != esito["new_geo_da"]):
                         st["dettagli_da_aggiornare"] += 1
+                    if ripristina_marcatori and (
+                            esito["prev_profiled_at"] is not None
+                            or esito["prev_tec_v1_at"] is not None):
+                        st["marcatori_da_ripristinare"] += 1
                     preparati.append(esito)
 
             if preparati and conferma:
@@ -566,6 +780,9 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             for p in scrivibili:
                                 conn.execute(SQL_INSERT_AUDIT, p)
                                 conn.execute(SQL_UPDATE_JOB, p)
+                                if ripristina_marcatori:
+                                    st["marcatori_ripristinati"] += conn.execute(
+                                        SQL_RIPRISTINA_MARCATORI, p).rowcount
                                 if p["prev_detail_exists"] or p["new_geo_status"] == "resolved":
                                     conn.execute(SQL_UPSERT_DETTAGLIO, p)
                         break
@@ -583,6 +800,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 time.sleep(pausa_ms / 1000)
 
         esito_cascata = _riepilogo_aziende_e_ponte(conn, job_ids_cambiati)
+        wal = stima_wal_gb(conn, st["riparate" if conferma else "da_riparare"],
+                           st["dettagli_da_aggiornare"])
         vacuum_eseguito = False
         if conferma and not annulla and _puo_vacuum(conn):
             conn.execute("VACUUM (ANALYZE) public.ats_jobs")
@@ -603,6 +822,29 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         "regole": dict(regole.most_common()),
         "matrice_top40": matrice,
         "updated_stimati_v1_changes": st["riparate" if conferma else "da_riparare"],
+        "g3_ripristino_marcatori": {
+            "attivo": ripristina_marcatori,
+            "secondo_update": "SQL_RIPRISTINA_MARCATORI nella stessa transazione "
+                              "(il trigger BEFORE riazzererebbe un ripristino "
+                              "nello stesso statement)",
+            "trigger_verificato_solo_a_leggere": (
+                "trg_wave3a_enrichment_invalidation e' BEFORE UPDATE OF title, "
+                "location, country, city, salary*, raw: il secondo UPDATE "
+                "(solo profiled_at/tec_v1_at) non rientra nella lista e non "
+                "scatta; trg_zz_content_updated idem; trg_opensearch_jobs "
+                "scatta con diff vuoto. Da provare su UNA riga in transazione "
+                "con ROLLBACK al momento della scrittura autorizzata."),
+            "marcatori_da_ripristinare": st["marcatori_da_ripristinare"],
+            "marcatori_ripristinati": st["marcatori_ripristinati"],
+            "cosa_resterebbe_stantio": (
+                "profilo: input coalesce(location, city) + raw; location e raw "
+                "non cambiano -> nulla di stale salvo righe con location NULL "
+                "dove entra la colonna city (remote/hybrid potrebbe derivare "
+                "dal vecchio testo); seniority/skills da titolo+descrizione "
+                "(invariati). tec_v1: solo testo del raw -> nulla di stale."),
+        },
+        "preflight": esito_preflight,
+        "wal_stima": wal,
         "cascata": {
             **esito_cascata,
             "vacuum_eseguito": vacuum_eseguito,
@@ -665,6 +907,12 @@ def main(argv=None) -> int:
     ap.add_argument("--finestra", default="08:00-22:30", help="finestra UTC HH:MM-HH:MM (max 23:00)")
     ap.add_argument("--cursore", default=CURSORE_DEFAULT, help="file JSON di ripresa")
     ap.add_argument("--limite", type=int, default=None, help="max righe da esaminare (test)")
+    ap.add_argument("--no-ripristina-marcatori", dest="ripristina_marcatori",
+                    action="store_false", help="G3: non ripristinare profiled_at/"
+                    "tec_v1_at dopo l'UPDATE (default: ripristino attivo)")
+    ap.add_argument("--max-wal-slot-gb", type=float, default=8.0,
+                    help="pre-volo: rifiuta se uno slot replica trattiene "
+                         "piu' di questo valore di WAL (default 8)")
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
@@ -672,7 +920,9 @@ def main(argv=None) -> int:
         raise SystemExit(f"Fuori finestra oraria UTC configurata ({args.finestra})")
     out = ripara(_dsn_ats(), lotto=args.lotto, conferma=args.conferma,
                  annulla=args.annulla, pausa_ms=args.pausa_ms, finestra=args.finestra,
-                 cursore=args.cursore, limite=args.limite)
+                 cursore=args.cursore, limite=args.limite,
+                 ripristina_marcatori=args.ripristina_marcatori,
+                 max_wal_slot_gb=args.max_wal_slot_gb)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 

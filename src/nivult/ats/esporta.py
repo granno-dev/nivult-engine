@@ -51,7 +51,7 @@ from nivult.ats.export_quality import (
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
-    geografia_pubblica,
+    geografia_export,
     normalizza_dominio,
     normalizza_employment,
     normalizza_seniority,
@@ -391,7 +391,7 @@ def _riga_attiva(r, bench: dict, proiezione=None, *,
      decisore, turni, ore, urgente, benefits, sal_testo,
      valid_through, state, cap, lat, lon, geo_da, candidati,
      easy, fonti) = r[23:49]
-    luogo = geografia_pubblica(r[8], r[6], state, r[7])
+    luogo = geografia_export(r[8], r[6], state, r[7])
     if lat is None and luogo["latitude"] is not None:
         lat, lon, geo_da = luogo["latitude"], luogo["longitude"], "geonames"
     geo = ({"latitude": lat, "longitude": lon, "source": geo_da}

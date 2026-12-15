@@ -244,3 +244,121 @@ def test_giro2_conflitto_feed_marcato_nel_geo():
         assert geo["conflitto"] is True
     finally:
         configura_snapshot(None)
+
+
+# ── G3 (15/12): ripristino marcatori nel secondo UPDATE + pre-volo trigger ──
+
+def test_g3_secondo_update_tocca_solo_marcatori():
+    """Il secondo UPDATE deve toccare SOLO profiled_at/tec_v1_at: se toccasse
+    una colonna della lista `UPDATE OF` di trg_wave3a_enrichment_invalidation
+    (BEFORE), il trigger lo riazzererebbe nello stesso statement."""
+    sql = ripara_mod.SQL_RIPRISTINA_MARCATORI
+    set_clause = sql.split("SET", 1)[1].split("WHERE", 1)[0]
+    assegnate = {riga.split("=")[0].strip() for riga in set_clause.split(",")}
+    assert assegnate == {"profiled_at", "tec_v1_at"}
+    assert not (assegnate & ripara_mod.COLONNE_TRIGGER_INVALIDAZIONE), \
+        f"colonne che riattiverebbero il trigger: {assegnate & ripara_mod.COLONNE_TRIGGER_INVALIDAZIONE}"
+    # idempotente: ripristina solo se azzerati dal trigger
+    assert "profiled_at IS NULL" in sql and "tec_v1_at IS NULL" in sql
+
+
+def test_g3_audit_e_select_portano_i_marcatori():
+    assert "prev_profiled_at" in ripara_mod.SQL_INSERT_AUDIT
+    assert "prev_tec_v1_at" in ripara_mod.SQL_INSERT_AUDIT
+    assert "j.profiled_at" in ripara_mod.SQL_RIGHE_PER_ID
+    assert "j.tec_v1_at" in ripara_mod.SQL_RIGHE_PER_ID
+    sql = MIGRATION_PATH.read_text(encoding="utf-8")
+    assert "prev_profiled_at TIMESTAMPTZ" in sql
+    assert "prev_tec_v1_at TIMESTAMPTZ" in sql
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_g3_valuta_fascia_a_riporta_i_marcatori():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        quando = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+        out = ripara_mod.valuta_fascia_a(
+            _riga(profiled_at=quando, tec_v1_at=quando), None)
+        assert out is not None
+        assert out["prev_profiled_at"] == quando
+        assert out["prev_tec_v1_at"] == quando
+    finally:
+        configura_snapshot(None)
+
+
+class _ConnFinto:
+    """Connessione finta per il pre-volo: risponde alle query del pre-volo."""
+
+    def __init__(self, trigger, slot):
+        self._trigger = trigger
+        self._slot = slot
+
+    def execute(self, sql, params=None):
+        assert "FOR UPDATE" not in sql
+        if "FROM pg_trigger" in sql:
+            return _Righe(self._trigger)
+        if "FROM pg_replication_slots" in sql:
+            return _Righe(self._slot)
+        raise AssertionError(f"query non prevista dal finto: {sql[:60]}")
+
+
+class _Righe:
+    def __init__(self, righe):
+        self._righe = righe
+
+    def fetchall(self):
+        return self._righe
+
+
+def _trigger_ok():
+    corpo_noop = "BEGIN\n    RETURN NULL;\nEND;"
+    return [(tab, nome, corpo_noop if nome == "ats_jobs_export_raw_outbox" else "BEGIN RETURN NEW; END;")
+            for tab, nomi in ripara_mod.TRIGGER_ATTESI.items() for nome in nomi]
+
+
+def _slot_ok(wal_bytes=500_000_000):
+    return [("n5_replica_v2", True, False, wal_bytes, None)]
+
+
+def test_preflight_ok_con_trigger_e_slot_sani():
+    esito = ripara_mod.preflight_trigger_e_replica(
+        _ConnFinto(_trigger_ok(), _slot_ok()), conferma=False)
+    assert esito["problemi"] == []
+    assert esito["outbox_fast_track_inerte"] is True
+    assert esito["slot"][0]["slot"] == "n5_replica_v2"
+
+
+def test_preflight_blocca_trigger_non_atteso_e_outbox_attivo():
+    trigger = _trigger_ok() + [("ats_jobs", "trg_coda_nascosta", "BEGIN INSERT INTO coda VALUES (NEW.id); RETURN NEW; END;")]
+    esito = ripara_mod.preflight_trigger_e_replica(
+        _ConnFinto(trigger, _slot_ok()), conferma=False)
+    assert any("trg_coda_nascosta" in p for p in esito["problemi"])
+    with pytest.raises(SystemExit):
+        ripara_mod.preflight_trigger_e_replica(
+            _ConnFinto(trigger, _slot_ok()), conferma=True)
+
+    trigger_outbox = [("ats_jobs", "ats_jobs_export_raw_outbox",
+                       "BEGIN INSERT INTO ats_jobs_export_outbox VALUES (NEW.id) ON CONFLICT (job_id) DO UPDATE SET queued_at = now(); RETURN NEW; END;")] \
+        + [t for t in _trigger_ok() if t[1] != "ats_jobs_export_raw_outbox"]
+    esito = ripara_mod.preflight_trigger_e_replica(
+        _ConnFinto(trigger_outbox, _slot_ok()), conferma=False)
+    assert any("outbox" in p.lower() for p in esito["problemi"])
+    assert esito["outbox_fast_track_inerte"] is False
+
+
+def test_preflight_blocca_slot_con_xmin_o_troppo_wal():
+    slot_xmin = [("n5_replica_v2", True, True, 400_000, None)]
+    esito = ripara_mod.preflight_trigger_e_replica(
+        _ConnFinto(_trigger_ok(), slot_xmin), conferma=False)
+    assert any("xmin" in p for p in esito["problemi"])
+    with pytest.raises(SystemExit):
+        ripara_mod.preflight_trigger_e_replica(
+            _ConnFinto(_trigger_ok(), slot_xmin), conferma=True)
+
+    slot_wal = _slot_ok(wal_bytes=20 * 1024**3)  # 20 GB trattenuti
+    esito = ripara_mod.preflight_trigger_e_replica(
+        _ConnFinto(_trigger_ok(), slot_wal), conferma=False, max_wal_slot_gb=8.0)
+    assert any("GB di WAL" in p for p in esito["problemi"])
+    with pytest.raises(SystemExit):
+        ripara_mod.preflight_trigger_e_replica(
+            _ConnFinto(_trigger_ok(), slot_wal), conferma=True, max_wal_slot_gb=8.0)

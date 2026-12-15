@@ -232,6 +232,52 @@ def geografia_pubblica(
     }
 
 
+def geografia_export(
+        location=None, country=None, state=None, city=None) -> dict[str, object]:
+    """G2: export e API live leggono il paese dalla colonna del DB e usano il
+    resolver solo per regione/città/coordinate coerenti con quel paese.
+
+    Il vecchio export ricalcolava il paese con geografia_pubblica (senza raw):
+    sulle righe con DB gia' corretto o piu' specifico la proiezione scavalcava
+    la colonna (Münster->IE/Munster, Kingston upon Thames->JM). Qui il paese
+    export e' SEMPRE la colonna DB; quando il resolver concorda col DB il
+    risultato e' identico a prima (stessa chiamata), quando propone un paese
+    diverso stato/città/coord sono ricalcolati solo vincolati a quel paese e,
+    se niente e' coerente, restano vuoti. Colonna DB assente o non valida:
+    comportamento invariato (geografia_pubblica)."""
+    if not snapshot_configurato():
+        return {
+            "country": country,
+            "state": state,
+            "city": None if _PLACEHOLDER.fullmatch(str(city or location or "")) else city,
+            "geoname_id": None,
+            "geo_status": "legacy",
+            "remote_scope": None,
+            "latitude": None,
+            "longitude": None,
+        }
+    paese_db = risolvi_paese(country).country if _paese_valido(country) else None
+    base = geografia_pubblica(location, country, state, city)
+    if paese_db is None or base["country"] == paese_db:
+        return base
+    vincolato, _ = risolvi_con_evidenza(location or city, country=paese_db,
+                                        state=state, city=city)
+    if vincolato is None or vincolato.status != "resolved":
+        vincolato = GeoResult()
+    return {
+        "country": paese_db,
+        "state": vincolato.state,
+        "city": vincolato.city,
+        "geoname_id": vincolato.geonameid,
+        "geo_status": vincolato.status,
+        "remote_scope": vincolato.remote_scope,
+        "latitude": vincolato.lat,
+        "longitude": vincolato.lon,
+        "conflitto": bool(getattr(vincolato, "conflitto", False)),
+        "motivo_salto": getattr(vincolato, "motivo_salto", None),
+    }
+
+
 def geo_autorita_snapshot(geo_snapshot_version, geo_status) -> bool:
     """True se country/city della riga sono state scritte dal resolver con
     snapshot GeoNames (scrittore A). Gli scrittori senza snapshot riempiono
@@ -247,6 +293,7 @@ __all__ = [
     "categoria_canonica",
     "geo_autorita_snapshot",
     "geo_dichiarata_raw",
+    "geografia_export",
     "geografia_pubblica",
     "normalizza_dominio",
     "normalizza_employment",

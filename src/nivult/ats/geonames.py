@@ -337,6 +337,78 @@ _MICRO_NOMI_BREVI = frozenset({"norfolk", "jersey", "guernsey"})
 # Territori minuscoli: un paese storico di questa lista provato solo da una
 # cittadina singola resta invariato (non si azzera) e va contato come residuo.
 _RESIDUO_MICRO = frozenset({"JE", "GG", "NF", "TK", "VC", "ST", "FO", "MQ", "BZ", "JM"})
+# Capitali nazionali (lista esplicita, variante misurata al giro 3): il nome
+# di una capitale vale come prova piena per il suo paese anche quando la
+# popolazione non arriva a 10x le omonime estere. Aggiornarla e' un evento
+# raro (cambio di capitale) e resta visibile qui, non nei dati.
+_CAPITALI_NAZIONALI: dict[str, str] = {
+    "AD": "Andorra la Vella", "AE": "Abu Dhabi", "AF": "Kabul",
+    "AG": "Saint John's", "AI": "The Valley", "AL": "Tirana",
+    "AM": "Yerevan", "AO": "Luanda", "AR": "Buenos Aires",
+    "AT": "Vienna", "AU": "Canberra", "AZ": "Baku",
+    "BA": "Sarajevo", "BB": "Bridgetown", "BD": "Dhaka",
+    "BE": "Brussels", "BF": "Ouagadougou", "BG": "Sofia",
+    "BH": "Manama", "BI": "Gitega", "BJ": "Porto-Novo",
+    "BN": "Bandar Seri Begawan", "BO": "Sucre", "BR": "Brasilia",
+    "BS": "Nassau", "BT": "Thimphu", "BW": "Gaborone",
+    "BY": "Minsk", "BZ": "Belmopan", "CA": "Ottawa",
+    "CD": "Kinshasa", "CF": "Bangui", "CG": "Brazzaville",
+    "CH": "Bern", "CI": "Yamoussoukro", "CL": "Santiago",
+    "CM": "Yaounde", "CN": "Beijing", "CO": "Bogota",
+    "CR": "San Jose", "CU": "Havana", "CV": "Praia",
+    "CY": "Nicosia", "CZ": "Prague", "DE": "Berlin",
+    "DJ": "Djibouti", "DK": "Copenhagen", "DM": "Roseau",
+    "DO": "Santo Domingo", "DZ": "Algiers", "EC": "Quito",
+    "EE": "Tallinn", "EG": "Cairo", "ER": "Asmara",
+    "ES": "Madrid", "ET": "Addis Ababa", "FI": "Helsinki",
+    "FJ": "Suva", "FM": "Palikir", "FR": "Paris",
+    "GA": "Libreville", "GB": "London", "GD": "Saint George's",
+    "GE": "Tbilisi", "GH": "Accra", "GM": "Banjul",
+    "GN": "Conakry", "GQ": "Malabo", "GR": "Athens",
+    "GT": "Guatemala City", "GW": "Bissau", "GY": "Georgetown",
+    "HN": "Tegucigalpa", "HR": "Zagreb", "HT": "Port-au-Prince",
+    "HU": "Budapest", "ID": "Jakarta", "IE": "Dublin",
+    "IL": "Jerusalem", "IN": "New Delhi", "IQ": "Baghdad",
+    "IR": "Tehran", "IS": "Reykjavik", "IT": "Rome",
+    "JM": "Kingston", "JO": "Amman", "JP": "Tokyo",
+    "KE": "Nairobi", "KG": "Bishkek", "KH": "Phnom Penh",
+    "KM": "Moroni", "KN": "Basseterre", "KP": "Pyongyang",
+    "KR": "Seoul", "KW": "Kuwait City", "KZ": "Astana",
+    "LA": "Vientiane", "LB": "Beirut", "LC": "Castries",
+    "LI": "Vaduz", "LK": "Sri Jayawardenepura Kotte", "LR": "Monrovia",
+    "LS": "Maseru", "LT": "Vilnius", "LU": "Luxembourg",
+    "LV": "Riga", "LY": "Tripoli", "MA": "Rabat",
+    "MC": "Monaco", "MD": "Chisinau", "ME": "Podgorica",
+    "MG": "Antananarivo", "MH": "Majuro", "MK": "Skopje",
+    "ML": "Bamako", "MM": "Naypyidaw", "MN": "Ulaanbaatar",
+    "MR": "Nouakchott", "MT": "Valletta", "MU": "Port Louis",
+    "MV": "Male", "MW": "Lilongwe", "MX": "Mexico City",
+    "MY": "Kuala Lumpur", "MZ": "Maputo", "NA": "Windhoek",
+    "NE": "Niamey", "NG": "Abuja", "NI": "Managua",
+    "NL": "Amsterdam", "NO": "Oslo", "NP": "Kathmandu",
+    "NR": "Yaren", "NZ": "Wellington", "OM": "Muscat",
+    "PA": "Panama City", "PE": "Lima", "PG": "Port Moresby",
+    "PH": "Manila", "PK": "Islamabad", "PL": "Warsaw",
+    "PT": "Lisbon", "PY": "Asuncion", "QA": "Doha",
+    "RO": "Bucharest", "RS": "Belgrade", "RU": "Moscow",
+    "RW": "Kigali", "SA": "Riyadh", "SB": "Honiara",
+    "SC": "Victoria", "SD": "Khartoum", "SE": "Stockholm",
+    "SG": "Singapore", "SI": "Ljubljana", "SK": "Bratislava",
+    "SL": "Freetown", "SM": "San Marino", "SN": "Dakar",
+    "SO": "Mogadishu", "SR": "Paramaribo", "SS": "Juba",
+    "ST": "Sao Tome", "SV": "San Salvador", "SY": "Damascus",
+    "SZ": "Mbabane", "TD": "N'Djamena", "TG": "Lome",
+    "TH": "Bangkok", "TJ": "Dushanbe", "TL": "Dili",
+    "TM": "Ashgabat", "TN": "Tunis", "TO": "Nuku'alofa",
+    "TR": "Ankara", "TT": "Port of Spain", "TV": "Funafuti",
+    "TZ": "Dodoma", "UA": "Kyiv", "UG": "Kampala",
+    "US": "Washington", "UY": "Montevideo", "UZ": "Tashkent",
+    "VA": "Vatican City", "VC": "Kingstown", "VE": "Caracas",
+    "VN": "Hanoi", "VU": "Port Vila", "WS": "Apia",
+    "YE": "Sanaa", "ZA": "Pretoria", "ZM": "Lusaka",
+    "ZW": "Harare",
+}
+_CAPITALE_PER_NOME_CHIAVE = {_chiave(nome): cc for cc, nome in _CAPITALI_NAZIONALI.items()}
 # Descrittori d'area: non sono una località; col feed non vincono (D1).
 _DESCRITTORI_AREA = frozenset({
     "latin america", "north america", "south america", "central america",
@@ -460,8 +532,12 @@ _SUDDIVISIONI_ISO: dict[str, dict[str, str]] = {
 class GeoNamesResolver:
     """Resolver su un solo snapshot; la connessione e' sempre ro+immutable."""
 
-    def __init__(self, percorso: str | os.PathLike):
+    def __init__(self, percorso: str | os.PathLike, *,
+                 soglia_dominanza: float = 10.0,
+                 capitale_sempre_univoca: bool = False):
         self.percorso = os.fspath(percorso)
+        self.soglia_dominanza = soglia_dominanza
+        self.capitale_sempre_univoca = capitale_sempre_univoca
         self._conn: sqlite3.Connection | None = None
         self._errore = False
 
@@ -671,15 +747,24 @@ class GeoNamesResolver:
 
     def _citta_univoca(self, testo: str | None) -> tuple[sqlite3.Row | None, str]:
         """«Univoca» nel senso misurabile di G1: unica in GeoNames per quel
-        nome, oppure citta' dominante (la piu' popolosa supera di almeno 10x
-        tutte le omonime estere: «un ordine di grandezza», soglia scritta nel
-        report giro2 e decisa da Giuseppe sul campione)."""
+        nome, oppure citta' dominante (la piu' popolosa supera di almeno
+        `self.soglia_dominanza` x — default 10, «un ordine di grandezza» —
+        tutte le omonime estere). Variante misurata (giro 3): il nome di una
+        capitale nazionale vale sempre come prova piena per il suo paese.
+        La soglia la decide Giuseppe: 10x e' il default nel codice."""
         righe = self._citta_righe(testo or "", None, None)
         if not righe:
             return None, "assente"
         if len({r["country"] for r in righe}) == 1:
             return righe[0], "unica"
-        if righe[0]["popolazione"] >= 10 * max(r["popolazione"] for r in righe[1:]):
+        if self.capitale_sempre_univoca:
+            cap = _CAPITALE_PER_NOME_CHIAVE.get(_chiave(testo or ""))
+            if cap is not None:
+                for r in righe:
+                    if r["country"] == cap:
+                        return r, "capitale"
+        if righe[0]["popolazione"] >= self.soglia_dominanza * max(
+                r["popolazione"] for r in righe[1:]):
             return righe[0], "dominante"
         return None, "ambigua"
 

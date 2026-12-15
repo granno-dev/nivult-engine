@@ -40,7 +40,7 @@ from nivult.ats.esporta import (
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
-    geografia_pubblica,
+    geografia_export,
     normalizza_dominio,
     normalizza_employment,
     normalizza_seniority,
@@ -528,7 +528,7 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
                      "salary_estimate_basis":
                          f"Nivult benchmark: {camp} observed postings, "
                          f"{livello}"}
-    luogo = geografia_pubblica(j["location"], j["country"], j["state"], j["city"])
+    luogo = geografia_export(j["location"], j["country"], j["state"], j["city"])
     lat = j["latitude"] if j.get("latitude") is not None else luogo["latitude"]
     lon = j["longitude"] if j.get("longitude") is not None else luogo["longitude"]
     geo_da = j["geo_da"] if j.get("latitude") is not None else "geonames"
