@@ -773,3 +773,60 @@ def test_variante_capitale_nazionale_sempre_univoca():
     assert verdetto == "capitale" and riga["country"] == "SC"
     # nome non capitale: invariato
     assert rcap._citta_univoca("Cambridge")[0] is None
+
+
+# ── Giro 3 (15/12, ciclo G4): bug trovati sul campione3 e corretti ──────────
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso", [
+    ("National, ZA", None),          # «Za» e' una città della CI: mai come città
+    ("Rosemont, PA", None),          # «Pa» e' una città del BF
+    ("Beaver County, PA", None),
+    ("Birmingham, West Midlands, UK", None),  # non risolto: GB storico resta
+    ("Halethorpe, Maryland", None),  # Maryland US/LR: la città AU non vince
+    ("US; Remote", "US"),
+    ("FR - Paris", "FR"),            # Parigi FR, non il canton Friborgo CH
+    ("41 - Chambord", "FR"),         # dipartimento valido anche senza comune
+    ("16 - ST LAURENT DE CERIS", "FR"),
+    ("24 - 7 on call", None),        # comune numerico: niente prova FR
+])
+def test_giro3_bug_sigla_come_citta_e_fix(loc, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        resolver = GeoNamesResolver(SNAPSHOT_REALE)
+        res, _ = resolver.resolve_con_evidenza(loc)
+        assert (res.country if res else None) == atteso
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro3_hint_city_stale_non_rubano_il_verdetto():
+    # La colonna city del DB puo' essere stale («Us» scritto dal vecchio
+    # pipeline): non deve trascinare il resolver sulla micro-città omonima.
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = geografia_export("US; Remote", "US", None, "Us")
+        assert geo["country"] == "US"
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso", [
+    ("Baltimore, Maryland", "US"),   # i form «Città, Stato-testuale» restano US
+    ("Baltimore, MD", "US"),
+    ("Springfield, Illinois", "US"),
+    ("Miami, Florida", "US"),
+    ("Wareham, MA", "GB"),           # GB-only nello snapshot: difendibile
+    ("MD - Olney", "US"),
+    ("IN - Hobart", "US"),
+])
+def test_giro3_forme_usa_invariate(loc, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        resolver = GeoNamesResolver(SNAPSHOT_REALE)
+        res, _ = resolver.resolve_con_evidenza(loc)
+        assert (res.country if res else None) == atteso
+    finally:
+        configura_snapshot(None)
