@@ -573,7 +573,7 @@ body.menu-open #pill-booking { visibility: hidden; }
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-violet-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-500 via-brand-500 to-mint-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-violet-500 to-brand-400 text-white text-lg shadow-lg shadow-violet-500/25">◎</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-violet-500 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="countries">0+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-violet-500 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="countries">240+</b>
         <span class="mt-1.5 block text-sm text-slate-500">countries and territories</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-brand-500/10">
@@ -1680,48 +1680,58 @@ function righeCoverageLive(data,nomi){
       Number.isFinite(number)&&number>=0&&number<=100?[[field,number]]:[];
   });
 }
+async function leggiJson(risposta){
+  if(!risposta||!risposta.ok)return null;
+  try{return await risposta.json();}catch(error){return null;}
+}
 async function aggiornaCoverageLive(){
-  try{
-    const[coverageResponse,statsResponse]=await Promise.all([
-      fetch('https://api.nivult.com/v1/coverage',{headers:{Accept:'application/json'}}),
-      fetch(`${API_DEMO}/stats`,{headers:{Accept:'application/json'}}),
-    ]);
-    if(!coverageResponse.ok||!statsResponse.ok)throw new Error('coverage unavailable');
-    const[coverage,stats]=await Promise.all([coverageResponse.json(),statsResponse.json()]);
-    const jobs=righeCoverageLive(coverage,NOMI_COP);
-    const companies=righeCoverageLive(coverage?.companies,NOMI_COP_AZ);
-    if(!jobs.length||!companies.length||!stats||typeof stats!=='object')throw new Error('coverage invalid');
-    disegnaCopertura(jobs,tb,NOMI_COP);
-    disegnaCopertura(companies,tbAz,NOMI_COP_AZ);
-    if(/^\d{4}-\d{2}-\d{2}$/.test(stats.export_date||'')){
-      document.getElementById('coverage-meta').textContent=`Snapshot ${stats.export_date} · percentages show non-empty fields in company and job posting records.`;
+  const[coverage,statsRaw]=await Promise.all([
+    fetch('https://api.nivult.com/v1/coverage',{headers:{Accept:'application/json'}}).then(leggiJson,()=>null),
+    fetch(`${API_DEMO}/stats`,{headers:{Accept:'application/json'}}).then(leggiJson,()=>null),
+  ]);
+  const stats=statsRaw&&typeof statsRaw==='object'&&!Array.isArray(statsRaw)?statsRaw:null;
+  const jobsLive=righeCoverageLive(coverage,NOMI_COP);
+  const companiesLive=righeCoverageLive(coverage?.companies,NOMI_COP_AZ);
+  const jobs=jobsLive.length?jobsLive:righeCoverageLive(stats?.coverage,NOMI_COP);
+  const companies=companiesLive.length?companiesLive:righeCoverageLive(stats?.company_coverage,NOMI_COP_AZ);
+  if(jobs.length)disegnaCopertura(jobs,tb,NOMI_COP);
+  if(companies.length)disegnaCopertura(companies,tbAz,NOMI_COP_AZ);
+  if(!stats)return;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(stats.export_date||'')){
+    document.getElementById('coverage-meta').textContent=`Snapshot ${stats.export_date} · percentages show non-empty fields in company and job posting records.`;
+  }
+  const floorRound=(n,step)=>{
+    if(!Number.isSafeInteger(n)||n<=0)return null;
+    if(n>=1e6){const v=Math.floor(n/1e5)*1e5/1e6;return String(parseFloat(v.toFixed(1)))+'M+';}
+    if(n>=1e4)return Math.floor(n/1000)+'K+';
+    if(n<step)return n.toLocaleString('en-US')+'+';
+    const rounded=Math.floor(n/step)*step;
+    return rounded>0?rounded.toLocaleString('en-US')+'+':null;
+  };
+  const floorCompanies=n=>{
+    if(!Number.isSafeInteger(n)||n<=0)return null;
+    if(n<1000)return n.toLocaleString('en-US')+'+';
+    return Math.floor(n/1000).toLocaleString('en-US')+',000+';
+  };
+  for(const[key,text]of[
+    ['jobs',floorRound(stats.jobs,1000)],
+    ['companies',floorCompanies(stats.companies)],
+    ['countries',floorRound(stats.countries,10)],
+    ['platforms',floorRound(stats.platforms,10)],
+  ]){
+    if(!text||text==='0+')continue;
+    document.querySelectorAll(`[data-stat="${key}"]`).forEach(el=>{el.textContent=text;});
+  }
+  for(const[id,key,label]of[
+    ['coverage-company-count','companies_rows','company records'],
+    ['coverage-job-count','jobs_rows','job postings'],
+  ]){
+    const count=stats[key];
+    if(Number.isSafeInteger(count)&&count>0){
+      document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
     }
-    const floorRound=(n,step)=>{
-      if(!Number.isSafeInteger(n)||n<0)return null;
-      if(n>=1e6){const v=Math.floor(n/1e5)*1e5/1e6;return String(parseFloat(v.toFixed(1)))+'M+';}
-      if(n>=1e4)return Math.floor(n/1000)+'K+';
-      return Math.floor(n/step)*step+'+';
-    };
-    for(const[key,text]of[
-      ['jobs',floorRound(stats.jobs,1000)],
-      ['companies',Number.isSafeInteger(stats.companies)?Math.floor(stats.companies/1000).toLocaleString('en-US')+',000+':null],
-      ['countries',floorRound(stats.countries,10)],
-      ['platforms',floorRound(stats.platforms,10)],
-    ]){
-      if(!text)continue;
-      document.querySelectorAll(`[data-stat="${key}"]`).forEach(el=>{el.textContent=text;});
-    }
-    for(const[id,key,label]of[
-      ['coverage-company-count','companies_rows','company records'],
-      ['coverage-job-count','jobs_rows','job postings'],
-    ]){
-      const count=stats[key];
-      if(Number.isSafeInteger(count)&&count>=0){
-        document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
-      }
-    }
-    if(covVista)animaCopertura();
-  }catch(error){/* Static snapshot remains intact when live data is unavailable. */}
+  }
+  if(covVista)animaCopertura();
 }
 aggiornaCoverageLive();
 

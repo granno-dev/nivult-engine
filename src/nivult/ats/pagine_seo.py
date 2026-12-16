@@ -144,7 +144,7 @@ def _n(n: int) -> str:
     return f"{n:,}"
 
 
-def _arrotonda(n: int) -> str:
+def _arrotonda(n: int, passo: int = 500) -> str:
     if n >= 1_000_000:
         valore = (n // 100_000) * 100_000
         cifre = f"{valore / 1_000_000:.1f}".rstrip("0").rstrip(".")
@@ -153,7 +153,9 @@ def _arrotonda(n: int) -> str:
         return f"{((n // 5_000) * 5_000) // 1_000}K+"
     if n >= 10_000:
         return f"{n // 1_000}K+"
-    return f"{_n((n // 500) * 500)}+"
+    if 0 < n < passo:
+        return f"{_n(n)}+"
+    return f"{_n((n // passo) * passo)}+"
 
 
 def _testo_pulito(valore: object) -> str:
@@ -524,12 +526,17 @@ def sincronizza_truth_da_manifest(manifest: dict,
         "as_of": data_export,
     }
     for chiave, valore, passo in (
-            ("active_job_postings", offerte, 100_000),
+            ("active_job_postings", offerte, 500),
             ("companies_count", aziende, 1_000),
             ("countries_count", paesi, 10)):
         if valore:
-            arrotondato = (f"{(int(valore) // 1_000) * 1_000:,}+"
-                           if chiave == "companies_count" else _arrotonda(int(valore)))
+            n = int(valore)
+            if 0 < n < passo:
+                arrotondato = f"{n:,}+"
+            elif chiave == "companies_count":
+                arrotondato = f"{(n // 1_000) * 1_000:,}+"
+            else:
+                arrotondato = _arrotonda(n, passo)
             facts[chiave] = {
                 "value": int(valore),
                 "rounded": arrotondato,
@@ -564,7 +571,7 @@ def _sostituisci_stats_html(testo: str, truth: dict) -> str:
         "platforms": (facts.get("ats_sources_live") or {}).get("display"),
     }
     for chiave, valore in valori.items():
-        if not valore:
+        if not valore or valore == "0+":
             continue
         testo = re.sub(
             rf'(<b\b[^>]*\bdata-stat="{chiave}"[^>]*>)[^<]*(</b>)',
@@ -573,7 +580,7 @@ def _sostituisci_stats_html(testo: str, truth: dict) -> str:
             rf'(<span\b[^>]*\bdata-stat="{chiave}"[^>]*>)[^<]*(</span>)',
             lambda m, v=valore: m.group(1) + v + m.group(2), testo)
     fonti = valori.get("platforms")
-    if fonti:
+    if fonti and fonti != "0+":
         testo = re.sub(r"\b\d+\+ ATS platforms\b", f"{fonti} ATS platforms", testo)
     return testo
 

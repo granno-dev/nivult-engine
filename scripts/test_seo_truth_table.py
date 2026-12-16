@@ -15,6 +15,7 @@ from nivult.ats import pagine_seo as ps
 ROOT = Path(__file__).resolve().parents[1]
 VETRINA = ROOT / "vetrina"
 TRUTH = json.loads((ROOT / "dati" / "seo" / "truth_table.json").read_text(encoding="utf-8"))
+MANIFEST_REAL = Path("/opt/nivult/exports/manifest-ultimo.json")
 LD_RX = re.compile(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.DOTALL)
 LINK_RX = re.compile(r"\[[^\]]+\]\((https://[^)\s]+)\)")
 AI_BOTS = ("gptbot", "oai-searchbot", "claudebot", "perplexitybot", "google-extended", "ccbot")
@@ -52,6 +53,104 @@ def test_truth_table_schema():
             assert fact["value"] is not None, f"{section}.{key} senza valore"
             assert isinstance(fact["source"], str) and fact["source"].strip()
             assert _iso(fact["as_of"]) <= last_updated, f"{section}.{key} as_of futura"
+
+
+def _manifest_vetrina(offerte=6_344_291, aziende=73_736, paesi=248, piattaforme=66) -> dict:
+    return {
+        "date": "2026-12-16",
+        "companies_rows": aziende,
+        "vetrina": {
+            "date": "2026-12-16",
+            "offerte": offerte,
+            "aziende": aziende,
+            "paesi": paesi,
+            "piattaforme": piattaforme,
+            "nuove_24h": 71_855,
+            "chiuse_24h": 72_188,
+            "chiuse_storico": 4_645_258,
+        },
+    }
+
+
+@pytest.mark.parametrize(("paesi", "atteso"), [
+    (248, "240+"),
+    (243, "240+"),
+    (9, "9+"),
+    (1, "1+"),
+    (10, "10+"),
+    (499, "490+"),
+])
+def test_countries_rounded_down_to_ten_never_zero_plus(paesi: int, atteso: str):
+    truth = ps.sincronizza_truth_da_manifest(_manifest_vetrina(paesi=paesi))
+    rounded = truth["facts"]["countries_count"]["rounded"]
+    assert rounded == atteso
+    snippet = '<b data-stat="countries">0+</b><span data-stat="countries">0+</span>'
+    assert ps._sostituisci_stats_html(snippet, truth) == (
+        f'<b data-stat="countries">{atteso}</b><span data-stat="countries">{atteso}</span>')
+
+
+@pytest.mark.parametrize(("valore", "atteso"), [
+    (1, "1+"),
+    (9, "9+"),
+    (10, "10+"),
+    (499, "499+"),
+    (500, "500+"),
+    (109_703, "105K+"),
+    (6_344_291, "6.3M+"),
+])
+def test_arrotonda_other_callers_never_zero_plus(valore: int, atteso: str):
+    assert ps._arrotonda(valore) == atteso
+    assert not re.search(r"(?<!\d)0\+", ps._titolo_ats("Example ATS", valore))
+
+
+def test_four_counters_with_real_manifest_shape_and_file():
+    manifests = [_manifest_vetrina()]
+    if MANIFEST_REAL.is_file():
+        manifests.append(json.loads(MANIFEST_REAL.read_text(encoding="utf-8")))
+    for manifest in manifests:
+        truth = ps.sincronizza_truth_da_manifest(manifest)
+        facts = truth["facts"]
+        assert facts["active_job_postings"]["rounded"] == "6.3M+"
+        assert facts["companies_count"]["rounded"] == "73,000+"
+        assert facts["countries_count"]["rounded"] == "240+"
+        assert facts["ats_sources_live"]["display"] == "60+"
+        page = ps._sostituisci_stats_html((VETRINA / "index.html").read_text(encoding="utf-8"), truth)
+        for key, expected in (("jobs", "6.3M+"), ("companies", "73,000+"),
+                              ("countries", "240+"), ("platforms", "60+")):
+            assert f'data-stat="{key}">{expected}<' in page
+        llms = ps.blocco_llms_stats(truth)
+        assert "240+ countries and territories (248)" in llms
+        assert not re.search(r"\b0\+", llms)
+
+
+def test_small_positive_counts_never_render_zero_plus():
+    truth = ps.sincronizza_truth_da_manifest(
+        _manifest_vetrina(offerte=1, aziende=499, paesi=9, piattaforme=9))
+    facts = truth["facts"]
+    assert facts["active_job_postings"]["rounded"] == "1+"
+    assert facts["companies_count"]["rounded"] == "499+"
+    assert facts["countries_count"]["rounded"] == "9+"
+    assert facts["ats_sources_live"]["display"] == "9+"
+
+
+def test_sostituisci_stats_html_skips_zero_plus():
+    truth = {"facts": {key: {"rounded": "0+", "display": "0+"} for key in (
+        "active_job_postings", "companies_count", "countries_count", "ats_sources_live")}}
+    page = '<b data-stat="countries">240+</b><span data-stat="platforms">60+</span>'
+    assert ps._sostituisci_stats_html(page, truth) == page
+
+
+def test_static_files_never_show_zero_plus():
+    page = (VETRINA / "index.html").read_text(encoding="utf-8")
+    stats = re.findall(r'<(?:b|span)\b[^>]*\bdata-stat="([^"]+)"[^>]*>([^<]*)<', page)
+    assert {key for key, _ in stats} == {"jobs", "companies", "countries", "platforms"}
+    for key, value in stats:
+        assert not re.search(r"\b0\+", value), f"data-stat={key} contiene {value!r}"
+    assert {value for key, value in stats if key == "countries"} == {"240+"}
+    llms = (VETRINA / "llms.txt").read_text(encoding="utf-8")
+    assert not re.search(r"(?<!\d)0\+ countries", llms)
+    assert "240+ countries and territories (248)" in llms
+    assert TRUTH["facts"]["countries_count"]["rounded"] == "240+"
 
 
 def test_homepage_matches_truth_table():
