@@ -1066,3 +1066,21 @@ def test_backfill_duckdb_opensearch_esclude_fonti_e_conserva_null(tmp_path, monk
                         lambda ops, index=None: inviati.extend(doc for _, doc in ops))
     assert opensearch_sync._backfill_duckdb(index="test-idx") == 2
     assert sorted(d["id"] for d in inviati) == ["j0", "j4"]
+
+
+def test_stream_export_senza_pii_filtra_anche_campioni_pre_esclusione(tmp_path):
+    percorso = tmp_path / "campione.jsonl.gz"
+    righe = [
+        {"id": "ok", "ats": "greenhouse", "contact_email": "a@b.c"},
+        {"id": "no1", "ats": "bundesanstellung"},
+        {"id": "no2", "ats": "mycareersfuture"},
+        {"id": "no3", "ats": "epraca"},
+        {"id": "null-ats", "ats": None},
+    ]
+    with gzip.open(percorso, "wt", encoding="utf-8") as f:
+        for r in righe:
+            f.write(json.dumps(r) + "\n")
+    out = [json.loads(linea) for linea in gzip.decompress(
+        b"".join(dati.stream_export_senza_pii(str(percorso)))).decode().splitlines()]
+    assert [r["id"] for r in out] == ["ok", "null-ats"]
+    assert "contact_email" not in out[0]

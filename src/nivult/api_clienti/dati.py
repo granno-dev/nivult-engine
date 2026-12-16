@@ -59,7 +59,13 @@ def stream_export_senza_pii(percorso: str):
         compressore = zlib.compressobj(wbits=31)
         with gzip.open(percorso, "rt", encoding="utf-8") as f:
             for linea in f:
-                riga = _senza_pii(json.loads(linea))
+                riga = json.loads(linea)
+                # il campione su disco puo' essere stato generato prima
+                # dell'esclusione: filtriamo anche in streaming.
+                if (isinstance(riga, dict)
+                        and riga.get("ats") in PIATTAFORME_ESCLUSE_PUBBLICO):
+                    continue
+                riga = _senza_pii(riga)
                 dati = (json.dumps(riga, ensure_ascii=False, separators=(",", ":"))
                         + "\n").encode()
                 blocco = compressore.compress(dati)
