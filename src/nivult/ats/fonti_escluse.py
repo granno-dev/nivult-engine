@@ -24,6 +24,8 @@ SLUG_PUBBLICI_ESCLUSI = frozenset({
 
 
 def escludi_sql(colonna: str = "platform_id") -> str:
-    """Predicato SQL statico (nessun input esterno) per escludere le tre fonti."""
+    """Predicato SQL statico (nessun input esterno) per escludere le tre fonti.
+
+    Conserva le righe con fonte NULL (es. eventi storici senza `ats`)."""
     valori = ", ".join(f"'{p}'" for p in sorted(PIATTAFORME_ESCLUSE_PUBBLICO))
-    return f"{colonna} NOT IN ({valori})"
+    return f"({colonna} IS NULL OR {colonna} NOT IN ({valori}))"

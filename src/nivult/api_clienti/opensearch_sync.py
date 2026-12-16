@@ -140,7 +140,7 @@ def _backfill_duckdb(*, index: str | None = None) -> int:
         con.execute("SET threads = 4")
         tmp = os.path.join(os.path.dirname(os.path.abspath(dati._percorso)), "duckdb-tmp")
         con.execute("SET temp_directory = '" + tmp.replace("'", "''") + "'")
-        lettore = con.execute("SELECT raw FROM offerte")
+        lettore = con.execute(f"SELECT raw FROM offerte WHERE {escludi_sql('ats')}")
         while True:
             blocco = lettore.fetchmany(BATCH)
             if not blocco:
