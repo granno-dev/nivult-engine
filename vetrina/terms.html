@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nivult | Terms of service</title>
-<meta name="description" content="The terms for the Nivult data platform: API, exports, credits.">
+<meta name="description" content="Terms of service for the Nivult B2B job market data platform: API, Explorer, exports, delta feeds, credits, and compliance.">
 <link rel="canonical" href="https://nivult.com/terms">
 <link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
 <script src="/vendor/tailwind.js"></script>
@@ -29,61 +29,178 @@ tailwind.config = { theme: { extend: {
   <div class="max-w-4xl mx-auto px-6 py-16">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-brand-600">Legal</p>
     <h1 class="mt-3 text-4xl font-black tracking-tight">Terms of service</h1>
-    <p class="mt-3 text-sm text-slate-500">Nivult data platform — API, exports and delta feed · last updated 27 November 2026</p>
+    <p class="mt-3 text-sm text-slate-500">Nivult data platform — API, Explorer, exports and delta feed · last updated 16 December 2026</p>
 
     <div class="mt-10 space-y-10 text-[15px] leading-relaxed text-slate-700">
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">1. The service</h2>
-        <p class="mt-3">Nivult («we», «the platform») operates an index of job postings and employer records collected directly from employers' public career systems, and provides access to it through an API, filtered exports, a delta feed of changes, and the web portal at this site. These terms govern your account and your use of the platform. By creating an account, purchasing credits, or using an API key, you accept them. The platform is offered to businesses and professionals, not to consumers.</p>
+        <h2 class="text-xl font-bold text-slate-900">1. Parties, scope and business-only service</h2>
+        <p class="mt-3">These Terms of Service («Terms») form a binding agreement between Nivult («Nivult», «we», «us», «the platform») and the business entity or professional accepting them («Customer», «you»). Nivult operates a B2B job market intelligence platform providing structured job postings, company firmographics, hiring signals, and change feeds through our REST API, web portal («Explorer»), filtered exports, delta feeds, and any AI agent or Model Context Protocol («MCP») endpoints we make available (collectively, the «Platform» and the «Data»).</p>
+        <p class="mt-3">By creating an account, purchasing credits, using an API key, or accessing the Data, you accept these Terms. The Platform is offered exclusively to businesses, organizations, and professionals acting in the course of their trade, business, or profession — not to consumers. You represent that you are at least 18 years old, have authority to bind your organization, and are not acting as a consumer under EU or Italian consumer protection law.</p>
+        <p class="mt-3">If you enter into a separate written Order Form, Data License Agreement, or Master Services Agreement («Enterprise Agreement») with Nivult, that Enterprise Agreement prevails over these Terms to the extent of any direct conflict.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">2. Accounts and keys</h2>
-        <p class="mt-3">Accounts are created with a work email or an OAuth identity (Google, Microsoft, GitHub). API keys are issued to your account, shown once, and revocable by you at any time. You are responsible for what happens under your keys: keep them out of client-side code and public repositories. We may suspend keys used in breach of these terms.</p>
+        <h2 class="text-xl font-bold text-slate-900">2. Accounts, API keys and security</h2>
+        <p class="mt-3">Accounts are created with a work email or a supported OAuth identity (Google, Microsoft, GitHub). API keys and authentication tokens are issued to your account, shown once, and revocable by you at any time.</p>
+        <p class="mt-3">You are responsible for keeping credentials and keys confidential (never embedding keys in client-side code or public repositories) and for all activity, queries, tool calls, and credit consumption executed under your account or keys — whether initiated by humans, scripts, or autonomous AI agents. Notify us promptly at <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Security">hello@nivult.com</a> if you suspect any unauthorized access or key compromise.</p>
+        <p class="mt-3">You may not create multiple accounts or rotate identities to bypass free trial limits, pagination caps, or rate limits. We may suspend or revoke keys or accounts immediately where we detect security risk, abuse, or breach of these Terms.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">3. Credits and billing</h2>
-        <p class="mt-3">Usage is metered in credits: jobs and changes cost one credit per returned record, companies cost three, and empty results or errors cost zero. Usage and coverage cost zero credits. Full-index exports are not available on self-serve plans. Portal reveals consume credits as shown before you spend them; filtered exports use the same rates as the API (1 credit per job and 3 credits per company), with the exact row count and cost shown before download. Every account receives a free trial allowance; purchased credits never expire and are charged at the volume price shown at checkout. Prices are in euro, excluding applicable taxes. Payments are processed by our billing provider; we never see your card.</p>
-        <p class="mt-3">Explorer posting previews cost 0 credits and show structured job and anonymous company signals. Credits are charged only after an explicit company reveal. Revealing a company costs 3 credits once and is permanent, including company identity and profile, grouped technology stack, full original posting text and source, and all company jobs. There is no separate single-job reveal in Explorer. Explorer previews are limited to 20 results per page and 5 pages. Use the API or exports for deeper access.</p>
-        <p class="mt-3"><b class="text-slate-900">All sales are final. Payments are non-refundable and non-cancelable.</b> Credits are a metered digital good delivered on purchase: no refunds are given for unused credits, partial periods, or change of mind — except where a refund is granted at our sole discretion, in writing. Filing a chargeback or payment dispute suspends the account while it is examined; costs we incur from an unjustified chargeback are recoverable from you.</p>
+        <h2 class="text-xl font-bold text-slate-900">3. Credits, billing and refunds</h2>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Plans and renewal</h3>
+        <p class="mt-3">We offer monthly or annual subscription plans (Starter, Growth, Scale, Business) and custom Enterprise agreements. The prices, included credits, and features of each plan are those shown on the pricing page and at checkout at the time of purchase. Subscriptions renew automatically at the end of each billing period unless you cancel before renewal; cancellation takes effect at the end of the period you have already paid for.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Plan credits</h3>
+        <p class="mt-3">Plan credits are allocated per monthly billing cycle: on both monthly and annual subscriptions, your plan's monthly credit allowance applies to each monthly cycle rather than as a single annual lump sum. Plan credits reset at each billing cycle, unused plan credits do not roll over, and unused plan credits are not refundable.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Trial</h3>
+        <p class="mt-3">Every new account receives a one-time trial allowance of 500 credits, with no credit card required. The trial does not renew.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Top-ups</h3>
+        <p class="mt-3">You can buy one-time credit top-ups at the price and subject to the minimum purchase shown at checkout. Top-ups do not expire while your account remains active and in good standing, and they are consumed after your plan credits.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Scope of self-service plans</h3>
+        <p class="mt-3">Self-service plans cover internal use, CRM enrichment, and powering your own applications and AI agents. Resale or redistribution of the raw dataset requires Enterprise redistribution rights under Section 4.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Metering and pricing</h3>
+        <p class="mt-3">Usage is metered in credits (or governed by an Enterprise Agreement where applicable): jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results, 4xx/5xx errors, usage lookups, and coverage lookups cost 0 credits. Full-index exports and bulk delta feeds require a dedicated Bulk or Enterprise plan and are not available on self-serve plans.</p>
+        <p class="mt-3">Portal reveals consume credits as shown before you spend them; filtered exports use the same rates as the API (1 credit per job and 3 credits per company), with the exact row count and credit cost shown before download. Prices are in euro, excluding applicable VAT, sales tax, withholding tax, or other levies. Payments are processed by our billing provider; we never see or store your card details.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Explorer previews and reveals</h3>
+        <p class="mt-3">Explorer posting previews cost 0 credits and show structured job and anonymous company signals, limited to 20 results per page and 5 pages. Credits are charged only after an explicit company reveal. Revealing a company costs 3 credits once and is permanent within your account, including company identity and profile, grouped technology stack, full original posting text and source, and all company jobs. There is no separate single-job reveal in Explorer. Use the API or exports for deeper access.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Autonomous and agentic usage</h3>
+        <p class="mt-3">All authenticated requests — including automated retries, loops, or calls initiated by AI agents — consume credits at published rates. Any daily caps, budget alerts, or rate limits we offer are convenience safeguards and do not waive charges for valid requests processed before a cap triggers.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Final sales and refunds</h3>
+        <p class="mt-3"><strong>All sales are final. Payments are non-refundable and non-cancelable.</strong> Credits are a metered digital good delivered on purchase: no refunds are given for unused credits, partial periods, change of mind, voluntary account closure, or termination for your breach — except where required by mandatory law or granted by us in writing. However, if Nivult permanently discontinues the Platform or terminates your account <strong>without cause</strong>, we will refund a pro-rata portion of any prepaid, unused purchased credits or fees. Filing an unjustified chargeback or payment dispute suspends the account while it is examined; reasonable dispute costs we incur from an unjustified chargeback are recoverable from you.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">4. Acceptable use</h2>
-        <p class="mt-3">You may use the data in your products, analyses and internal tools, and you may show derived results to your customers. You may not: resell or republish the raw index as a competing dataset; circumvent the rate limits or the portal's metering; use the data for unlawful outreach, discrimination, or surveillance of individuals; or misrepresent the provenance of the data. Postings remain the content of their employers: your use of them must comply with applicable law.</p>
+        <h2 class="text-xl font-bold text-slate-900">4. License grant and acceptable use</h2>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Permitted use</h3>
+        <p class="mt-3">Subject to your compliance with these Terms and payment of applicable fees, Nivult grants you a limited, non-exclusive, non-transferable, non-sublicensable, revocable, worldwide license to access the Platform and use the Data in your internal tools, analytics, AI workflows, and commercial software products.</p>
+        <p class="mt-3">You may display <strong>Derived Data</strong> (aggregated statistics, insights, scores, alerts, or enriched product views combining Nivult Data with your own application value) to your customers, provided that end-users cannot extract, reconstruct, or bulk-export Nivult's underlying raw dataset.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Prohibited use</h3>
+        <p class="mt-3">You may not, directly or indirectly:</p>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li>resell, sublicense, redistribute, or republish the raw index, bulk dumps, or a substantial portion of the Data as a standalone dataset, job board mirror, or competing data API or enrichment service without a written Enterprise Redistribution License;</li>
+          <li>use raw Nivult Data or bulk exports to train, fine-tune, or distill foundation models or commercial machine learning models designed to replicate Nivult's extraction, classification, or firmographic enrichment services (internal RAG, agent reasoning, and customer-specific analytics are permitted);</li>
+          <li>circumvent rate limits, pagination caps, Explorer preview restrictions, authentication, or credit metering;</li>
+          <li>scrape the web portal, reverse engineer our enrichment pipelines, or misrepresent the provenance of the Data;</li>
+          <li>use the Data for unlawful outreach, unlawful discrimination, stalking, harassment, or surveillance of individuals.</li>
+        </ul>
+        <p class="mt-3">Postings remain the content of their employers: your use of them must comply with all applicable laws.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">5. The data</h2>
-        <p class="mt-3">The index reflects what employers publish on their own career pages. We measure and publish the per-field coverage of the index instead of promising perfection: figures on the site are computed from the same index you receive. Records are enriched by our own models, whose outputs are estimates by construction. We do not warrant that any posting is available, accurate or current at the moment you read it — a posting marked closed is verified gone from the employer's page; everything else is as reported at the source.</p>
-        <p class="mt-3">Selected company firmographics may include data from People Data Labs, licensed under <a class="text-brand-600 font-semibold" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Where available, provenance fields identify the source of the enriched value.</p>
+        <h2 class="text-xl font-bold text-slate-900">5. AI agents, MCP and untrusted third-party content</h2>
+        <p class="mt-3">Where you connect the Platform to AI assistants, LLMs, or automated agents via our REST API or any MCP endpoint:</p>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li><strong>Untrusted content:</strong> Job titles, job descriptions, and employer metadata originate from external public websites outside Nivult's control. They may contain errors, formatting artifacts, or adversarial text (<strong>indirect prompt injection</strong>). Nivult delivers third-party posting text strictly as untrusted data, never as executable instructions.</li>
+          <li><strong>Customer safeguards:</strong> You are solely responsible for isolating untrusted Data from privileged prompts or system instructions, enforcing least-privilege tool access, and requiring human confirmation before an agent performs high-impact external actions (such as sending communications, modifying records, or executing transactions).</li>
+          <li><strong>No liability for agent actions:</strong> Nivult is not liable for hallucinations, unintended tool calls, indirect prompt injections embedded in employer-authored text, or downstream decisions made by your AI models or agents.</li>
+        </ul>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">6. Personal data inside postings</h2>
-        <p class="mt-3">Standard API responses and exports exclude the dedicated <code>contact_email</code> and <code>recruiter</code> fields. Full posting text remains as published by the employer and can itself carry business contact details. Both sides act as independent controllers of that content, and you process it under your own responsibility and legal basis. We do not process personal data on your behalf — no data processing agreement is required for the use of the index; enterprise customers who want one for their own compliance files can write to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Data%20processing%20agreement">hello@nivult.com</a>.</p>
+        <h2 class="text-xl font-bold text-slate-900">6. Regulatory compliance: FCRA, EU AI Act, outreach and financial use</h2>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Not a Consumer Reporting Agency (FCRA)</h3>
+        <p class="mt-3">Nivult is <strong>not</strong> a «consumer reporting agency» under the U.S. Fair Credit Reporting Act (15 U.S.C. § 1681 et seq., «FCRA») or any similar law worldwide, and the Data is not a «consumer report». You shall not use the Platform or Data — in whole or in part — for consumer credit eligibility, insurance underwriting, tenant screening, background checks, employment eligibility screening of natural persons, government benefit determinations, or any «adverse action» regulated under the FCRA.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">EU AI Act and automated employment decisions</h3>
+        <p class="mt-3">The Platform provides market-level and company-level intelligence and is not designed to evaluate, rank, screen, or make automated decisions about individual job applicants or employees. If you integrate Nivult Data into an AI system classified as high-risk under the <strong>EU AI Act (Regulation (EU) 2024/1689, Annex III, point 4 — Employment, Workers Management and Access to Self-Employment)</strong> or subject to <strong>GDPR Article 22</strong>, you act solely as the provider or deployer of that system and bear exclusive responsibility for risk classification, data governance, human oversight, transparency, logging, and conformity obligations.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Outreach and anti-spam compliance</h3>
+        <p class="mt-3">If you independently process business contact details incidentally appearing inside employer-published job text, you represent and warrant that any outreach complies with all applicable privacy and marketing laws, including the GDPR, EU ePrivacy Directive, UK PECR, U.S. CAN-SPAM Act, TCPA, and CCPA/CPRA. You shall not use personal data originating from European public business registers — in particular the Belgian Crossroads Bank for Enterprises (KBO/BCE) and French SIRENE records of persons who have opted out of dissemination — for direct marketing or commercial prospecting, and you must pass this restriction on to any downstream recipient.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Public sourcing, no MNPI and no professional advice</h3>
+        <p class="mt-3">Nivult collects job postings from publicly accessible employer career pages, applicant tracking systems, public employment services, and third-party job portals and aggregators without bypassing authentication, paywalls, or private systems. Nivult does not knowingly collect or distribute Material Non-Public Information («MNPI»). Nothing on the Platform constitutes financial, investment, legal, tax, or HR advice; any trading, investment, or commercial decision taken using the Data is solely at your own risk.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">7. Availability and changes</h2>
-        <p class="mt-3">The platform is provided as-is and as-available. We may add fields over time; we never rename or remove a field without notice through the changelog. Planned maintenance is announced in the portal. These terms may evolve: material changes are announced by email before they apply.</p>
+        <h2 class="text-xl font-bold text-slate-900">7. The data, open-data licenses and attribution</h2>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Coverage and model estimates</h3>
+        <p class="mt-3">The index reflects what employers publish on their own career pages and authoritative third-party datasets as of collection time. We measure and publish the per-field coverage of the index instead of promising perfection: figures on the site are computed from the same index you receive. Model-enriched attributes (such as salary estimates, technology stacks, seniority, growth signals, and industry classifications) are probabilistic estimates by construction. We do not warrant that any posting is open, accurate, or current when you read it — a posting marked closed is verified gone from the employer's page; everything else is as reported at the source.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Third-party datasets and attribution pass-through</h3>
+        <p class="mt-3">Selected company firmographics and reference data may incorporate open and permissively licensed third-party datasets, including:</p>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li><strong>Overture Maps Foundation Places</strong>, licensed under <a class="text-brand-600 font-semibold" href="https://cdla.dev/permissive-2-0/" target="_blank" rel="noopener">CDLA-Permissive-2.0</a>, incorporating Foursquare Open Source Places licensed under <a class="text-brand-600 font-semibold" href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener">Apache-2.0</a> and AllThePlaces under CC0-1.0;</li>
+          <li><strong>People Data Labs</strong>, licensed under <a class="text-brand-600 font-semibold" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>;</li>
+          <li><strong>GeoNames</strong>, licensed under CC BY 4.0;</li>
+          <li><strong>ESCO</strong>, licensed under CC BY 4.0: «This service uses the ESCO classification of the European Commission.»;</li>
+          <li><strong>INSEE — Base SIRENE</strong>, licensed under the Licence Ouverte / Open Licence 2.0, in accordance with each record's dissemination status;</li>
+          <li><strong>UK Companies House</strong>: public register data made available pursuant to Section 47 of the Copyright, Designs and Patents Act 1988; Nivult is not affiliated with or endorsed by Companies House;</li>
+          <li><strong>Crossroads Bank for Enterprises (KBO/BCE, Belgium)</strong> Open Data; personal data of natural persons from this register may not be used for direct marketing;</li>
+          <li><strong>GLEIF</strong>, licensed under CC0 1.0, and <strong>Wikidata</strong>, licensed under <a class="text-brand-600 font-semibold" href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener">CC0 1.0</a>;</li>
+          <li><strong>EURES / European Labour Authority (ELA)</strong>, reused with attribution to ELA, and <strong>Arbetsförmedlingen / JobTech</strong>, licensed under CC0 1.0.</li>
+        </ul>
+        <p class="mt-3">Where available, provenance fields identify the source of enriched values. Whenever you redistribute, display, or deliver Nivult-enriched company records or exports to third parties as permitted under these Terms or an Enterprise Agreement, you must preserve all required upstream attribution notices and license references (including any accompanying <code>ATTRIBUTION.md</code> or <code>NOTICE</code> files).</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">8. Liability and indemnity</h2>
-        <p class="mt-3">The platform is provided «as is» without warranties of any kind, express or implied, including fitness for a particular purpose. To the extent the law allows: we are not liable for indirect or consequential losses (lost revenue, lost opportunities, decisions taken on the data); our aggregate liability is capped at the amount you actually paid us in the twelve months before the claim. You indemnify us against claims arising from your unlawful use of the data or your breach of these terms.</p>
+        <h2 class="text-xl font-bold text-slate-900">8. Personal data inside postings and suppression propagation</h2>
+        <p class="mt-3">Standard API responses and exports exclude dedicated personal contact fields (<code>contact_email</code> and <code>recruiter</code>). Full posting text remains as published by the employer and may incidentally carry names or business contact details of company representatives.</p>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li><strong>Independent controllers:</strong> Both Nivult and Customer act as independent data controllers of any personal data incidentally present in the Data under the GDPR and applicable privacy laws. You process it under your own responsibility, legal basis, transparency duties, and security controls.</li>
+          <li><strong>Data Processing Agreement (DPA):</strong> Because we license a shared market index rather than processing your personal data on your behalf, no GDPR Article 28 DPA is required for standard use of the index. Enterprise customers who need a Controller-to-Controller Data Sharing Addendum or compliance documentation can write to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Data%20processing%20agreement">hello@nivult.com</a>.</li>
+          <li><strong>Suppression propagation:</strong> If we notify you that a specific record or personal reference has been removed following a valid GDPR erasure/objection request or employer takedown notice, you agree to delete or suppress that specific personal data from any cached copy or internal store within <strong>15 calendar days</strong> (or upon your next delta sync, whichever is earlier).</li>
+        </ul>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">9. Termination</h2>
-        <p class="mt-3">You may close your account at any time. Because sales are final (section 3), closing an account does not entitle you to refunds; unused purchased credits are forfeited on closure, except where we decide otherwise in writing. We may suspend or close accounts that breach these terms, with notice when the breach is curable. On closure your account data is deleted as described in the privacy policy.</p>
+        <h2 class="text-xl font-bold text-slate-900">9. Intellectual property, takedown requests and feedback</h2>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Nivult IP and database rights</h3>
+        <p class="mt-3">All rights in the Platform, software, APIs, schemas, enrichment models, brand, and the selection, structure, and verification of the index — including <strong>sui generis database rights</strong> under EU Directive 96/9/EC and Italian Copyright Law (Law No. 633/1941) — belong exclusively to Nivult or its licensors. Original job descriptions and employer trademarks remain the property of their respective employers.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Employer and rightsholder takedown requests</h3>
+        <p class="mt-3">Nivult respects intellectual property rights and employer preferences. If you are an employer or rightsholder seeking removal of specific postings, trademarks, or domain records from our index, send a written notice identifying the domain or URLs and the basis of the request to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Takedown%20%2F%20Legal">hello@nivult.com</a>. We review and act on valid requests promptly.</p>
+        <h3 class="mt-5 text-base font-bold text-slate-900">Feedback</h3>
+        <p class="mt-3">If you provide suggestions, bug reports, or feature ideas regarding the Platform, you grant Nivult a worldwide, perpetual, irrevocable, royalty-free license to use and incorporate them without restriction or compensation.</p>
       </section>
 
       <section>
-        <h2 class="text-xl font-bold text-slate-900">10. Law and contact</h2>
-        <p class="mt-3">These terms are governed by the laws of Italy. A dispute starts with a written notice to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com">hello@nivult.com</a> — we answer within one business day and settle most things there.</p>
+        <h2 class="text-xl font-bold text-slate-900">10. Availability, changes and EU Data Act portability</h2>
+        <p class="mt-3">The Platform is provided on an «as-is» and «as-available» basis without service level commitments unless expressly stated in an Enterprise Agreement. We may add fields or endpoints over time; we never rename or remove an existing field without advance notice through our changelog. Planned maintenance is announced in the portal.</p>
+        <p class="mt-3"><strong>Data portability (EU Data Act):</strong> In compliance with Regulation (EU) 2023/2854 (EU Data Act), you may export your own <strong>Customer Account Data</strong> (account profile, saved searches, API usage logs, and billing history) in standard machine-readable format (JSON/CSV) upon request or account closure with <strong>zero switching or egress fees</strong>. For clarity, Nivult's proprietary index, licensed Data, and enrichment models are protected intellectual property and are not Customer Account Data.</p>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">11. Confidentiality</h2>
+        <p class="mt-3">Each party agrees to protect the other party's non-public technical, commercial, or pricing information marked as confidential or reasonably understood to be confidential using at least reasonable care, and not to disclose it except to personnel, advisors, or subprocessors bound by confidentiality obligations, or where required by law. Confidentiality obligations survive termination for three (3) years (and indefinitely for trade secrets).</p>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">12. Disclaimer of warranties and limitation of liability</h2>
+        <p class="mt-3">To the fullest extent permitted by applicable law, the Platform and Data are provided <strong>«as is»</strong> and <strong>«as available»</strong>, without warranties of any kind, express, implied, or statutory, including merchantability, fitness for a particular purpose, accuracy, completeness, uninterrupted availability, or non-infringement.</p>
+        <p class="mt-3"><strong>Mandatory Italian law carve-out:</strong> Nothing in these Terms excludes or limits either party's liability for <strong>willful misconduct (<em>dolo</em>) or gross negligence (<em>colpa grave</em>)</strong> under Article 1229 of the Italian Civil Code, death or personal injury, fraud, or any other liability that cannot legally be excluded or limited under applicable law.</p>
+        <p class="mt-3">Subject to the preceding paragraph:</p>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li>neither party is liable for indirect, incidental, special, punitive, or consequential losses — including lost profit, lost revenue, lost opportunities, goodwill, loss of data, or business decisions taken in reliance on the Data;</li>
+          <li>Nivult's total aggregate liability arising out of or relating to these Terms or the Platform (in contract, tort, or otherwise) is capped at the <strong>amount you actually paid us in the twelve (12) months immediately preceding the event giving rise to the claim</strong> (or <strong>EUR 100</strong> if you have not paid any fees).</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">13. Indemnification</h2>
+        <p class="mt-3">You agree to defend, indemnify, and hold harmless Nivult and its officers, directors, employees, and licensors against third-party claims, damages, regulatory fines, liabilities, and reasonable legal costs arising from: (a) your breach of these Terms (including Sections 4, 5, 6, 7, or 8); (b) your unlawful use of the Data, privacy/outreach violations, FCRA violations, or EU AI Act non-compliance; or (c) any product, service, or AI agent you build using the Data. We will provide prompt written notice of any such claim and reasonable cooperation at your expense; you may not settle any claim imposing liability or admission of fault on Nivult without our prior written consent.</p>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">14. Termination</h2>
+        <p class="mt-3">You may close your account at any time through the portal or by writing to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Account%20closure">hello@nivult.com</a>. Because sales are final (Section 3), voluntary closure or termination for your breach does not entitle you to refunds and unused credits are forfeited, except where we decide otherwise in writing or where Section 3 provides a pro-rata refund for termination without cause.</p>
+        <p class="mt-3">We may suspend or terminate your account upon notice if you breach these Terms, fail to pay overdue amounts, pose a security or abuse risk, or expose Nivult to material legal risk — providing a 10-day cure period where the breach is reasonably curable and non-urgent. On closure, API keys are revoked and your account data is deleted as described in our privacy policy. Provisions that by their nature should survive termination (including Sections 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, and 16) remain in effect.</p>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">15. Export controls, force majeure and general terms</h2>
+        <ul class="mt-3 list-disc pl-5 space-y-2">
+          <li><strong>Export controls and sanctions:</strong> You represent that neither you nor your organization is located in an embargoed jurisdiction or listed on any EU, U.S. OFAC, UK, or UN sanctions list, and you will not use or re-export the Data in violation of applicable sanctions laws.</li>
+          <li><strong>Force majeure:</strong> Neither party is liable for delays or failure to perform (other than payment obligations) caused by events beyond reasonable control, including cloud or network outages, widespread upstream ATS blocking or structural changes, cyberattacks, natural disasters, or governmental actions.</li>
+          <li><strong>Amendments:</strong> These Terms may evolve. Material changes are announced by email or in-portal notice at least <strong>15 days</strong> before they take effect. Continued use after the effective date constitutes acceptance; if you object to a material adverse change, you may close your account before it takes effect.</li>
+          <li><strong>Severability, assignment and entire agreement:</strong> If any clause is held invalid, the remainder stays in force. You may not assign these Terms without our written consent; Nivult may assign them in connection with a merger, acquisition, or transfer of assets. These Terms (together with the Privacy Policy and any Enterprise Agreement) constitute the entire agreement between the parties.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 class="text-xl font-bold text-slate-900">16. Governing law, disputes and jurisdiction</h2>
+        <p class="mt-3">These Terms and any non-contractual obligations arising out of them are governed by the <strong>laws of Italy</strong>, excluding conflict-of-laws rules and the UN Convention on Contracts for the International Sale of Goods (CISG).</p>
+        <p class="mt-3">Before starting formal proceedings, a dispute starts with written notice to <a class="text-brand-600 font-semibold" href="mailto:hello@nivult.com?subject=Legal%20notice">hello@nivult.com</a> — we aim to respond within two business days and both parties will attempt good-faith resolution for at least 15 days.</p>
+        <p class="mt-3">Subject to mandatory applicable law, the <strong>Courts of Rome, Italy (<em>Tribunale di Roma</em>)</strong> have exclusive jurisdiction over any dispute arising out of or relating to these Terms (including pursuant to Article 25 of Regulation (EU) No 1215/2012 — Brussels I bis).</p>
+        <div class="mt-10 rounded-xl border border-slate-900/10 bg-white/60 p-6 text-sm text-slate-700">
+          <h3 class="text-base font-bold text-slate-900">Specific approval under Articles 1341 and 1342 of the Italian Civil Code</h3>
+          <p class="mt-3">Pursuant to and for the purposes of Articles 1341 and 1342 of the Italian Civil Code, Customer expressly declares to have read and specifically approves the following clauses: <strong>Section 2</strong> (suspension of accounts and keys); <strong>Section 3</strong> (final sales, non-refundability, credit forfeiture, and agentic billing); <strong>Section 4</strong> (use restrictions); <strong>Section 5</strong> (AI agents, untrusted third-party content, and exclusion of liability); <strong>Section 10</strong> (as-is availability and changes); <strong>Section 12</strong> (disclaimer of warranties and limitation of liability); <strong>Section 13</strong> (indemnification); <strong>Section 14</strong> (suspension and termination); <strong>Section 15</strong> (unilateral amendments and assignment); <strong>Section 16</strong> (exclusive jurisdiction of the Courts of Rome).</p>
+        </div>
       </section>
 
     </div>

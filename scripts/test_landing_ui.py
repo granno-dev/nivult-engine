@@ -221,7 +221,8 @@ class LandingSourceTest(unittest.TestCase):
             self.assertIn(heading, footer)
         self.assertEqual(footer.count('<ul class="mt-5 space-y-3 text-sm text-slate-400">'), 4)
         terms = (ROOT / "vetrina" / "terms.html").read_text()
-        self.assertIn("Selected company firmographics may include data from People Data Labs", terms)
+        self.assertIn("Selected company firmographics and reference data may incorporate open and permissively licensed third-party datasets", terms)
+        self.assertIn("People Data Labs", terms)
         self.assertIn("CC BY 4.0", terms)
         self.assertNotIn("Selected company firmographics", HTML)
 

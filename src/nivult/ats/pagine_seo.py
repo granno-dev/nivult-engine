@@ -71,8 +71,8 @@ OG_IMAGE = f"{SITO}/spotlight/spotlight-1.png"
 SOLUTIONS_LASTMOD = "2026-12-02"
 STATIC_LASTMOD = {
     "/": "2026-12-02",
-    "/privacy": "2026-11-25",
-    "/terms": "2026-12-01",
+    "/privacy": "2026-12-16",
+    "/terms": "2026-12-16",
     "/docs/": "2026-12-02",
     "/solutions/": SOLUTIONS_LASTMOD,
     "/solutions/technographics/": SOLUTIONS_LASTMOD,
