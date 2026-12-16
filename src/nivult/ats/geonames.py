@@ -1233,6 +1233,14 @@ class GeoNamesResolver:
                     return self._paese(subs[0]["country"]), subs[0], None, "suddivisione"
                 return prec_paese, None, None, "paese_esplicito"
         opzioni = []
+        subs_us = [s for s in subs if s["country"] == "US"]
+        if len(subs_us) == 1:
+            # A2: con una sigla di STATO USA la prova (citta', stato-US)
+            # vince SEMPRE sulle omonime estere («Augusta, ME» e' Maine,
+            # non la piu' popolosa Augusta siciliana).
+            citta_us = self._citta(precedente, "US", subs_us[0])
+            if citta_us is not None:
+                return self._paese("US"), subs_us[0], citta_us, "suddivisione"
         for s in subs:
             citta_row = self._citta(precedente, s["country"], s)
             if citta_row is not None:
@@ -1257,24 +1265,21 @@ class GeoNamesResolver:
             # riconoscibile altrove vale stato = sigla, città vuota.
             if len(subs) == 1 and paese is None and self._citta_righe(precedente, None, None):
                 return self._paese(subs[0]["country"]), subs[0], None, "suddivisione"
+            if len(subs_us) == 1 and self._citta_righe(precedente, None, None):
+                # A2: sigla di STATO USA anche quando NON e' anche un paese
+                # ISO (CT, ME, NC...): «Willington, CT» e' Connecticut con
+                # citta' vuota, non la Willington inglese.
+                return self._paese("US"), subs_us[0], None, "suddivisione"
             if paese is not None:
-                # La sigla e' anche un paese ISO: 1) sigla di STATO USA -> US
-                # con quello stato e citta' vuota, anche se la citta' non e'
-                # nello snapshot per quello stato (A2: «Wareham, MA» e'
-                # Massachusetts, non GB). Non scatta se la citta' esiste nel
-                # paese della sigla («Berlin, DE» resta Germania) e richiede
-                # una testa riconoscibile come citta' altrove (con indirizzi
-                # come testa vale la sigla ISO esplicita, vedi sotto).
-                if (self._citta_righe(precedente, None, None)
-                        and self._citta(precedente, paese["country"], None) is None):
-                    subs_us = [s for s in subs if s["country"] == "US"]
-                    if len(subs_us) == 1:
-                        return self._paese("US"), subs_us[0], None, "suddivisione"
+                # La sigla e' anche un paese ISO: 1) la prova estera e la
+                # testa nel paese della sigla sono gia' state provate sopra;
                 # 2) sigla ISO esplicita (il codice e' proprio quello del
                 # paese, non un alias tipo «UK»->GB) le cui suddivisioni sono
                 # tutte estere: vale il paese («Königslutter - Beienrode, …,
                 # DE, 38154» -> DE, non Delaware US). Richiede una testa
                 # riconoscibile — citta' altrove o indirizzo con cifre —
+                # altrimenti resta il comportamento fail-closed del giro 3
+                # («National, ZA» -> non risolto, 2+ sigle -> insieme).
                 # altrimenti resta il comportamento fail-closed del giro 3
                 # («National, ZA» -> non risolto, 2+ sigle -> insieme).
                 testa_reale = bool(self._citta_righe(precedente, None, None)) \

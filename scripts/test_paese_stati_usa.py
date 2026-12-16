@@ -880,6 +880,8 @@ def test_giro4_a1_sigla_parentesi_mai_paese(loc, atteso_cc, atteso_citta):
     ("High Wycombe, WA", None, None, "AU", "Western Australia"),
     ("Borroloola, NT", None, None, None, None),       # prova AU/PA fallisce
     ("Berlin, DE", None, None, "DE", "State of Berlin"),  # DE e' Germania, non DE US
+    ("Augusta, ME", None, None, "US", "Maine"),  # vince la prova USA, non Augusta IT
+    ("Willington, CT", None, None, "US", "Connecticut"),  # CT non e' ISO: US anyway
 ])
 def test_giro4_a2_citta_sigla_stato_usa(loc, feed, feed_stato,
                                         atteso_cc, atteso_stato):
@@ -954,10 +956,13 @@ def test_giro4_a6_multisede_separatori(loc):
 
 
 # A7: «St»/«St.»/«ST» e' Saint o Street: mai una suddivisione (Streymoy FO).
+# Stessa classe: numeri di civico non sono FIPS di municipi («131 PIONEER
+# ROAD» non e' San Sebastian PR) e «(US)» in «Remote (US)» resta il paese.
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
 @pytest.mark.parametrize("loc", [
     ("St James Hospital; Butte Clinic"),
     ("L21080400_2310 N 1ST ST"),
+    ("131 PIONEER ROAD"),
 ])
 def test_giro4_a7_st_mai_suddivisione(loc):
     configura_snapshot(SNAPSHOT_REALE)
@@ -965,7 +970,20 @@ def test_giro4_a7_st_mai_suddivisione(loc):
         resolver = GeoNamesResolver(SNAPSHOT_REALE)
         res, _ = resolver.resolve_con_evidenza(loc)
         assert res.country != "FO"
+        assert res.country != "PR"
         assert res.country is None
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4_a7_parentesi_us_remote_resta_paese():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        resolver = GeoNamesResolver(SNAPSHOT_REALE)
+        res, _ = resolver.resolve_con_evidenza("Remote (US)")
+        assert res.country == "US"
+        assert res.city is None  # «Us» FR (stale city) non ruba il verdetto
     finally:
         configura_snapshot(None)
 
