@@ -171,6 +171,38 @@ def test_ripristino_selettore_57_e_guardia_chiavi_condivise(tmp_path):
         mod.carica_backup(str(backup))
 
 
+def test_ripristino_belga_selettore_uno_e_guardia_escluse(tmp_path):
+    mod = _carica_modulo("ripristina_be", "scripts/migrazioni/2026-12-16/ripristina_belga_014.py")
+    be = {"company_id": "d19c7c9a-47ba-4877-8c36-1f614c73fd3e", "fonte": "kbo",
+          "country": "BE", "registro_id": "0435.912.159", "status": "active",
+          "legal_form_code": "014"}
+    escluse = [
+        dict(be, company_id=f"00000000-0000-0000-0000-{i:012d}", registro_id=f"0000.000.{i:03d}",
+             legal_form_code=None)
+        for i in range(4)
+    ] + [
+        dict(be, company_id=f"00000000-0000-0000-0000-{i:012d}", registro_id=f"{i:09d}",
+             fonte="sirene", country="FR", legal_form_code=code)
+        for i, code in enumerate(["1000"] * 6 + ["2900"] * 6, start=10)
+    ]
+    sirene_ok = dict(be, company_id="00000000-0000-0000-0000-000000000099",
+                     registro_id="356000000", fonte="sirene", country="FR", legal_form_code="5710")
+    dettagli = [{"company_id": r["company_id"], "hq_da": "gleif"}
+                for r in [be, *escluse, sirene_ok]]
+    backup = tmp_path / "be.json"
+    backup.write_text(json.dumps({
+        "registro": [be, *escluse, sirene_ok], "claims": [], "dettagli": dettagli}))
+    dati = mod.carica_backup(str(backup))
+    assert mod.ATTESO == 1
+    assert dati["company_ids"] == [be["company_id"]]
+    assert len(dati["escluse"]) == 16
+    escluse[0]["registro_id"] = be["registro_id"]
+    backup.write_text(json.dumps({
+        "registro": [be, *escluse, sirene_ok], "claims": [], "dettagli": dettagli}))
+    with pytest.raises(RuntimeError, match="condivisa"):
+        mod.carica_backup(str(backup))
+
+
 def test_kbo_carica_esclude_persone_fisiche_dallo_zip(tmp_path):
     zip_path = tmp_path / "kbo.zip"
     out_path = tmp_path / "kbo.tsv.gz"
