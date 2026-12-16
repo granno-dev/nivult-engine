@@ -1,5 +1,6 @@
 """Test senza DB per scripts/migrazioni/2026-12-14/ripara_paese_stati.py."""
 import datetime as dt
+import gzip
 import importlib.util
 from pathlib import Path
 
@@ -392,3 +393,57 @@ def test_giro4_salva_righe_rifiutato_con_conferma():
     with pytest.raises(ValueError, match="salva-righe"):
         ripara_mod.ripara("postgresql://finto", conferma=True,
                           salva_righe="/tmp/x.jsonl.gz")
+
+
+# ── Giro 4b (16/12 notte): --solo-chiavi e concorrenza per campo ──
+
+def test_giro4b_solo_chiavi_caricamento_plain_e_gz(tmp_path):
+    plain = tmp_path / "chiavi.txt"
+    plain.write_text(
+        "11111111-1111-1111-1111-111111111111\n"
+        "# commento\n"
+        "\n"
+        "  22222222-2222-2222-2222-222222222222  \n")
+    assert ripara_mod.carica_solo_chiavi(str(plain)) == {
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    }
+    gz = tmp_path / "chiavi.txt.gz"
+    with gzip.open(gz, "wt", encoding="utf-8") as f:
+        f.write("33333333-3333-3333-3333-333333333333\n")
+    assert ripara_mod.carica_solo_chiavi(str(gz)) == {
+        "33333333-3333-3333-3333-333333333333"}
+
+
+def test_giro4b_concorrenza_per_campo_sql():
+    # ats_jobs: l'UPDATE vale solo se anche location e' quella letta
+    sql = ripara_mod.SQL_UPDATE_JOB
+    for guardia in ("country IS NOT DISTINCT FROM %(prev_country)s",
+                    "city IS NOT DISTINCT FROM %(prev_city)s",
+                    "location IS NOT DISTINCT FROM %(prev_location)s"):
+        assert guardia in sql
+    # offerte_dettagli: UPDATE condizionato su tutti i campi geo letti
+    sql = ripara_mod.SQL_UPDATE_DETTAGLIO
+    for guardia in ("state IS NOT DISTINCT FROM %(prev_state)s",
+                    "postal_code IS NOT DISTINCT FROM %(prev_postal_code)s",
+                    "latitude IS NOT DISTINCT FROM %(prev_latitude)s",
+                    "longitude IS NOT DISTINCT FROM %(prev_longitude)s",
+                    "geo_da IS NOT DISTINCT FROM %(prev_geo_da)s"):
+        assert guardia in sql
+    # INSERT solo per il dettaglio mancante (riga cambiata -> ON CONFLICT
+    # DO NOTHING, nessuna sovrascrittura)
+    assert "ON CONFLICT (job_id) DO NOTHING" in ripara_mod.SQL_INSERT_DETTAGLIO
+    # il vecchio upsert incondizionato non deve piu' esserci
+    assert not hasattr(ripara_mod, "SQL_UPSERT_DETTAGLIO")
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_giro4b_valuta_fascia_a_riporta_location():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        out = ripara_mod.valuta_fascia_a(_riga(location="München, DE", country="US"), None)
+        assert out is not None
+        assert out["prev_location"] == "München, DE"
+        assert out["new_country"] == "DE"
+    finally:
+        configura_snapshot(None)

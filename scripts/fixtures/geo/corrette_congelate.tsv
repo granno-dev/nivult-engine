@@ -1,0 +1,531 @@
+localita	feed_paese	feed_stato	paese_db	atteso_paese	atteso_stato
+Singapore			SG	SG	
+Stockholm			SE	SE	Stockholm
+			IN	IN	
+Kolkata			IN	IN	West Bengal
+53A BOAT QUAY			SG	SG	
+Bengaluru			IN	IN	Karnataka
+München			DE	DE	Bavaria
+Göteborg			SE	SE	Västra Götaland
+Zürich			CH	CH	Zurich
+Chicago			US	US	Illinois
+Frankfurt am Main			DE	DE	Hesse
+Berlin			DE	DE	State of Berlin
+Indore			IN	IN	Madhya Pradesh
+391A ORCHARD ROAD			SG	SG	
+Austin			US	US	Texas
+Köln			DE	DE	North Rhine-Westphalia
+Düsseldorf			DE	DE	North Rhine-Westphalia
+Atlanta			US	US	Georgia
+9 RAFFLES PLACE			SG	SG	
+Mumbai			IN	IN	Maharashtra
+Malmö			SE	SE	Skåne
+Phoenix			US	US	Arizona
+Pune			IN	IN	Maharashtra
+Remote			US	US	
+Hannover			DE	DE	Lower Saxony
+Columbus			US	US	Ohio
+Uppsala			SE	SE	Uppsala
+Linköping			SE	SE	Östergötland
+Seattle			US	US	Washington
+Chennai			IN	IN	Tamil Nadu
+Bern			CH	CH	Bern
+New York City			US	US	New York
+London, United Kingdom			GB	GB	England
+New York, NY			US	US	New York
+300 BEACH ROAD			SG	SG	
+Hamburg			DE	DE	Hamburg
+Gurugram			IN	IN	Haryana
+3 SHENTON WAY			NP	NP	
+Denver			US	US	Colorado
+Nashville			US	US	Tennessee
+United States			US	US	
+Philadelphia			US	US	Pennsylvania
+Luxembourg			LU	LU	
+London			GB	GB	England
+Oslo			NO	NO	Oslo
+Charlotte			US	US	North Carolina
+Jönköping			SE	SE	Jönköping
+Kansas City			US	US	Missouri
+Leipzig			DE	DE	Saxony
+Wien			AT	AT	Vienna
+San Francisco, CA			US	US	California
+Abu Dhabi			AE	AE	Abu Dhabi
+Jeddah			SA	SA	Mecca Region
+Solna			SE	SE	Stockholm
+Dortmund			DE	DE	North Rhine-Westphalia
+Nürnberg			DE	DE	Bavaria
+Indianapolis			US	US	Indiana
+Seoul			KR	KR	Seoul
+Milano			IT	IT	Lombardy
+Västerås			SE	SE	Västmanland
+Örebro			SE	SE	Örebro
+Munich			DE	DE	Bavaria
+Cincinnati			US	US	Ohio
+Noida			IN	IN	Uttar Pradesh
+Jacksonville			US	US	Florida
+Los Angeles, CA			US	US	California
+Orlando			US	US	Florida
+Pittsburgh			US	US	Pennsylvania
+Bonn			DE	DE	North Rhine-Westphalia
+Tampa			US	US	Florida
+Austin, TX			US	US	Texas
+Bangalore			IN	IN	Karnataka
+Umeå			SE	SE	Västerbotten
+Raleigh			US	US	North Carolina
+Ulm			DE	DE	Baden-Wurttemberg
+Tokyo			JP	JP	Tokyo
+Luzern			CH	CH	Lucerne
+Erfurt			DE	DE	Thuringia
+Plano			US	US	Texas
+Karlsruhe			DE	DE	Baden-Wurttemberg
+Norrköping			SE	SE	Östergötland
+Wrocław			PL	PL	Lower Silesia
+Dubai			AE	AE	Dubai
+Washington, DC			US	US	District of Columbia
+Lahore			PK	PK	Punjab
+Houston, TX			US	US	Texas
+Helsingborg			SE	SE	Skåne
+20 ANSON ROAD			SG	SG	
+Lyon			FR	FR	Auvergne-Rhône-Alpes
+Chicago, IL			US	US	Illinois
+Bielefeld			DE	DE	North Rhine-Westphalia
+Luleå			SE	SE	Norrbotten
+Dubai, United Arab Emirates			AE	AE	Dubai
+Wiesbaden			DE	DE	Hesse
+Piemonte			IT	IT	Piedmont
+Emilia-Romagna			IT	IT	Emilia-Romagna
+Baltimore			US	US	Maryland
+Winterthur			CH	CH	Zurich
+US-NY-New York			US	US	New York
+Nairobi			KE	KE	Nairobi County
+Augsburg			DE	DE	Bavaria
+Fort Worth			US	US	Texas
+New Delhi			IN	IN	Delhi
+Shanghai			CN	CN	Shanghai
+Kraków			PL	PL	Lesser Poland
+Aarau			CH	CH	Aargau
+New York, NY, United States			US	US	New York
+Louisville			US	US	Kentucky
+New York			US	US	New York
+Veneto			IT	IT	Veneto
+Tucson			US	US	Arizona
+10 ANSON ROAD			SG	SG	
+Salt Lake City			US	US	Utah
+Kuala Lumpur			MY	MY	Kuala Lumpur
+Roermond			NL	NL	Limburg
+Minneapolis			US	US	Minnesota
+Växjö			SE	SE	Kronoberg
+54A BOAT QUAY			SG	SG	
+US-GA-Atlanta			US	US	Georgia
+Dallas, TX			US	US	Texas
+Basel			CH	CH	Basel-City
+Sundsvall			SE	SE	Västernorrland
+Roma			IT	IT	Lazio
+Braunschweig			DE	DE	Lower Saxony
+Regensburg			DE	DE	Bavaria
+ITC4C			IT	IT	
+Jersey City			US	US	New Jersey
+Magdeburg			DE	DE	Saxony-Anhalt
+Frankfurt			DE	DE	Hesse
+Milwaukee			US	US	Wisconsin
+Rostock			DE	DE	Mecklenburg-Vorpommern
+Atlanta, GA			US	US	Georgia
+Södertälje			SE	SE	Stockholm
+Borås			SE	SE	Västra Götaland
+Stuttgart			DE	DE	Baden-Wurttemberg
+Bremen			DE	DE	Bremen
+Hong Kong			HK	HK	
+Madison			US	US	Wisconsin
+Gävle			SE	SE	Gävleborg
+Wilmington			US	US	North Carolina
+Karlstad			SE	SE	Värmland
+Des Moines			US	US	Iowa
+Boston, MA			US	US	Massachusetts
+Karachi			PK	PK	Sindh
+São Paulo, SP, BR			BR	BR	São Paulo
+US-AL-Huntsville			US	US	Alabama
+St. Gallen			CH	CH	Saint Gallen
+Eskilstuna			SE	SE	Södermanland
+Ahmedabad			IN	IN	Gujarat
+Albuquerque			US	US	New Mexico
+Omaha			US	US	Nebraska
+Delft			NL	NL	South Holland
+Detroit			US	US	Michigan
+Eindhoven			NL	NL	North Brabant
+San Diego, CA			US	US	California
+NL			NL	NL	
+Halmstad			SE	SE	Halland
+Islamabad			PK	PK	Islamabad
+New York, New York, United States			US	US	New York
+Aachen			DE	DE	North Rhine-Westphalia
+Mainz			DE	DE	Rheinland-Pfalz
+Maastricht			NL	NL	Limburg
+Toulouse			FR	FR	Occitanie
+Memphis			US	US	Tennessee
+Mountain View			US	US	California
+Dammam			SA	SA	Eastern Province
+Wuppertal			DE	DE	North Rhine-Westphalia
+Mexico City			MX	MX	Mexico City
+US-TX-Houston			US	US	Texas
+50 RAFFLES PLACE			SG	SG	
+Bengaluru, Karnataka, India			IN	IN	Karnataka
+Lund			SE	SE	Skåne
+Seattle, WA			US	US	Washington
+Karlskrona			SE	SE	Blekinge
+Linz			AT	AT	Upper Austria
+Oklahoma City			US	US	Oklahoma
+Würzburg			DE	DE	Bavaria
+Genève			CH	CH	Geneva
+Östersund			SE	SE	Jämtland
+New York, New York			US	US	New York
+Nacka			SE	SE	Stockholm
+Tulsa			US	US	Oklahoma
+Osnabrück			DE	DE	Lower Saxony
+Dresden			DE	DE	Saxony
+Denver, CO			US	US	Colorado
+Knoxville			US	US	Tennessee
+Jackson			US	US	Mississippi
+Charleston			US	US	South Carolina
+Paris			FR	FR	Île-de-France
+Budapest			HU	HU	Budapest
+Zurich			CH	CH	Zurich
+Hyderabad			IN	IN	Telangana
+United Kingdom			GB	GB	
+Colorado Springs			US	US	Colorado
+Erlangen			DE	DE	Bavaria
+US			US	US	
+Amsterdam, Noord-Holland, Nederland			NL	NL	North Holland
+US-OR-Portland			US	US	Oregon
+Huddinge			SE	SE	Stockholm
+Bangkok			TH	TH	Bangkok
+BR			BR	BR	
+Boise			US	US	Idaho
+Irving			US	US	Texas
+Virginia Beach			US	US	Virginia
+Redmond			US	US	Washington
+Gütersloh			DE	DE	North Rhine-Westphalia
+Grand Rapids			US	US	Michigan
+Phoenix, AZ			US	US	Arizona
+Kalmar			SE	SE	Kalmar
+Zug			CH	CH	Zug
+Skövde			SE	SE	Västra Götaland
+New Orleans			US	US	Louisiana
+Krefeld			DE	DE	North Rhine-Westphalia
+			US	US	
+Täby			SE	SE	Stockholm
+London, UK			GB	GB	England
+Warsaw, Poland			PL	PL	Mazovia
+Alphen aan den Rijn			NL	NL	South Holland
+Anywhere			NG	NG	
+Annapolis Junction, MD			US	US	
+60 PAYA LEBAR ROAD			SG	SG	
+Mumbai, Maharashtra, India			IN	IN	Maharashtra
+McLean			US	US	Virginia
+Addis Ababa			ET	ET	Addis Ababa
+Buffalo			US	US	New York
+Heilbronn			DE	DE	Baden-Wurttemberg
+Göttingen			DE	DE	Lower Saxony
+Reston			US	US	Virginia
+San Jose, CA			US	US	California
+Kristianstad			SE	SE	Skåne
+Lausanne			CH	CH	Vaud
+Örnsköldsvik			SE	SE	Västernorrland
+ITI43			IT	IT	
+Sundbyberg			SE	SE	Stockholm
+US-CA-Los Angeles			US	US	California
+Amman			JO	JO	Amman
+Eschborn			DE	DE	Hesse
+Varberg			SE	SE	Halland
+Bucharest			RO	RO	Bucharest
+Marseille			FR	FR	Provence-Alpes-Côte d'Azur
+Norfolk			US	US	
+US-VA-McLean			US	US	Virginia
+Cape Town			ZA	ZA	Western Cape
+Costa Mesa, California, United States			US	US	California
+Mönchengladbach			DE	DE	North Rhine-Westphalia
+Mesa			US	US	Arizona
+Calgary			CA	CA	Alberta
+Rennes			FR	FR	Brittany
+Saarbrücken			DE	DE	Saarland
+Oakland			US	US	California
+Baton Rouge			US	US	Louisiana
+Skellefteå			SE	SE	Västerbotten
+San Francisco			US	US	California
+Haninge			SE	SE	Stockholm
+Paderborn			DE	DE	North Rhine-Westphalia
+Bloomington			US	US	Minnesota
+Heerlen			NL	NL	Limburg
+Falun			SE	SE	Dalarna
+Gelsenkirchen			DE	DE	North Rhine-Westphalia
+Wichita			US	US	Kansas
+Bayreuth			DE	DE	Bavaria
+Miami, FL			US	US	Florida
+Cairo, Egypt			EG	EG	Cairo
+Singapore, Singapore			SG	SG	
+Trollhättan			SE	SE	Västra Götaland
+Toronto, Ontario, Canada			CA	CA	Ontario
+Taipei			TW	TW	Taipei
+Copenhagen			DK	DK	Capital Region
+Milton Keynes			GB	GB	England
+Torino			IT	IT	Piedmont
+Pforzheim			DE	DE	Baden-Wurttemberg
+Neuss			DE	DE	North Rhine-Westphalia
+Sollentuna			SE	SE	Stockholm
+Lansing			US	US	Michigan
+Oldenburg			DE	DE	Lower Saxony
+Graz			AT	AT	Styria
+Lazio			IT	IT	Lazio
+US-PA-Philadelphia			US	US	Pennsylvania
+Nürnberg, Mittelfranken			DE	DE	Bavaria
+Paris, France			FR	FR	Île-de-France
+San Antonio, TX			US	US	Texas
+Gdańsk			PL	PL	Pomerania
+Donauwörth			DE	DE	Bavaria
+Chemnitz			DE	DE	Saxony
+US-TX-San Antonio			US	US	Texas
+Pittsburgh, PA			US	US	Pennsylvania
+Greensboro			US	US	North Carolina
+Harrisburg			US	US	Pennsylvania
+Värnamo			SE	SE	Jönköping
+Arlington, VA			US	US	Virginia
+Katowice			PL	PL	Silesia
+Fayetteville			US	US	North Carolina
+Toronto, Ontario			CA	CA	Ontario
+Philadelphia, PA			US	US	Pennsylvania
+Jakarta			ID	ID	Jakarta
+Mannheim			DE	DE	Baden-Wurttemberg
+Mölndal			SE	SE	Västra Götaland
+Reno			US	US	Nevada
+Nyköping			SE	SE	Södermanland
+Auckland			NZ	NZ	Auckland
+Columbus, OH			US	US	Ohio
+Lafayette			US	US	Louisiana
+Honolulu			US	US	Hawaii
+Bordeaux			FR	FR	New Aquitaine
+Brooklyn, NY			US	US	New York
+Lusaka, Zambia			ZM	ZM	Lusaka Province
+US-IL-Chicago			US	US	Illinois
+Bologna			IT	IT	Emilia-Romagna
+United States - Remote			US	US	
+31 - Toulouse			FR	FR	Occitanie
+Finspång			SE	SE	Östergötland
+Alpharetta			US	US	Georgia
+Tampa, FL			US	US	Florida
+Solothurn			CH	CH	Solothurn
+Beirut			LB	LB	Beirut
+Friuli-Venezia Giulia			IT	IT	Friuli Venezia Giulia
+US-TX-Austin			US	US	Texas
+Helsinki			FI	FI	Uusimaa
+Kiruna			SE	SE	Norrbotten
+Halle (Saale)			DE	DE	Saxony-Anhalt
+Upplands Väsby			SE	SE	Stockholm
+Hildesheim			DE	DE	Lower Saxony
+Remote - US			US	US	
+Salzburg			AT	AT	Salzburg
+Gainesville			US	US	Florida
+Danderyd			SE	SE	Stockholm
+Nashville, TN			US	US	Tennessee
+Fremont			US	US	California
+India			IN	IN	
+Hanau			DE	DE	Hesse
+Palo Alto, CA			US	US	California
+Fort Lauderdale			US	US	Florida
+Leverkusen			DE	DE	North Rhine-Westphalia
+Anchorage			US	US	Alaska
+US-AZ-Phoenix			US	US	Arizona
+Peoria			US	US	Arizona
+Ljungby			SE	SE	Kronoberg
+Ludvika			SE	SE	Dalarna
+Tokyo, Japan			JP	JP	Tokyo
+Remote - United States			US	US	
+Bronx			US	US	New York
+Trieste, Friuli-Venezia Giulia			IT	IT	Friuli Venezia Giulia
+Remote - USA			US	US	
+Overland Park			US	US	Kansas
+Doha, Qatar			QA	QA	Baladiyat ad Dawhah
+Borlänge			SE	SE	Dalarna
+San Francisco, United States of America			US	US	California
+			PH	PH	
+Amstelveen			NL	NL	North Holland
+Toscana			IT	IT	Tuscany
+London, England, United Kingdom			GB	GB	England
+Madrid			ES	ES	Madrid
+Gera			DE	DE	Thuringia
+Berlin, Germany			DE	DE	State of Berlin
+UAE			AE	AE	
+Sofia			BG	BG	Sofia-Capital
+Trier			DE	DE	Rheinland-Pfalz
+Navi Mumbai			IN	IN	Maharashtra
+Charlotte, NC			US	US	North Carolina
+Schweinfurt			DE	DE	Bavaria
+Wolfsburg			DE	DE	Lower Saxony
+Fort Wayne			US	US	Indiana
+Costa Mesa			US	US	California
+3 SHENTON WAY			SG	SG	
+Memmingen			DE	DE	Bavaria
+Warszawa, Mazowieckie, Polska			PL	PL	Mazovia
+Schaffhausen			CH	CH	Schaffhausen
+54 BOAT QUAY			SG	SG	
+Mississauga			CA	CA	Ontario
+Troy			US	US	Michigan
+Kiel			DE	DE	Schleswig-Holstein
+Swindon			GB	GB	England
+Herndon			US	US	Virginia
+Cork			IE	IE	Munster
+Jaipur			IN	IN	Rajasthan
+Turnhout			BE	BE	Flanders
+Decatur			US	US	Illinois
+US-TX-Dallas			US	US	Texas
+8 CROSS STREET			SG	SG	
+Kungsbacka			SE	SE	Halland
+Reutlingen			DE	DE	Baden-Wurttemberg
+Chandigarh			IN	IN	Chandigarh
+Sigtuna			SE	SE	Stockholm
+Chattanooga			US	US	Tennessee
+Darmstadt			DE	DE	Hesse
+Redwood City			US	US	California
+Vilnius			LT	LT	Vilnius
+Utrecht, Utrecht, Nederland			NL	NL	Utrecht
+San Francisco, California, United States			US	US	California
+Asheville			US	US	North Carolina
+Kyiv			UA	UA	Kyiv City
+Orlando, FL			US	US	Florida
+Frisco			US	US	California
+Plano, TX, United States			US	US	Texas
+Lüneburg			DE	DE	Lower Saxony
+Solingen			DE	DE	North Rhine-Westphalia
+Coimbatore			IN	IN	Tamil Nadu
+Bengaluru, India			IN	IN	Karnataka
+Seluruh Indonesia			ID	ID	
+18 HOWARD ROAD			SG	SG	
+Tübingen			DE	DE	Baden-Wurttemberg
+Hawthorne, CA			US	US	California
+Antwerpen			BE	BE	Flanders
+Mülheim an der Ruhr			DE	DE	North Rhine-Westphalia
+Norrtälje			SE	SE	Stockholm
+Kaiserslautern			DE	DE	Rheinland-Pfalz
+Jersey City, NJ, United States			US	US	New Jersey
+Raleigh, NC			US	US	North Carolina
+US-FL-Orlando			US	US	Florida
+Little Rock			US	US	Arkansas
+Utrecht, NL, 3584 AB			NL	NL	Utrecht
+Middletown			US	US	New Jersey
+Enköping			SE	SE	Uppsala
+Dublin			IE	IE	Leinster
+Uddevalla			SE	SE	Västra Götaland
+South San Francisco			US	US	California
+Baltimore, MD			US	US	Maryland
+1 PHILLIP STREET			NP	NP	
+Innsbruck			AT	AT	Tyrol
+Bangalore, India			IN	IN	Karnataka
+Grafschaft bei Bad Neuenahr-Ahrweiler	DE		DE	DE	
+Scottish Borders	GB	Borders	GB	GB	
+USA - Utah-Salt Lake City-Headquarters	Usa - Utah-Salt Lake City-Headquarters		US	US	
+Weinstadt-Grossheppach	DE	Baden-Württemberg	DE	DE	Baden-Wurttemberg
+The Victor Stonebridge	US		US	US	
+Richardson TX	US		US	US	Texas
+Telfair County	US	GA	US	US	Georgia
+Asmara	er	Maekel	ER	ER	Maekel
+Alfstedt	DE		DE	DE	
+Melissa	US		US	US	Texas
+6319-Virginia Hauling	US		US	US	
+Tegalombo	Indonesia	Pacitan Regency	ID	ID	
+Lancaster	US	California	US	US	California
+Téteghem-Coudekerque-Village	FR	Hauts-de-France	FR	FR	Hauts-de-France
+Glastonbury	us	CT	US	US	Connecticut
+Satar Mese	Indonesia	Manggarai Regency	ID	ID	
+Almassora (Castellón)	es		ES	ES	
+Boussens	CH	VD	CH	CH	Vaud
+58097 Hagen	DE	Nordrhein-Westfalen	DE	DE	North Rhine-Westphalia
+Selby	GB	en	GB	GB	England
+Zumarraga	ES		ES	ES	Basque Country
+Moosseedorf	CH	Bern	CH	CH	Bern
+Glostrup, Midtjylland, Denmark	Denmark	Midtjylland	DK	DK	
+Fallsington	US	PA	US	US	Pennsylvania
+Brandon	United States	Montana	US	US	Montana
+CH	CH		CH	CH	
+Frittenden	United Kingdom	Kent	GB	GB	
+Sutter Terrace	United States	California	US	US	California
+Tägerig	CH		CH	CH	
+Olympia	United States	WA	US	US	Washington
+志摩市	JP	三重県	JP	JP	Mie
+Vernier	CH	GE	CH	CH	Geneva
+Saint Sauveur	fr	Somme	FR	FR	Bourgogne-Franche-Comté
+Heppenheim	Deutschland	Hessen	DE	DE	Hesse
+Kassel, Gießen, Marburg, Fulda	DE	D-PLZ 36	DE	DE	
+Dunseith	United States	North Dakota	US	US	North Dakota
+Macon	United States	Illinois	US	US	Illinois
+Mülheim an der Ruhr, Wiesbaden, Stuttgart, München	DE	D-PLZ 81	DE	DE	
+Zwettlerstrasse 53631 Ottenschlag	AT		AT	AT	
+Raum Bern	CH		CH	CH	Bern
+Verl bei Gütersloh	DE	D-PLZ 33	DE	DE	
+Cold Brook	us	NY	US	US	New York
+Whatcote	United Kingdom	Warwickshire	GB	GB	
+Canton	United States	Massachusetts	US	US	Massachusetts
+Ramsgate	United Kingdom	England	GB	GB	England
+(29) Brest	(29) Brest	(29) Brest	BY	BY	Brest
+Derry	United Kingdom	County Londonderry	GB	GB	Northern Ireland
+Fitzrovia	GB	Greater London	GB	GB	
+Tenstrike	United States	Minnesota	US	US	Minnesota
+Earlysville	US	VA	US	US	Virginia
+North Quincy	US		US	US	
+Perú	PE	Perú	PE	PE	
+Padgate	United Kingdom	Warrington	GB	GB	
+Brühl, Oftersheim	DE	D-PLZ 68	DE	DE	
+Stateline	us	NV	US	US	Nevada
+Cardiff, CF3 2EQ	GB		GB	GB	Wales
+Valley Forge	US	PA	US	US	Pennsylvania
+Ranchwood	United States of America	California	US	US	California
+Husum	Deutschland	Schleswig-Holstein	DE	DE	Schleswig-Holstein
+Brownton	US	MN	US	US	Minnesota
+Dixon at Stonegate	US		US	US	
+Monheim am Rhein Baumberg	DE		DE	DE	
+Epes	United States	Alabama	US	US	Alabama
+Eschweiler, Stolberg, Jülich	DE	D-PLZ 52	DE	DE	
+Herzebrock-Clarholz	DE		DE	DE	
+Ardmore	United States	Oklahoma	US	US	Oklahoma
+Windermere	gb	England	GB	GB	England
+Malaysia	Malaysia		MY	MY	
+Mühltal	DE		DE	DE	
+Lawrence Weston	United Kingdom	Bristol	GB	GB	
+Mainz, Wiesbaden, Rüsselsheim, Kriftel, Rheingau, Hessen, Deutschland	Deutschland	Hessen	DE	DE	Hesse
+Powersville	United States	Missouri	US	US	Missouri
+Blankenfelde-Mahlow OT Mahlow	DE	Deutschland	DE	DE	
+WATN WLMT-TV Memphis	US		US	US	
+Brandenburg	DE	Berlin	DE	DE	State of Berlin
+Sylvarena	United States	Mississippi	US	US	Mississippi
+Punta Gorda	United States	FL	US	US	Florida
+Reading	United Kingdom		GB	GB	England
+NRW oder Hessen	DE	Niedersachsen	DE	DE	Hesse
+Bristol / London	gb		GB	GB	England
+Kalamazoo County	United States	Michigan	US	US	Michigan
+Sultan	US	WA	US	US	Washington
+Haegen	FR		FR	FR	
+South Yorkshire	GB	England	GB	GB	England
+Italy	it		IT	IT	
+London 	gb	GREATER LONDON	GB	GB	England
+Hopewell Junction	US	NY	US	US	New York
+00000 Canadian Headquarters	Canada		CA	CA	
+Holbrook	United States	New York	US	US	New York
+Alight West Tenn	US		US	US	
+Dromara	gb	Northern Ireland	GB	GB	Northern Ireland
+Villematier	FR	Occitanie	FR	FR	Occitanie
+Chester	United Kingdom		GB	GB	England
+Jena	Germany	Thuringia	DE	DE	Thuringia
+Maarsbergen	NL		NL	NL	
+North Austin	US	Texas	US	US	Texas
+Broad Street	GB		GB	GB	
+Garching, Munich	de		DE	DE	
+USA-CORP Phoenix AZ-4300 E. Camelback Road	United States of America	Arizona	US	US	Arizona
+Herzebrock-Clarholz	Deutschland	33442	DE	DE	
+Niederösterreich	AT	2340	AT	AT	Lower Austria
+Hallands län	SE	Hallands län	SE	SE	Halland
+Guangdong Guangzhou	CN		CN	CN	Guangdong
+Gateshead	au	New South Wales	AU	AU	New South Wales
+Jhajhpuri Kalan	IN	Chhattisgarh	IN	IN	Chhattisgarh
+SWE Kista	SE		SE	SE	
+Bonneuil-en-France	FR	Île-de-France	FR	FR	Île-de-France
+STAMFORD	USA	CT	US	US	Connecticut
+Tennessee Colony	US	TX	US	US	Tennessee
+Bern ryfflihof	CH		CH	CH	Bern

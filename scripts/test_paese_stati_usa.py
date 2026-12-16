@@ -1120,3 +1120,202 @@ def test_giro4_c_contea_gb_feed(loc, feed_stato, atteso_stato):
         assert geo["state"] == atteso_stato
     finally:
         configura_snapshot(None)
+
+
+# ═══ Giro 4b (16/12 notte): i 5 residui del campione4 come CLASSI ═══
+
+# Classe 1: separatori dash normalizzati (« - », «- », « -», «–», «—») e, in
+# generale, con il nome esteso di un paese nel testo un token ambiguo
+# stato/paese (Georgia, Jersey, Panama…) si risolve DENTRO quel paese.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc", [
+    "United States- Atlanta, Georgia",   # trattino senza spazio prima
+    "United States - Atlanta, Georgia",
+    "United States -Atlanta, Georgia",   # trattino senza spazio dopo
+    "United States – Atlanta, Georgia",  # en-dash
+    "United States — Atlanta, Georgia",  # em-dash
+    "Atlanta, Georgia, United States",   # gerarchia classica
+    "Atlanta, Georgia, USA",
+])
+def test_giro4b_1_dash_e_token_ambiguo_dentro_paese_nominato(loc):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db="US")
+        assert geo["country"] == "US"
+        assert geo["state"] == "Georgia"
+        assert geo["city"] == "Atlanta"
+    finally:
+        configura_snapshot(None)
+
+
+# …ma il trattino DENTRO la parola non divide: «Wilkes-Barre» resta un nome.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4b_1_trattino_interno_non_divide():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4("Wilkes-Barre, PA", None, db=None)
+        assert geo["country"] == "US"
+        assert geo["state"] == "Pennsylvania"
+        assert geo["city"] == "Wilkes-Barre"
+    finally:
+        configura_snapshot(None)
+
+
+# Classe 2: «CAP Città» in un segmento (ES/IT/DE/FR/NL…) — togli il CAP,
+# risolvi la citta'; MAI gli US di default dagli articoli «de»/«la» (codici
+# admin1 di Delaware/Louisiana negli indirizzi spagnoli/italiani).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso_cc,atteso_citta", [
+    ("Carrer de la Llacuna 161, 08018 Barcelona", "ES", "Barcelona"),
+    ("10117 Berlin", "DE", "Berlin"),
+    ("00184 Roma", "IT", "Rome"),
+    ("69002 Lyon", "FR", "Lyon"),
+])
+def test_giro4b_2_cap_prima_della_citta(loc, atteso_cc, atteso_citta):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db=None)
+        assert geo["country"] == atteso_cc
+        assert geo["city"] == atteso_citta
+    finally:
+        configura_snapshot(None)
+
+
+# Classe 3: prefisso gerarchico «US NM …» (con spazi) o «US-NM-…» fissa paese
+# e stato: i token successivi (indirizzo, «W. Bender» = municipio MD) non
+# possono cambiare paese.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso_stato", [
+    ("US NM Hobbs 1507 W. Bender", "New Mexico"),
+    ("US-NM-Hobbs", "New Mexico"),
+    ("US NM Hobbs", "New Mexico"),
+    ("US-NC-Bolivia", "North Carolina"),
+])
+def test_giro4b_3_prefisso_gerarchico_fissa_paese_e_stato(loc, atteso_stato):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db="US")
+        assert geo["country"] == "US"
+        assert geo["state"] == atteso_stato
+    finally:
+        configura_snapshot(None)
+
+
+# Classe 4: mai l'omonimo piu' popoloso di UN solo token quando l'altro token
+# a pari livello non esiste in quel paese («Lavaux - Oron»: Oron NG non vince
+# su Lavaux, distretto CH — non verificabile -> non risolto, il paese storico
+# non si azzera).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4b_4_mai_dominante_su_token_unico():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4("Lavaux - Oron", None, db="DE")
+        assert geo["country"] == "DE"      # il paese non si azzera mai
+        assert geo["city"] is None
+        assert geo["geo_status"] != "resolved" or geo["city"] is None
+        libero = _geo_feed4("Lavaux - Oron", None, db=None)
+        assert libero["country"] is None   # fail-closed, mai NG
+    finally:
+        configura_snapshot(None)
+
+
+# Classe 5: lista con «/» — tutti i token devono avere un candidato nello
+# stesso paese, altrimenti non risolto; MAI il paese dell'ultimo token.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc", [
+    "Chaguanas/ Caroni/ Freeport",   # TT + TT + BS -> mai BS
+    "Seoul/Bangkok",                 # KR + TH -> non risolto
+])
+def test_giro4b_5_lista_mista_mai_paese_ultimo_token(loc):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db="TT")
+        assert geo["country"] == "TT"      # il paese non si azzera mai
+        assert geo["city"] is None
+        libero = _geo_feed4(loc, None, db=None)
+        assert libero["country"] is None   # fail-closed
+    finally:
+        configura_snapshot(None)
+
+
+# …e la lista TUTTA nello stesso paese continua a valere (controllo).
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4b_5_lista_mono_paese_vale():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4("Leipzig / Schkeuditz / Halle (Saale)", None, db=None)
+        assert geo["country"] == "DE"
+        assert geo["city"] == "Leipzig"
+    finally:
+        configura_snapshot(None)
+
+
+# ═══ Conferme chieste da Giuseppe (report: CONFERMATO + prova) ═══
+
+# (a) Liste multi-citta': per OGNI token con candidati, il candidato deve
+# esistere nel paese del feed; se tutti si' -> paese del feed, citta' NULL,
+# nessun conflitto. Token senza candidati (Thuis) sono neutrali.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4b_conferma_a_liste_multi_citta():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        for loc, feed in (("Leipzig, Chemnitz, Dresden, Halle", "DE"),
+                          ("Hilversum - Zeewolde - Thuis", "NL"),
+                          ("Naumburg/Laucha", "DE"),
+                          ("Düsseldorf, Munich, Frankfurt", "DE")):
+            geo = _geo_feed4(loc, feed, db="ZZ")
+            assert geo["country"] == feed, loc
+            assert geo["city"] is None, loc
+            assert geo["motivo_salto"] is None, loc
+            assert geo["conflitto"] is False, loc
+        # lista MISTA (Paris candidata solo FR): conflitto, non il feed
+        mista = _geo_feed4("Leipzig, Chemnitz, Paris", "DE", db="ZZ")
+        assert mista["country"] is None
+        assert mista["motivo_salto"] == "conflitto_feed"
+    finally:
+        configura_snapshot(None)
+
+
+# (b) L'ordine di precedenza documentato nel docstring di geonames.py:
+#  1. rumore/parentesi; 2. nomi di paese pieni prima delle citta';
+#  3. boomerang inverso; 4. prefissi DOM-TOM PRIMA della regola FR;
+#  5. vincolo stato/regione del feed.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+def test_giro4b_conferma_b_precedenza_documentata():
+    from nivult.ats import geonames as _gn
+    doc = _gn.__doc__
+    assert "ORDINE DI PRECEDENZA" in doc
+    for voce in ("parentesi", "nomi di paese", "boomerang", "DOM-TOM",
+                 "vincolo stato/regione del feed"):
+        assert voce in doc
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        # 1. rumore/parentesi: la sigla fra parentesi e' provincia, mai ISO
+        geo = _geo_feed4("Castrezzato (BS)", None, db="IT")
+        assert geo["country"] == "IT"
+        # 2. nome di paese pieno prima della tabella citta'
+        geo = _geo_feed4("Remote - Australia: Select locations", None, db="AU")
+        assert geo["country"] == "AU"
+        # 3. boomerang inverso: MA e' Massachusetts, mai il Marocco
+        geo = _geo_feed4("Boston Massachusetts United States of", "MA", db="US")
+        assert geo["country"] == "US"
+        geo = _geo_feed4("Wareham, MA", None, db=None)
+        assert (geo["country"], geo["state"]) == ("US", "Massachusetts")
+        # 4. DOM-TOM (anche i nuovi 975/977/978/986/987/988) prima della FR
+        for loc, atteso_cc, atteso_citta in (
+                ("974 - Saint-Leu", "RE", "Saint-Leu"),
+                ("972 - Sainte-Luce", "MQ", "Sainte-Luce"),
+                ("98701 Papeete", "PF", "Papeete"),
+                ("98801 Nouméa", "NC", "Nouméa"),
+                ("97500 Saint-Pierre", "PM", "Saint-Pierre")):
+            geo = _geo_feed4(loc, None, db=None)
+            assert geo["country"] == atteso_cc, loc
+            assert geo["city"] == atteso_citta, loc
+        # CAP tedesco omografico 977xx: NON va nel DOM-TOM
+        geo = _geo_feed4("97762 Hammelburg", None, db=None)
+        assert geo["country"] == "DE"
+        # 5. vincolo stato/regione del feed
+        geo = _geo_feed4("Dundee", "US", "OH", db="US")
+        assert (geo["country"], geo["state"]) == ("US", "Ohio")
+    finally:
+        configura_snapshot(None)

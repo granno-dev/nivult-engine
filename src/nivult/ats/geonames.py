@@ -11,6 +11,22 @@ Kosovo: GeoNames usa ISO2 ``XK``, ma l'elenco ``iso_paesi`` del database
 Nivult non lo comprende. Per coerenza l'import lo ESCLUDE per default, righe
 country/admin/citta' e alias compresi. ``kosovo="includi"`` abilita
 esplicitamente il supporto; ``kosovo="escludi"`` e' l'unica altra policy.
+
+ORDINE DI PRECEDENZA dei segnali (documentato in questo unico punto;
+chiesto da Giuseppe, giro 4b 16/12 — il test
+``test_giro4b_precedenza_documentata`` lo aggancia nell'ordine):
+  1. token rumore/parentesi: «Castrezzato (BS)» (sigla fra parentesi =
+     provincia, mai paese ISO), «St»/«Street», «, Norfolk» come contea GB;
+  2. nomi di paese PIENI prima della tabella citta': «Remote - Australia»
+     non finisce a Cuba sulla micro-localita' «Australia»;
+  3. boomerang inverso: «Massachusetts» -> sigla MA -> mai il Marocco;
+     «Wareham, MA» e' US Massachusetts anche senza la citta' nello snapshot;
+  4. prefissi DOM-TOM: 971-976 (GP/MQ/GF/RE/YT), 975 PM, 977 BL, 978 MF,
+     986 WF, 987 PF, 988 NC — anche come CAP a 5 cifre (98701 Papeete) —
+     PRIMA della regola dipartimento/CAP FR;
+  5. vincolo stato/regione del feed: «Dundee» feed US/OH e' Ohio, mai la
+     Florida dall'omonima dominante.
+Dopo i segnali, le omonimie restano fail-closed (soglia 10x invariata).
 """
 from __future__ import annotations
 
@@ -427,7 +443,14 @@ _DIPARTIMENTI_FR = frozenset(
 # Dipartimenti d'oltremare 971-976: il comune va cercato nel territorio ISO
 # proprio (GP/MQ/GF/RE/YT), mai nella Francia metropolitana (campione 4):
 # «974 - Saint-Leu» e' Saint-Leu de La Reunion, non il comune della Saone.
-_OLTREMARE_FR = {"971": "GP", "972": "MQ", "973": "GF", "974": "RE", "976": "YT"}
+# Altri territori francesi con CAP/prefisso propri (giro 4b, conferma b4):
+# 975 PM (Saint-Pierre e Miquelon), 977 BL (Saint-Barthélemy),
+# 978 MF (Saint-Martin), 986 WF (Wallis e Futuna), 987 PF (Polinesia),
+# 988 NC (Nuova Caledonia) — tutti PRIMA della regola dipartimento/CAP FR.
+_OLTREMARE_FR = {"971": "GP", "972": "MQ", "973": "GF", "974": "RE",
+                 "975": "PM", "976": "YT", "977": "BL", "978": "MF",
+                 "986": "WF", "987": "PF", "988": "NC"}
+_CAP_DOMTOM = re.compile(r"\b(97[1-6]|975|977|978|98[678])\d{2}\b")
 # Parole comuni che NON sono mai sigle di suddivisione: «St»/«St.»/«ST» e'
 # «Saint» o «Street», mai uno stato/provincia (Streymoy FO rubava il verdetto
 # su «St James Hospital» e «2310 N 1ST ST», campione 4, 15/12).
@@ -448,7 +471,15 @@ _VIA_INDICATORI = frozenset({
     "drive", "suite", "ste", "unit", "building", "garage", "plaza", "floor",
     "highway", "hwy", "terrace", "court", "postbox",
 })
-_ATS_GERARCHIA = re.compile(r"^\s*([A-Za-z]{2,3})-([A-Za-z]{2,3})-(.+?)\s*$")
+# Direzioni e qualificatori di quartiere/di sede: non sono toponimi e non
+# fanno scattare la guardia «un solo token con compagno inspiegato» (classe 4).
+_QUALIFICATORI = frozenset({
+    "north", "south", "east", "west", "nord", "sud", "est", "ovest",
+    "central", "centre", "center", "downtown", "midtown", "uptown",
+    "branch", "aeroporto", "airport", "afb", "base", "hills", "hill",
+    "corporate", "main", "tower", "towers", "offices", "headquarters",
+})
+_ATS_GERARCHIA = re.compile(r"^\s*([A-Za-z]{2,3})[-\s]([A-Z]{2,3})[-\s](.+?)\s*$")
 _ATS_STATO_CITTA = re.compile(r"^\s*([A-Z]{2})\s+-\s+(.+?)\s*$")
 _ATS_DIPARTIMENTO = re.compile(r"^\s*(\d{2,3})\s*-\s*(.+?)\s*$")
 
@@ -662,7 +693,12 @@ class GeoNamesResolver:
         chiave = _chiave(testo)
         if not chiave or chiave in _PAROLE_NO_STATO:
             return []
-        chiave_cache = (chiave, country, da_codice)
+        # Chiave di cache sul testo GREZZO, non sulla chiave normalizzata:
+        # «No» e «No.» hanno la stessa chiave ('no') ma risolvono diverso
+        # (il fallback admin1 scatta solo su token alfanumerici puri): con
+        # la chiave normalizzata l'ordine di arrivo avvelenava la cache
+        # (non-determinismo riprodotto sul ricalcolo giro4b, 16/12).
+        chiave_cache = (testo, country, da_codice)
         if chiave_cache in self._cache_stati:
             return self._cache_stati[chiave_cache]
         conn = self._connection()
@@ -878,8 +914,25 @@ class GeoNamesResolver:
 
     def _prefissi_ats(self, testo: str):
         """Prefissi gerarchici dei feed ATS, PRIMA di ogni altra regola (G1):
-        «US-NY-Jamaica», «Canada-British Columbia», «MD - Olney», «GA - Canton»,
+        «US-NY-Jamaica», «US NM Hobbs …» (anche con spazi, giro 4b),
+        «Canada-British Columbia», «MD - Olney», «GA - Canton»,
         «86 - Migne Auxances». Ogni forma e' adottata solo con validazione."""
+        m_cap = _CAP_DOMTOM.search(testo)
+        if m_cap:
+            # CAP di un territorio d'oltremare francese (98701 Papeete,
+            # 98800 Nouméa, 97500 Saint-Pierre): il comune si risolve in
+            # QUEL territorio, mai nella Francia metropolitana (conferma
+            # b4 — PRIMA della regola dipartimento/CAP FR). Adottato solo
+            # se il comune esiste davvero nel territorio: i CAP a 5 cifre
+            # non sono unici (97762 e' Hammelburg DE, non Saint-Barth).
+            cc_dom = _OLTREMARE_FR[m_cap.group(1)]
+            resto = (testo[:m_cap.start()] + " " + testo[m_cap.end():])
+            comune = resto.strip(" ,-–—")
+            citta_row = self._citta(comune, cc_dom, None)
+            if citta_row is None and comune.split():
+                citta_row = self._citta(comune.split()[-1], cc_dom, None)
+            if citta_row is not None:
+                return self._paese(cc_dom), None, citta_row
         m = _ATS_GERARCHIA.match(testo)
         if m:
             if re.search(r"[|/;]", m.group(3)):
@@ -1079,6 +1132,17 @@ class GeoNamesResolver:
         # località non risolvibile da sola
         if len(segmenti) == 1 and _chiave(segmenti[0]) in _DESCRITTORI_AREA:
             return self._unresolved(remote_scope), "non_risolto", "conflitto_feed"
+        if len(segmenti) >= 3:
+            # Conferma a (giro 4b): lista multi-citta' — il paese del feed
+            # vale solo se OGNI token con candidati li ha nel paese del feed
+            # («Leipzig, Chemnitz, Dresden, Halle» DE -> DE). Un token con
+            # candidati solo altrove («Leipzig, Chemnitz, Paris») rende la
+            # lista mista: conflitto, mai il paese del feed di default.
+            for s in segmenti:
+                righe = self._citta_righe(s, None, None)
+                if righe and all(r["country"] != feed_cc for r in righe):
+                    return (self._unresolved(remote_scope), "non_risolto",
+                            "conflitto_feed")
         cand = segmenti[0] if segmenti else None
         if cand is not None:
             if stato_row is not None and (
@@ -1157,7 +1221,14 @@ class GeoNamesResolver:
         """Segmenti piu' l'insieme delle chiavi dei token racchiusi in
         parentesi: «(BS)» dopo un comune e' una provincia/cantone/Land, mai
         un paese ISO (campione 4) — serve a non far risalire la sigla al
-        Bahamas/… quando la coppia (citta', sigla) non si verifica."""
+        Bahamas/… quando la coppia (citta', sigla) non si verifica.
+
+        Separatori (giro 4b): virgole/simili ovunque; en/em-dash «–» «—»
+        ovunque (non esistono dentro le parole); trattino «-» solo se tocca
+        uno spazio (« - », «- », « -»: «United States- Atlanta» si divide,
+        «Wilkes-Barre» no). Da ogni segmento si toglie il CAP in coda e —
+        classe 2, «Carrer de la Llacuna 161, 08018 Barcelona» — il CAP in
+        testa: il CAP non e' mai prova di un paese."""
         out: list[str] = []
         parentesi: set[str] = set()
         for grp in re.findall(r"\(([^()]*)\)", testo):
@@ -1165,11 +1236,13 @@ class GeoNamesResolver:
                 k = _chiave(w)
                 if k:
                     parentesi.add(k)
-        for p in re.split(r"[,/|():;]+|\s+[-–—]\s+", testo):
+        for p in re.split(r"[,/|():;]+|\s*[–—]\s*|(?:\s+-\s*|\s*-\s+)", testo):
             p = re.sub(
                 r"(?:\s+\d{3,10}(?:-\d{3,4})?|"
                 r"\s+[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z][A-Z\d])$", "",
                 p.strip(" \t-–—"))
+            p = re.sub(r"^(?:\d{4}\s?[A-Z]{2}|\d{3,10}(?:-\d{3,4})?|"
+                       r"[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z][A-Z\d])(?:\s+|$)", "", p)
             if not p or p.isdigit() or len(p) == 1:
                 continue
             if _PLACEHOLDER.fullmatch(p) or _CAP.fullmatch(p):
@@ -1450,7 +1523,11 @@ class GeoNamesResolver:
         viste: set[str] = set()
         for cand in candidati_citta:
             for w in cand.split():
-                if _CODICE_BREVE.fullmatch(w) and w not in viste:
+                # Solo sigle MAIUSCOLE: «de»/«la» degli indirizzi spagnoli/
+                # italiani («Carrer de la Llacuna») sono anche i codici
+                # admin1 di Delaware/Louisiana e fabricavano gli US di
+                # default (classe 2, giro 4b).
+                if _CODICE_BREVE.fullmatch(w) and w == w.upper() and w not in viste:
                     viste.add(w)
                     # Solo admin1 «nativi» GeoNames (non la mappa ISO 3166-2):
                     # «AL» e' nativo Alabama US e Aileu TL ma non Alessandria IT.
@@ -1552,15 +1629,47 @@ class GeoNamesResolver:
         if paese is not None:
             return self._finisci(paese, None, None, [resto] if resto else [], None, remote_scope)
         stato, resto = self._stacca(parte, self._stato)
-        if stato is not None:
+        if stato is not None and not self._resto_via_like(resto):
             return self._finisci(self._paese(stato["country"]), stato, None,
                                  [resto] if resto else [], None, remote_scope)
         return self._unresolved(remote_scope), "non_risolto"
 
+    @staticmethod
+    def _resto_via_like(resto: str) -> bool:
+        """Il resto dopo aver staccato uno stato sembra un indirizzo (cifre o
+        indicatori di via): «CHIN SWEE ROAD» non e' Chin State MM — uno stato
+        staccato da una via e' un falso positivo (giro 4b)."""
+        parole = (resto or "").split()
+        return any(any(ch.isdigit() for ch in p) or p.casefold() in _VIA_INDICATORI
+                   for p in parole)
+
+    def _token_spiegato(self, token: str) -> bool:
+        """Un token che accompagna la citta' candidata e' «spiegato» (rumore
+        d'indirizzo/qualificatore, non un secondo toponimo) quando porta
+        cifre (civici/CAP), indicatori di via, sigle di stato/provincia,
+        nomi di paese o direzioni/qualificatori (North, Downtown, …)."""
+        for p in token.split():
+            pl = p.casefold()
+            if any(ch.isdigit() for ch in p):
+                return True
+            if (pl in _VIA_INDICATORI or pl in _RUMORE_STATO
+                    or pl in _PAROLE_NO_STATO or pl in _QUALIFICATORI):
+                return True
+            if len(p) <= 3 and p.isalpha() \
+                    and (p.isupper() or self._suddivisioni_da_codice(p.upper())):
+                # 2-3 lettere maiuscole = forma di codice ISO/ISO3: «HUN»,
+                # «FRA», «IND» nei prefissi «XXX - Citta'» non sono peer
+                # (l'iso3 alpha non risolve qui: lo snapshot ha iso3 numerico).
+                return True
+            if self._paese(p) is not None or pl in _SPECIALI_PAESI:
+                return True
+        return False
+
     def _multi(self, segs: list[str], paese_row: sqlite3.Row | None,
                stato_row: sqlite3.Row | None, city: str | None,
                remote_scope: str | None,
-               parentesi: set[str] | None = None) -> tuple[GeoResult, str]:
+               parentesi: set[str] | None = None,
+               testo: str | None = None) -> tuple[GeoResult, str]:
         restanti = list(segs)
         citta_row = None
         stato_esplicito = False
@@ -1613,6 +1722,24 @@ class GeoNamesResolver:
                             break
                     if paese is None and len(stati) == 1:
                         st = stati[0]
+                        if (prec is not None and stato_row is None
+                                and testo
+                                and re.search(r"(?:\s[-–—]|[–—]\s|/)", testo)
+                                and self._citta(prec, st["country"], st) is None
+                                and any(self._citta_righe(s, None, None)
+                                        and all(r["country"] != st["country"]
+                                                for r in self._citta_righe(s, None, None))
+                                        and not (_CODICE_BREVE.fullmatch(s) and s.isupper())
+                                        for s in segs[:i])):
+                            # Classe 5 (giro 4b): in una lista di 3+ token con
+                            # «/» o «-», un admin1 finale non sposta il paese
+                            # quando i token precedenti hanno candidati citta'
+                            # in ALTRI paesi («Chaguanas/ Caroni/ Freeport»:
+                            # Freeport e' admin1 delle BS, ma la lista e'
+                            # mista -> non risolto, mai il paese dell'ultimo
+                            # token). Committato solo se il predecessore e'
+                            # una citta' di QUEL territorio.
+                            continue
                         paese_row = self._paese(st["country"])
                         stato_row = st
                         stato_esplicito = True
@@ -1658,6 +1785,58 @@ class GeoNamesResolver:
                                 restanti = restanti[:j]
                             else:
                                 restanti = restanti[:-1]
+        if (paese_row is None and stato_row is None and citta_row is None
+                and len(segs) >= 2):
+            # Classi 4-5 (giro 4b): i token dei segmenti liberi portano
+            # «rivendicazioni» (paesi dove esiste una citta' con quel nome).
+            rivendicazioni = {s: {r["country"] for r in self._citta_righe(s, None, None)}
+                              for s in segs
+                              if not (_CODICE_BREVE.fullmatch(s) and s.isupper())}
+            rivendicazioni = {s: cc for s, cc in rivendicazioni.items() if cc}
+            if len(rivendicazioni) > 1:
+                # Lista con candidati in paesi diversi: non risolto — mai
+                # il paese dell'ultimo token. Eccezione gerarchica: un token
+                # che e' anche ADMIN1 del paese del candidato principale
+                # («Montego Bay, St. James»: St. James e' parrocchia JM) e'
+                # un qualificatore, non un peer — la coppia vale.
+                comuni = set.intersection(*rivendicazioni.values())
+                if not comuni:
+                    xs = next(iter(rivendicazioni.values()))
+                    compatibile = all(
+                        (cc & xs)
+                        or any(s["country"] in xs for s in self._stati(tok, None))
+                        for tok, cc in rivendicazioni.items())
+                    if not compatibile:
+                        return self._unresolved(remote_scope), "non_risolto"
+            elif (len(rivendicazioni) == 1 and testo
+                    and re.search(r"(?:\s[-–—]|[–—]\s|/)", testo)):
+                # Un SOLO token con candidati e compagni a pari livello non
+                # spiegati: «Lavaux - Oron» non e' Oron NG (la citta'
+                # dominante di un solo token non vince quando l'altro token
+                # non esiste in quel paese). Korinthos, … resta GR: testo
+                # con sole virgole = gerarchia (citta', regione, paese).
+                # Il separatore deve avere uno spazio accanto: il «-» di
+                # «Mercedes-Benz» non e' un separatore di peer.
+                unico = next(iter(rivendicazioni))
+                if any(s != unico and not self._token_spiegato(s) for s in segs):
+                    return self._unresolved(remote_scope), "non_risolto"
+        if (paese_row is None and stato_row is None and citta_row is None
+                and testo and any(ch.isdigit() for ch in testo)
+                and self._sembra_indirizzo(testo, segs)):
+            # Classe 2 (giro 4b): indirizzo con citta' finale esplicita —
+            # «Carrer de la Llacuna 161, 08018 Barcelona»: il CAP e' gia'
+            # stato tolto dai segmenti, l'ultimo segmento con candidati e'
+            # la citta' dell'indirizzo (la piu' popolosa: geografia legacy).
+            # Servono cifre nel testo: «North Hollywood: Laurel Canyon
+            # Blvd/Sylva» non e' un indirizzo, e' area+via.
+            for seg in reversed(segs):
+                # segmento-sigla («IL») mai una citta': esiste «Il» KE
+                if _CODICE_BREVE.fullmatch(seg) and seg == seg.upper():
+                    continue
+                righe = self._citta_righe(seg, None, None)
+                if righe:
+                    citta_row = righe[0]
+                    break
         return self._finisci(paese_row, stato_row, citta_row, restanti, city,
                              remote_scope, stato_esplicito=stato_esplicito)
 
@@ -1791,6 +1970,27 @@ class GeoNamesResolver:
                     r, _e = self._finisci(ats[0], ats[1], ats[2], [], city,
                                           remote_scope, stato_esplicito=True)
                     return r, "prefisso_ats"
+                # CAP in testa al segmento singolo («10117 Berlin»): il CAP
+                # non e' mai prova di paese, ma la citta' che segue risolve
+                # con la soglia di dominanza come in un indirizzo (classe 2).
+                m_cap = re.match(
+                    r"^\s*(?:\d{3,10}(?:-\d{3,4})?|"
+                    r"[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z][A-Z\d])\s+(.+?)\s*$", testo)
+                if m_cap:
+                    cap_citta = m_cap.group(1)
+                    univoca = None
+                    if not (_CODICE_BREVE.fullmatch(cap_citta)
+                            and cap_citta == cap_citta.upper()):
+                        univoca, _motivo_u = self._citta_univoca(cap_citta)
+                        if univoca is None and self._sembra_indirizzo(testo, segmenti):
+                            righe = self._citta_righe(cap_citta, None, None)
+                            if righe:
+                                univoca = righe[0]
+                    if univoca is not None:
+                        r, _e = self._finisci(self._paese(univoca["country"]),
+                                              None, univoca, [], city,
+                                              remote_scope)
+                        return r, "citta"
                 return self._singolo(segmenti[0], remote_scope, parentesi)
             # Prefissi ATS gerarchici anche a piu' segmenti («Canada-British
             # Columbia», «86 - Migne Auxances»), prima delle altre regole e
@@ -1815,7 +2015,7 @@ class GeoNamesResolver:
                     esito = replace(esito, motivo_salto=salto)
                 return esito, evidenza
             esito, evidenza = self._multi(segmenti, paese_row, stato_row, city,
-                                          remote_scope, parentesi)
+                                          remote_scope, parentesi, testo=testo)
             if evidenza == "citta":
                 evidenza = "suddivisione" if stato_row is not None or len(segmenti) > 1 else "citta"
             return esito, evidenza

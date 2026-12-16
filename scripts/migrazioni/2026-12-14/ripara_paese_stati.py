@@ -67,6 +67,16 @@ cursore su file per riprendere, audit ON CONFLICT per idempotenza.
 job_id, regola, location, paese_raw, stato_raw, prev/new country/state/city:
 dal prossimo dry-run i campioni a mano si pescano da li' senza rileggere il DB
 (giro 4, 15/12).
+
+Giro 4b (16/12 notte):
+  --solo-chiavi FILE[.gz] limita dry-run/scrittura ai job_id elencati (uno
+    per riga, '#' commento): scrittura incrementale del sottoinsieme sicuro.
+  Concorrenza per campo a scrittura: l'UPDATE di ats_jobs vale solo se
+    country/city/location sono IS NOT DISTINCT FROM i valori letti nel
+    lotto; offerte_dettagli viene aggiornato con la stessa guardia su
+    state/postal_code/latitude/longitude/geo_da (UPDATE, e INSERT solo se
+    la riga mancava). Righe cambiate nel frattempo: saltate e contate in
+    saltate_concorrenza — niente audit, niente sovrascrittura.
 """
 from __future__ import annotations
 
@@ -211,19 +221,34 @@ UPDATE ats_jobs
  WHERE id = %(job_id)s
    AND country IS NOT DISTINCT FROM %(prev_country)s
    AND city IS NOT DISTINCT FROM %(prev_city)s
+   AND location IS NOT DISTINCT FROM %(prev_location)s
 """
 
-SQL_UPSERT_DETTAGLIO = """
+# Concorrenza per campo (giro 4b): l'upsert aggiorna solo se le colonne geo
+# del dettaglio sono ancora quelle lette nel dry-run/lotto; una riga cambiata
+# nel frattempo da un altro scrittore non viene toccata (rowcount 0 -> la
+# INSERT ON CONFLICT non fa nulla e la riga viene contata come saltata).
+SQL_UPDATE_DETTAGLIO = """
+UPDATE offerte_dettagli
+   SET state = %(new_state)s,
+       postal_code = %(new_postal_code)s,
+       latitude = %(new_latitude)s,
+       longitude = %(new_longitude)s,
+       geo_da = %(new_geo_da)s,
+       calcolato_at = now()
+ WHERE job_id = %(job_id)s
+   AND state IS NOT DISTINCT FROM %(prev_state)s
+   AND postal_code IS NOT DISTINCT FROM %(prev_postal_code)s
+   AND latitude IS NOT DISTINCT FROM %(prev_latitude)s
+   AND longitude IS NOT DISTINCT FROM %(prev_longitude)s
+   AND geo_da IS NOT DISTINCT FROM %(prev_geo_da)s
+"""
+
+SQL_INSERT_DETTAGLIO = """
 INSERT INTO offerte_dettagli (job_id, state, postal_code, latitude, longitude, geo_da, calcolato_at)
 VALUES (%(job_id)s, %(new_state)s, %(new_postal_code)s, %(new_latitude)s,
         %(new_longitude)s, %(new_geo_da)s, now())
-ON CONFLICT (job_id) DO UPDATE SET
-    state = EXCLUDED.state,
-    postal_code = EXCLUDED.postal_code,
-    latitude = EXCLUDED.latitude,
-    longitude = EXCLUDED.longitude,
-    geo_da = EXCLUDED.geo_da,
-    calcolato_at = now()
+ON CONFLICT (job_id) DO NOTHING
 """
 
 SQL_ROLLBACK_JOB = f"""
@@ -403,6 +428,7 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
         "regola": regola,
         "prev_country": vecchio_db,
         "prev_city": riga.get("city"),
+        "prev_location": riga.get("location"),
         "prev_geoname_id": riga.get("geoname_id"),
         "prev_geo_status": riga.get("geo_status"),
         "prev_geo_snapshot_version": riga.get("geo_snapshot_version"),
@@ -650,6 +676,16 @@ def _riepilogo_aziende_e_ponte(conn, job_ids: list[str]) -> dict:
     }
 
 
+def carica_solo_chiavi(percorso: str) -> set[str]:
+    """``--solo-chiavi``: job_id ammessi (uno per riga, ``#`` = commento);
+    accetta anche file ``.gz``. Serve per la scrittura incrementale del
+    sottoinsieme sicuro senza riscansionare tutto."""
+    apri = gzip.open if percorso.endswith(".gz") else open
+    with apri(percorso, "rt", encoding="utf-8") as f:
+        return {riga.strip() for riga in f
+                if riga.strip() and not riga.lstrip().startswith("#")}
+
+
 def serve_raw_check(pid: str, loc: str | None, old_country: str | None) -> bool:
     """Filtro senza raw: cambio paese, oppure localita' non univoca (vuota,
     remota, segnaposto, singolo segmento o citta' omonima) su feed con paese
@@ -695,7 +731,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            cursore: str = CURSORE_DEFAULT, limite: int | None = None,
            ripristina_marcatori: bool = True,
            max_wal_slot_gb: float = 8.0,
-           salva_righe: str | None = None) -> dict:
+           salva_righe: str | None = None,
+           solo_chiavi: set[str] | None = None) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
     if salva_righe and conferma:
@@ -774,6 +811,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             st["viste"] += len(righe)
             cand_ids = []
             for jid, pid, loc, _city, old_country in righe:
+                if solo_chiavi is not None and str(jid) not in solo_chiavi:
+                    continue
                 if serve_raw_check(pid, loc, old_country):
                     cand_ids.append(str(jid))
             st["candidate_da_raw"] += len(cand_ids)
@@ -827,13 +866,23 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             scrivibili = [p for p in preparati if p["job_id"] in sbloccate]
                             st["saltate_lock"] += len(preparati) - len(scrivibili)
                             for p in scrivibili:
+                                # Concorrenza per campo (giro 4b): l'UPDATE
+                                # vale solo se country/city/location sono
+                                # ancora quelli letti; una riga toccata da
+                                # un altro scrittore dopo la lettura non e'
+                                # sovrascritta e non entra nell'audit.
+                                aggiornate = conn.execute(SQL_UPDATE_JOB, p).rowcount
+                                if aggiornate == 0:
+                                    st["saltate_concorrenza"] += 1
+                                    continue
                                 conn.execute(SQL_INSERT_AUDIT, p)
-                                conn.execute(SQL_UPDATE_JOB, p)
                                 if ripristina_marcatori:
                                     st["marcatori_ripristinati"] += conn.execute(
                                         SQL_RIPRISTINA_MARCATORI, p).rowcount
                                 if p["prev_detail_exists"] or p["new_geo_status"] == "resolved":
-                                    conn.execute(SQL_UPSERT_DETTAGLIO, p)
+                                    toccate = conn.execute(SQL_UPDATE_DETTAGLIO, p).rowcount
+                                    if toccate == 0:
+                                        conn.execute(SQL_INSERT_DETTAGLIO, p)
                         break
                     except psycopg.errors.DeadlockDetected:
                         time.sleep(1 + 2 * tentativo)
@@ -969,17 +1018,22 @@ def main(argv=None) -> int:
                          "fascia A (job_id, regola, location, paese_raw, "
                          "stato_raw, prev/new country/state/city) così i "
                          "campioni si pescano senza rileggere il DB")
+    ap.add_argument("--solo-chiavi", metavar="FILE[.gz]", default=None,
+                    help="limita dry-run/scrittura ai job_id elencati (uno per "
+                         "riga, '#' = commento): scrittura incrementale del "
+                         "sottoinsieme sicuro")
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
     if not nella_finestra(dt.datetime.now(dt.UTC), args.finestra):
         raise SystemExit(f"Fuori finestra oraria UTC configurata ({args.finestra})")
+    solo = carica_solo_chiavi(args.solo_chiavi) if args.solo_chiavi else None
     out = ripara(_dsn_ats(), lotto=args.lotto, conferma=args.conferma,
                  annulla=args.annulla, pausa_ms=args.pausa_ms, finestra=args.finestra,
                  cursore=args.cursore, limite=args.limite,
                  ripristina_marcatori=args.ripristina_marcatori,
                  max_wal_slot_gb=args.max_wal_slot_gb,
-                 salva_righe=args.salva_righe)
+                 salva_righe=args.salva_righe, solo_chiavi=solo)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 
