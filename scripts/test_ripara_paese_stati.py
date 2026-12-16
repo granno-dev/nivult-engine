@@ -531,3 +531,52 @@ def test_giro5_salva_varianti_cattura_fascia_a_invariato_e_no_raw(tmp_path, monk
     assert no_raw[0]["location"] == "Detmold"
     assert no_raw[0]["n"] == 1
     assert no_raw[0]["sf_c"] == "DE"
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_giro5_geo_precalcolata_e_cache_serve_equivalenti(monkeypatch):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        riga = _riga(location="München, DE", country="US")
+        geo = ripara_mod.geografia_pubblica(
+            riga["location"], riga["country"], riga["state"], riga["city"], raw=riga["raw"])
+        assert ripara_mod.valuta_fascia_a(riga, None) == ripara_mod.valuta_fascia_a(riga, None, _geo=geo)
+
+        chiamate = []
+        originale = ripara_mod.serve_raw_check
+
+        def spia(pid, loc, old):
+            chiamate.append((pid in ripara_mod.PID_CON_RAW, loc, old))
+            return originale(pid, loc, old)
+
+        monkeypatch.setattr(ripara_mod, "serve_raw_check", spia)
+        lotti = [[("11111111-1111-1111-1111-111111111111", "bamboohr", "München, DE", None, "US")
+                  for _ in range(1000)] for _ in range(3)]
+        lotti.append([])
+
+        class _Conn:
+            def execute(self, sql, params=None):
+                if "SET " in sql:
+                    return _Righe([])
+                if "FROM ats_jobs j\n WHERE j.expired_at IS NULL\n   AND j.id >" in sql:
+                    return _Righe(lotti.pop(0))
+                if "WHERE j.id = ANY(%s::uuid[])" in sql:
+                    return _Righe([])
+                if "to_regclass" in sql:
+                    return _Righe([(None,)])
+                raise AssertionError(sql[:80])
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(ripara_mod.psycopg, "connect", lambda *a, **k: _Conn())
+        monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+        monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                            lambda *a, **k: {"problemi": [], "slot": []})
+        monkeypatch.setattr(ripara_mod, "_riepilogo_aziende_e_ponte", lambda *a: {})
+        monkeypatch.setattr(ripara_mod, "stima_wal_gb", lambda *a: {})
+        out = ripara_mod.ripara("postgresql://finto", limite=2500)
+        assert out["conteggi"]["viste"] == 3000
+        assert chiamate == [(True, "München, DE", "US")]
+    finally:
+        configura_snapshot(None)

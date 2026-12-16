@@ -321,13 +321,16 @@ def nella_finestra(adesso: dt.datetime, finestra: str) -> bool:
 
 
 def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
-                    contatori: Counter | None = None) -> dict | None:
+                    contatori: Counter | None = None, *,
+                    _geo: dict | None = None) -> dict | None:
     """Ricalcola la riga e decide se c'e' prova diretta (fascia A).
 
     Ritorna None se non c'e' prova diretta (fascia B: citta' singola senza
     country nel raw) o se il paese non cambierebbe, oppure se la riga va
     saltata e contata a parte (conflitto feed-vs-localita' D1, multi-paese D2,
     residuo micro-territorio D4.2) — il paese non si azzera mai.
+    ``_geo`` e' il risultato gia' calcolato di ``geografia_pubblica`` sugli
+    stessi argomenti (riuso del dry-run con --salva-varianti).
     """
     loc = riga.get("location")
     raw = riga.get("raw")
@@ -337,7 +340,8 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
     segmenti = GeoNamesResolver._segmenti(str(loc or "")) if loc else []
     vecchio_db = riga.get("country")
 
-    geo = geografia_pubblica(loc, vecchio_db, riga.get("state"), riga.get("city"), raw=raw)
+    geo = _geo if _geo is not None else geografia_pubblica(
+        loc, vecchio_db, riga.get("state"), riga.get("city"), raw=raw)
     motivo_salto = geo.get("motivo_salto")
     if motivo_salto:
         if contatori is not None:
@@ -758,6 +762,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         log.info("Righe di fascia A in dry-run -> %s", percorso)
     fh_varianti = None
     cache_sf: dict = {}
+    cache_serve: dict[tuple[bool, str | None, str | None], bool] = {}
     conteggio_no_raw: Counter = Counter()
     if salva_varianti:
         percorso_v = Path(salva_varianti)
@@ -824,7 +829,11 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             for jid, pid, loc, _city, old_country in righe:
                 if solo_chiavi is not None and str(jid) not in solo_chiavi:
                     continue
-                serve = serve_raw_check(pid, loc, old_country)
+                chiave_serve = (pid in PID_CON_RAW, loc, old_country)
+                serve = cache_serve.get(chiave_serve)
+                if serve is None:
+                    serve = serve_raw_check(pid, loc, old_country)
+                    cache_serve[chiave_serve] = serve
                 if fh_varianti is not None:
                     if loc not in cache_sf:
                         cache_sf[loc] = resolver.resolve_con_evidenza(loc)
@@ -838,13 +847,15 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 complete = conn.execute(SQL_RIGHE_PER_ID, (cand_ids,)).fetchall()
                 for t in complete:
                     riga = _riga_da_tuple(t)
-                    esito = valuta_fascia_a(riga, versione_snapshot, contatori=st)
+                    geo_eff = None
                     if fh_varianti is not None:
-                        rc_v, rs_v, _ = geo_dichiarata_raw(riga.get("raw"))
-                        res_sf, ev_sf = cache_sf[riga.get("location")]
                         geo_eff = geografia_pubblica(
                             riga.get("location"), riga.get("country"),
                             riga.get("state"), riga.get("city"), raw=riga.get("raw"))
+                    esito = valuta_fascia_a(riga, versione_snapshot, contatori=st, _geo=geo_eff)
+                    if fh_varianti is not None:
+                        rc_v, rs_v, _ = geo_dichiarata_raw(riga.get("raw"))
+                        res_sf, ev_sf = cache_sf[riga.get("location")]
                         fh_varianti.write(json.dumps({
                             "tipo": "candidato",
                             "job_id": str(riga["id"]),
