@@ -1582,14 +1582,14 @@ def demo_stats() -> dict:
             chiuse_oggi = v.get("chiuse_24h")
             cambiamenti = (None if nuove is None or chiuse_oggi is None
                            else nuove + chiuse_oggi)
-            return {"offerte": v["offerte"], "aziende": aziende_manifest,
-                    "paesi": v["paesi"],
-                    "piattaforme": v.get("piattaforme"),
-                    "nuove_24h": nuove,
-                    "cambiamenti_24h": cambiamenti,
-                    "chiuse_storico": v.get("chiuse_storico"),
-                    "copertura": m.get("coverage") or {},
-                    "copertura_aziende": m.get("coverage_aziende") or {},
+            return {"jobs": v["offerte"], "companies": aziende_manifest,
+                    "countries": v["paesi"],
+                    "platforms": v.get("piattaforme"),
+                    "new_24h": nuove,
+                    "changes_24h": cambiamenti,
+                    "closed_total": v.get("chiuse_storico"),
+                    "coverage": m.get("coverage") or {},
+                    "company_coverage": m.get("coverage_aziende") or {},
                     "export_date": m.get("date"),
                     "jobs_rows": m.get("rows"),
                     "companies_rows": m.get("companies_rows")}
@@ -1616,18 +1616,16 @@ def demo_stats() -> dict:
             cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
             cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
             export_meta = _meta()
-            return {"offerte": sal["offerte_attive"],
-                    "aziende": sal.get("aziende_con_offerte"),
-                    "paesi": sal.get("paesi"),
-                    "piattaforme": piattaforme,
-                    "nuove_24h": nuove,
-                    # 04/10/2026: TUTTI i numeri della landing vengono da
-                    # qui — sezioni diverse, stessa fonte, mai mele e pere
-                    "cambiamenti_24h": cambiamenti,
-                    "chiuse_storico": (d.get("v", {}).get("magazzino", {})
-                                       .get("storico_chiuse")),
-                    "copertura": cop,
-                    "copertura_aziende": cop_az,
+            return {"jobs": sal["offerte_attive"],
+                    "companies": sal.get("aziende_con_offerte"),
+                    "countries": sal.get("paesi"),
+                    "platforms": piattaforme,
+                    "new_24h": nuove,
+                    "changes_24h": cambiamenti,
+                    "closed_total": (d.get("v", {}).get("magazzino", {})
+                                     .get("storico_chiuse")),
+                    "coverage": cop,
+                    "company_coverage": cop_az,
                     "export_date": export_meta.get("data_export"),
                     "jobs_rows": export_meta.get("offerte"),
                     "companies_rows": export_meta.get("aziende")}
@@ -1651,12 +1649,12 @@ def demo_stats() -> dict:
     cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
     cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
     export_meta = _meta()
-    return {"offerte": offerte, "aziende": aziende,
-            "paesi": paesi, "piattaforme": piattaforme,
-            "nuove_24h": nuove, "cambiamenti_24h": cambiamenti,
-            "chiuse_storico": None,
-            "copertura": cop,
-            "copertura_aziende": cop_az,
+    return {"jobs": offerte, "companies": aziende,
+            "countries": paesi, "platforms": piattaforme,
+            "new_24h": nuove, "changes_24h": cambiamenti,
+            "closed_total": None,
+            "coverage": cop,
+            "company_coverage": cop_az,
             "export_date": export_meta.get("data_export"),
             "jobs_rows": export_meta.get("offerte"),
             "companies_rows": export_meta.get("aziende")}
@@ -1710,14 +1708,14 @@ def _copertura(tabella: str = "copertura", cursor=None) -> dict:
            if not k.startswith("az:") and k not in {"contact_email", "recruiter"}}
     az = {k[3:]: v for k, v in righe if k.startswith("az:")}
     if az:
-        out["aziende"] = az
+        out["companies"] = az
     return out
 
 
 def copertura() -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
-    Forma: {campo: pct} per le offerte, piu' la chiave "aziende" col
+    Forma: {campo: pct} per le offerte, piu' la chiave "companies" col
     fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
     nemmeno leggendo un DuckDB generato prima della loro rimozione. Chiave
     nuova (Sprint 2): "third_party_attributions", le licenze delle fonti

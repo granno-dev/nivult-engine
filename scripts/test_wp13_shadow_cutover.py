@@ -225,7 +225,7 @@ def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatc
         assert dati.azienda("workday", "acme-old")["golden_id"] == GOLDEN
         assert dati.azienda("workday", "quarantine-a")["company"] == "Quarantine A"
         assert dati.azienda("workday", "quarantine-b")["company"] == "Quarantine B"
-        assert dati.copertura()["aziende"]["golden_id"] == 25.0
+        assert dati.copertura()["companies"]["golden_id"] == 25.0
         assert dati.stima_export_aziende({"min_active_jobs": 4}) == 1
         export_path = tmp_path / "shadow-export.jsonl.gz"
         assert dati.scrivi_export_aziende({"min_active_jobs": 4}, str(export_path)) == 1
@@ -262,7 +262,7 @@ def test_shadow_absent_or_empty_is_safe(tmp_path, monkeypatch):
     monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
     try:
         assert dati.azienda("greenhouse", "acme-b")["company"] == "Acme B"
-        assert dati.copertura()["aziende"]["country"] == 100.0
+        assert dati.copertura()["companies"]["country"] == 100.0
         assert dati.stima_export_aziende({"min_active_jobs": 1}) == 6
     finally:
         dati._con.close()

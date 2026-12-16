@@ -58,7 +58,8 @@ def test_homepage_matches_truth_table():
     page = (VETRINA / "index.html").read_text(encoding="utf-8")
     facts = _facts()
     sources = facts["ats_sources_live"]["display"]
-    assert facts["ats_sources_live"]["value"] == 77
+    assert facts["ats_sources_live"]["value"] == 66
+    assert sources == "60+"
     for tag in ("description", "og:description", "twitter:description"):
         content = _meta(page, tag)
         assert f"{sources} ATS platforms" in content
@@ -66,14 +67,14 @@ def test_homepage_matches_truth_table():
     hero = re.search(r'<p class="hero-subtitle[^"]*">(.*?)</p>', page, re.DOTALL).group(1)
     assert f"{sources} ATS platforms" in html.unescape(hero)
     assert 20 <= len(html.unescape(hero).split()) <= 28
-    assert f'data-stat="piattaforme">{sources}</span>' in page
-    assert f'data-stat="piattaforme">{sources}</b>' in page
-    assert f'data-stat="offerte">{facts["active_job_postings"]["rounded"]}</b>' in page
-    assert f'data-stat="aziende">{facts["companies_count"]["rounded"]}</b>' in page
-    assert f'data-stat="paesi">{facts["countries_count"]["rounded"]}</b>' in page
+    assert f'data-stat="platforms">{sources}</span>' in page
+    assert f'data-stat="platforms">{sources}</b>' in page
+    assert f'data-stat="jobs">{facts["active_job_postings"]["rounded"]}</b>' in page
+    assert f'data-stat="companies">{facts["companies_count"]["rounded"]}</b>' in page
+    assert f'data-stat="countries">{facts["countries_count"]["rounded"]}</b>' in page
     trial = facts["free_trial_credits"]["value"]
     assert f"{trial} credits" in page and f"{trial}-credit" in page
-    for stale in ("66 ATS", "66 platforms", "6.6M+", "73,000+"):
+    for stale in ("66 ATS", "66 platforms", "6.6M+", "74,000+"):
         assert stale not in page
 
 
@@ -124,7 +125,7 @@ def test_homepage_jsonld_valid_and_connected():
 
 def test_ats_titles_within_60_chars():
     files = sorted((VETRINA / "ats").glob("*/index.html"))
-    assert len(files) == 29
+    assert len(files) == 28
     for file in files:
         text = file.read_text(encoding="utf-8")
         title = html.unescape(re.search(r"<title>(.*?)</title>", text, re.DOTALL).group(1))
@@ -140,7 +141,7 @@ def test_ats_titles_within_60_chars():
 def test_ats_hub_and_generator_use_truth_table(tmp_path):
     sources = _facts()["ats_sources_live"]["value"]
     hub = (VETRINA / "ats" / "index.html").read_text(encoding="utf-8")
-    assert f"{sources}+ employer and public sources" in hub
+    assert f"{ps._fonti_plus(sources)} employer, public and third-party sources" in hub
     assert ps.TRIAL_CREDITS == _facts()["free_trial_credits"]["value"]
     assert ps.carica_truth_table(tmp_path / "assente.json") == {}
 

@@ -1,13 +1,13 @@
 {
   "schema_version": "1.0",
-  "last_updated": "2026-12-13",
+  "last_updated": "2026-12-16",
   "facts": {
     "ats_sources_live": {
-      "value": 77,
-      "display": "77+",
-      "meaning": "Active ATS and public employment platforms configured in the engine; the exact count behind the '77+ sources' copy in pagina_seo.",
-      "source": "src/nivult/ats/pagine_seo.py:piattaforme() (SELECT id, name FROM ats_platforms WHERE is_active -> len(tutte)), mirrored in dati/seo/jobboards.json:source_count and vetrina/ats/index.html generated 2026-12-13T06:00Z",
-      "as_of": "2026-12-13"
+      "value": 66,
+      "display": "60+",
+      "meaning": "Distinct source platforms carrying live deduplicated rows in the daily JSONL export, excluding compliance-excluded sources; public copy shows the count floored to the nearest ten with '+'.",
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.piattaforme (written by src/nivult/ats/esporta.py) and GET /v1/demo/stats",
+      "as_of": "2026-12-16"
     },
     "export_platforms_with_postings": {
       "value": 66,
@@ -16,22 +16,22 @@
       "as_of": "2026-12-12"
     },
     "active_job_postings": {
-      "value": 6466024,
-      "rounded": "6.4M+",
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.offerte (rows) and GET https://api.nivult.com/v1/demo/stats",
-      "as_of": "2026-12-12"
+      "value": 6344291,
+      "rounded": "6.3M+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json (rows=6344291) and GET /v1/demo/stats",
+      "as_of": "2026-12-16"
     },
     "companies_count": {
-      "value": 74208,
-      "rounded": "74,000+",
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.aziende (companies_rows) and GET https://api.nivult.com/v1/demo/stats",
-      "as_of": "2026-12-12"
+      "value": 73736,
+      "rounded": "73,000+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json (rows=6344291) and GET /v1/demo/stats",
+      "as_of": "2026-12-16"
     },
     "countries_count": {
       "value": 248,
-      "rounded": "240+",
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.paesi and GET https://api.nivult.com/v1/demo/stats",
-      "as_of": "2026-12-12"
+      "rounded": "0+",
+      "source": "/opt/nivult/exports/manifest-ultimo.json (rows=6344291) and GET /v1/demo/stats",
+      "as_of": "2026-12-16"
     },
     "update_frequency": {
       "value": "daily",
@@ -39,24 +39,24 @@
       "as_of": "2026-12-13"
     },
     "new_postings_24h": {
-      "value": 54980,
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.nuove_24h and GET https://api.nivult.com/v1/demo/stats",
-      "as_of": "2026-12-12"
+      "value": 71855,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina",
+      "as_of": "2026-12-16"
     },
     "closed_postings_24h": {
-      "value": 76569,
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.chiuse_24h (src/nivult/ats/esporta.py:scadute)",
-      "as_of": "2026-12-12"
+      "value": 72188,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina",
+      "as_of": "2026-12-16"
     },
     "closed_postings_total": {
-      "value": 4396964,
-      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina.chiuse_storico and GET https://api.nivult.com/v1/demo/stats",
-      "as_of": "2026-12-12"
+      "value": 4645258,
+      "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina",
+      "as_of": "2026-12-16"
     },
     "closure_rule": {
-      "value": "A posting is marked closed when it is no longer available on the source (native removal signal or absence after complete snapshots and grace period), never because of age alone.",
-      "source": "CLAUDE.md (chiusura ATS e sweep delle scadute), src/nivult/ats/pagine_seo.py:_ld_dataset, vetrina/index.html FAQ 'How fresh is the data, and what does closed mean?'",
-      "as_of": "2026-12-13"
+      "value": "Closed reflects a source check after complete snapshots and a grace period; postings active for over 365 days without confirmation are retired (zombie_365d).",
+      "source": "src/nivult/ats/mantenimento.py:expira (giorni_zombie=365), src/nivult/ats/esporta.py",
+      "as_of": "2026-12-16"
     },
     "delta_feed_retention_days": {
       "value": 7,
@@ -91,9 +91,9 @@
       "as_of": "2026-12-13"
     },
     "api_version": {
-      "value": "1.4.2",
+      "value": "1.5.0",
       "source": "vetrina/openapi.json:info.version",
-      "as_of": "2026-12-13"
+      "as_of": "2026-12-16"
     }
   },
   "links": {

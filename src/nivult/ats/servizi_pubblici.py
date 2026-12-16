@@ -32,6 +32,7 @@ import httpx
 import psycopg
 
 from .adapters import senza_nulli
+from .fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO
 
 log = logging.getLogger("nivult.ats.servizi_pubblici")
 
@@ -39,7 +40,7 @@ ATS_DSN = os.environ.get(
     "ATS_DATABASE_URL",
     "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
 
-FONTI_ESCLUSE = {"bundesanstellung", "mycareersfuture", "epraca"}
+FONTI_ESCLUSE = set(PIATTAFORME_ESCLUSE_PUBBLICO)
 _MOTIVO_ESCLUSIONE = (
     "raccolta disattivata il 16/12/2026 per decisione di compliance "
     "(MyCareersFuture vieta la redistribuzione senza permesso scritto; "

@@ -21,17 +21,17 @@ HTML = HTML_PATH.read_text()
 ARTIFACTS = Path(os.environ.get("NIVULT_LANDING_ARTIFACTS", "/tmp/nivult-landing-artifacts"))
 VIEWPORTS = [(375, 812), (390, 844), (768, 1024), (1024, 768), (1280, 800), (1440, 900)]
 DEMO_STATS = {
-    "offerte": 6635509,
-    "aziende": 73714,
-    "paesi": 243,
-    "piattaforme": 66,
-    "nuove_24h": 1777,
-    "cambiamenti_24h": 90952,
-    "chiuse_storico": None,
+    "jobs": 6635509,
+    "companies": 73714,
+    "countries": 243,
+    "platforms": 66,
+    "new_24h": 1777,
+    "changes_24h": 90952,
+    "closed_total": None,
     "export_date": "2026-12-04",
     "jobs_rows": 6635509,
     "companies_rows": 73714,
-    "copertura": {
+    "coverage": {
         "salary_observed": 23.4, "salary_estimate": 51.1, "description": 96.5,
         "language": 92.4, "category": 97.5, "country": 88.5, "skills": 69.6,
         "employment_type": 80.5, "seniority": 52.5, "remote": 50.7,
@@ -40,7 +40,7 @@ DEMO_STATS = {
         "valid_through": 41.9, "state": 71.7, "geo": 61.4, "job_sources": 2.0,
         "department": 11.1, "salary_text": 22.5,
     },
-    "copertura_aziende": {
+    "company_coverage": {
         "country": 96.5, "domain": 82.1, "website": 71.1, "industry": 67.7,
         "size_range": 53.5, "employees": 14.6, "legal_name": 9.2,
         "legal_form": 9.0, "registration_id": 9.2, "founded": 43.3,
@@ -49,8 +49,8 @@ DEMO_STATS = {
         "lei": 0.4, "languages": 94.9,
     },
 }
-DEMO_COVERAGE = dict(DEMO_STATS["copertura"])
-DEMO_COVERAGE["aziende"] = DEMO_STATS["copertura_aziende"]
+DEMO_COVERAGE = dict(DEMO_STATS["coverage"])
+DEMO_COVERAGE["companies"] = DEMO_STATS["company_coverage"]
 
 
 def demo_payload(kind: str, wave3: bool = False) -> dict:
@@ -237,7 +237,7 @@ class LandingSourceTest(unittest.TestCase):
         self.assertIn("Sources, structure and coverage", HTML)
         self.assertIn("Example company record", HTML)
         self.assertIn("Example change feed · illustrative data", HTML)
-        self.assertIn('data-stat="piattaforme">77+</b>', HTML)
+        self.assertIn('data-stat="platforms">60+</b>', HTML)
         self.assertIn("aggiornaCoverageLive", HTML)
         self.assertIn("fetch('https://api.nivult.com/v1/coverage'", HTML)
         self.assertIn("fetch(`${API_DEMO}/stats`", HTML)
@@ -450,13 +450,14 @@ class LandingChromiumTest(unittest.TestCase):
                         self.assertIn("Test Nivult on your own queries.", page_text)
                         stat_values = page.locator("[data-stat]").evaluate_all("els => els.map(el => el.textContent)")
                         self.assertNotIn("—", stat_values)
-                        self.assertIn("ATS & public sources", page.locator(".stat-num").nth(3).locator("xpath=..").inner_text())
+                        self.assertIn("ATS, public & job board sources", page.locator(".stat-num").nth(3).locator("xpath=..").inner_text())
                         coverage_meta = page.locator("#coverage-meta").inner_text()
                         self.assertIn("Snapshot 2026-12-04", coverage_meta)
                         self.assertIn("73,714 company records in this snapshot", page_text)
                         self.assertIn("6,635,509 job postings in this snapshot", page_text)
-                        self.assertIn("6.4M+", stat_values)
-                        self.assertIn("74,000+", stat_values)
+                        self.assertIn("6.6M+", stat_values)
+                        self.assertIn("73,000+", stat_values)
+                        self.assertIn("60+", stat_values)
                         for selector in ("#tab-copertura", "#tab-copertura-az"):
                             table = page.locator(selector)
                             headers = table.locator('td[colspan="3"]').evaluate_all("els => els.map(el => el.innerText)")
@@ -798,8 +799,8 @@ class LandingChromiumTest(unittest.TestCase):
 
         live_coverage = dict(DEMO_COVERAGE)
         live_coverage["category"] = 88.8
-        live_coverage["aziende"] = dict(DEMO_COVERAGE["aziende"])
-        live_coverage["aziende"]["domain"] = 66.6
+        live_coverage["companies"] = dict(DEMO_COVERAGE["companies"])
+        live_coverage["companies"]["domain"] = 66.6
         live_stats = dict(DEMO_STATS)
         live_stats.update({
             "export_date": "2026-12-05", "companies_rows": 123456, "jobs_rows": 7654321,
@@ -822,8 +823,8 @@ class LandingChromiumTest(unittest.TestCase):
             self.assertEqual(page.locator("#coverage-job-count").inner_text(),
                              "7,654,321 job postings in this snapshot")
             for selector, expected in (
-                    ("#tab-copertura", {k: v for k, v in live_coverage.items() if k != "aziende"}),
-                    ("#tab-copertura-az", live_coverage["aziende"])):
+                    ("#tab-copertura", {k: v for k, v in live_coverage.items() if k != "companies"}),
+                    ("#tab-copertura-az", live_coverage["companies"])):
                 values = page.locator(f"{selector} tr").evaluate_all("""rows =>
                   Object.fromEntries(rows.flatMap(row => {
                     const field = row.querySelector('.font-mono');

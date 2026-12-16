@@ -1,6 +1,6 @@
 {
   "_come_si_usa": "Contenuto editoriale scritto a mano e conservativo. updated_at governa dateModified e lastmod; source_count serve solo alla rigenerazione offline, mentre il giro con DB usa il conteggio vivo. Gli esempi JSON sono illustrativi e seguono il contratto OpenAPI. Niente em dash nel copy.",
-  "source_count": 77,
+  "source_count": 66,
   "voci": [
     {
       "slug": "niceboard",

@@ -4,7 +4,7 @@
   "description": "Authoritative API discovery manifest for Nivult, a B2B-only job postings and company intelligence platform (no candidate profiles).",
   "url": "https://nivult.com/.well-known/apis.json",
   "created": "2026-12-13",
-  "modified": "2026-12-13",
+  "modified": "2026-12-16",
   "specificationVersion": "0.24",
   "type": "Index",
   "kind": "company",
@@ -65,10 +65,10 @@
       "description": "Direct REST API for active job postings, company records, daily delta feed (new, updated and closed events), field-level coverage and credit usage.",
       "image": "https://nivult.com/brand/nivult-n.png",
       "created": "2026-09-23",
-      "modified": "2026-12-13",
+      "modified": "2026-12-16",
       "humanURL": "https://nivult.com/docs/",
       "baseURL": "https://api.nivult.com",
-      "version": "1.4.2",
+      "version": "1.5.0",
       "tags": [
         "jobs",
         "companies",
@@ -88,7 +88,7 @@
         {
           "type": "OpenAPI",
           "name": "OpenAPI 3.1.0 specification",
-          "description": "OpenAPI 3.1.0 contract (API v1.4.2).",
+          "description": "OpenAPI 3.1.0 contract (API v1.5.0).",
           "url": "https://nivult.com/openapi.json",
           "mediaType": "application/json"
         },

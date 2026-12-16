@@ -2,7 +2,7 @@ from nivult.ats.pagine_seo import _etichetta_datori, _nome_azienda
 
 
 def test_public_portal_label_is_consistent():
-    for slug in ("francetravail", "bundesanstellung", "arbetsformedlingen"):
+    for slug in ("francetravail", "arbetsformedlingen"):
         assert _etichetta_datori(slug, 1) == "1 public portal"
     assert _etichetta_datori("greenhouse", 1) == "1 company"
     assert _etichetta_datori("greenhouse", 2) == "2 companies"

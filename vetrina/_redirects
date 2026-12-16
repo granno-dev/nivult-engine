@@ -1,2 +1,8 @@
-/ats/bundesanstellung /ats/bundesagentur/ 301
-/ats/bundesanstellung/* /ats/bundesagentur/ 301
+/ats/bundesagentur /ats/ 301
+/ats/bundesagentur/* /ats/ 301
+/ats/bundesanstellung /ats/ 301
+/ats/bundesanstellung/* /ats/ 301
+/ats/mycareersfuture /ats/ 301
+/ats/mycareersfuture/* /ats/ 301
+/ats/epraca /ats/ 301
+/ats/epraca/* /ats/ 301

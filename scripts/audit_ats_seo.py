@@ -94,8 +94,11 @@ def main() -> int:
     hub = (root / "ats/index.html").read_text(encoding="utf-8")
     social(hub, "hub ATS")
     check(not re.search(r"(?<![\d,])1 companies\b", hub), "hub: plurale 1 companies")
-    check(hub.count("1 public portal") == 3, "hub: attesi 3 public portal")
+    check(hub.count("1 public portal") == 2, "hub: attesi 2 public portal")
     check("export-campione" not in hub, "hub: endpoint legacy")
+    for esclusa in ("bundesagentur", "bundesanstellung", "mycareersfuture", "epraca"):
+        check(f"/ats/{esclusa}/" not in hub, f"hub: fonte esclusa {esclusa} presente")
+    check("77+" not in hub, "hub: vecchio conteggio 77+ presente")
 
     slugs = []
     dataset_names = []
@@ -107,8 +110,10 @@ def main() -> int:
         social(text, f"ATS {slug}")
         check(not re.search(r"(?<![\d,])1 companies\b", text),
               f"{slug}: plurale 1 companies nella pagina di dettaglio")
-        if slug in {"arbetsformedlingen", "bundesagentur", "francetravail"}:
+        if slug in {"arbetsformedlingen", "francetravail"}:
             check("1 public portal" in text, f"{slug}: public portal mancante")
+        for esclusa in ("bundesagentur", "bundesanstellung", "mycareersfuture", "epraca"):
+            check(f"/ats/{esclusa}/" not in text, f"{slug}: link a fonte esclusa {esclusa}")
         canonical = f"https://nivult.com/ats/{slug}/"
         check(f'<link rel="canonical" href="{canonical}">' in text, f"{slug}: canonical")
         check("unknown ·" not in text and ">?? ·" not in text,
@@ -174,9 +179,11 @@ def main() -> int:
     check("export-campione" not in homepage, "homepage: endpoint legacy")
     check(homepage.count("sample-export?type=jobs") >= 1, "homepage: sample jobs mancante")
     check("sample-export?type=companies" in homepage, "homepage: sample companies mancante")
-    check('data-stat="piattaforme"' in homepage
-          and "source platforms, including ATS and public employment sources" in homepage,
+    check('data-stat="platforms"' in homepage
+          and "source platforms, including ATS, public employment and third-party job portals" in homepage,
           "homepage: dicitura fonti dinamica non allineata")
+    check("77+" not in homepage and "6.4M+" not in homepage,
+          "homepage: vecchi conteggi 77+ o 6.4M+ presenti")
     check('href="/solutions/"' in homepage, "homepage: link solutions mancante")
     expected_footer = re.search(r"<footer\b.*?</footer>", homepage, re.DOTALL)
     check(expected_footer is not None, "homepage: footer 4x4 mancante")
@@ -196,8 +203,11 @@ def main() -> int:
           "sitemap: vecchio slug Bundesagentur")
 
     redirects = (root / "_redirects").read_text(encoding="utf-8")
-    check("/ats/bundesanstellung/* /ats/bundesagentur/ 301" in redirects,
-          "redirect Bundesagentur mancante")
+    for vecchio in ("bundesanstellung", "bundesagentur", "mycareersfuture", "epraca"):
+        check(f"/ats/{vecchio}/* /ats/ 301" in redirects,
+              f"redirect {vecchio} -> /ats/ mancante")
+    check("bundesagentur/ 301" not in redirects,
+          "redirect verso pagina Bundesagentur rimossa")
 
     jobboards = json.loads((args.dati / "jobboards.json").read_text(encoding="utf-8"))["voci"]
     editorial_jb = {v["slug"]: v for v in jobboards}

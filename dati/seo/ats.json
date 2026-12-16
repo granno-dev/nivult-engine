@@ -472,22 +472,6 @@
       "display_name": "Arbetsförmedlingen (Sweden)"
     },
     {
-      "slug": "bundesanstellung",
-      "public_slug": "bundesagentur",
-      "api_status": "public-json",
-      "api_docs_url": "https://jobsuche.api.bund.dev",
-      "headline_angle": "Germany's federal job database, free with a registered API key.",
-      "official_api_explainer": "The Bundesagentur fur Arbeit publishes the Jobsuche API: the largest German vacancy database, free, with an API key you can register in minutes. It is a genuinely good public source. The catch is the same as every national service: one country, one schema, one closure logic. Nivult unifies it with 60+ private ATS sources so the German market sits next to everyone else.",
-      "code_example": "# free key from the developer portal\ncurl -H \"X-API-Key: <your-key>\" \\\n  \"https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs?was=schwei%C3%9Fer\"",
-      "faq_extra": [
-        {
-          "q": "If the Jobsuche API is free, why pay for Nivult?",
-          "a": "The free API covers Germany, in the agency's schema. Nivult covers the same postings next to 60+ private sources across 240+ countries, with one schema and verified closures. You pay for the unification, not for the German data."
-        }
-      ],
-      "display_name": "Bundesagentur für Arbeit (Germany)"
-    },
-    {
       "slug": "francetravail",
       "api_status": "public-json",
       "api_docs_url": "https://francetravail.io",

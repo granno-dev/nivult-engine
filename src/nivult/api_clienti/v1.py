@@ -28,7 +28,7 @@ from nivult.api_clienti import chiavi, dati, demo, opensearch, vivo
 from nivult.ats.tech_projection import normalizza_filtro_tecnologie
 from nivult.rate_limit import RateLimiter, SlidingWindowRateLimiter
 
-router = APIRouter(prefix="/v1", tags=["clienti"])
+router = APIRouter(prefix="/v1", tags=["customers"])
 
 LIMITE_DEFAULT = 100
 LIMITE_MASSIMO = 500
@@ -312,11 +312,11 @@ def jobs(request: Request, country: str | None = None, category: str | None = No
          posted_before: str | None = None, dal: str | None = None,
          limit: int = Query(LIMITE_DEFAULT, ge=1, le=LIMITE_MASSIMO),
          cursor: str | None = None, cliente=CLIENTE):
-    """Cerca offerte attive; i filtri keyword accettano valori multipli separati
-    da virgola. ``exclude_ats`` esclude le sorgenti indicate. ``q`` richiede
-    tutti i termini, ``q_any`` almeno una delle massimo 15 keyword; ``title``
-    cerca solo nel titolo. I filtri v2 coprono datore, dominio, luogo, salario
-    e ``source_type``, con validazione senza addebito."""
+    """Search active postings. Keyword filters accept comma-separated OR values;
+    ``exclude_ats`` excludes the given sources. ``q`` requires all terms,
+    ``q_any`` matches at least one of up to 15 keywords, and ``title`` searches
+    titles only. v2 filters cover employer, domain, location, salary and
+    ``source_type``, validated before any credit is charged."""
     minimo, massimo = _valida_jobs_v2(source_type, has_salary, salary_min, salary_max)
     if remote_scope:
         if not demo.wave3_filters_enabled():
@@ -365,10 +365,10 @@ def companies(request: Request, country: str | None = None,
     return risposta
 
 
-@router.get("/companies/{piattaforma}/{slug}")
-def company(request: Request, piattaforma: str, slug: str, cliente=CLIENTE):
+@router.get("/companies/{ats}/{slug}")
+def company(request: Request, ats: str, slug: str, cliente=CLIENTE):
     _limite_con_saldo(cliente, 1, chiavi.COSTO_COMPANY)
-    azienda = dati.azienda(piattaforma, slug)
+    azienda = dati.azienda(ats, slug)
     if azienda is None:
         raise HTTPException(404, "company not found")
     _addebita(request, cliente, 1, chiavi.COSTO_COMPANY)
@@ -515,16 +515,20 @@ def demo_jobs(request: Request):
     return _demo_data(request, "jobs")
 
 
-@router.get("/demo/tecnologie")
+@router.get("/demo/technologies")
+@router.get("/demo/tecnologie", deprecated=True)
 def demo_tecnologie(request: Request, q: str = Query(default="")):
     _demo_gate(request)
     q = q.strip()
     if not _DEMO_RX.fullmatch(q):
-        raise HTTPException(400, "caratteri non ammessi nella ricerca")
+        raise HTTPException(400, "invalid characters in search query")
     d = dati.demo_tecnologie(q)
-    return _demo_response(request, {"query": q, "data": d["esempi"], "altre": d["altre"],
-            "campione": "demo pubblica anonima. I nomi aziendali sono "
-                        "disponibili nella API con chiave."})
+    return _demo_response(request, {
+        "query": q,
+        "data": d["esempi"],
+        "has_more": d["altre"],
+        "notice": "Anonymous public demo. Company names are available with an API key.",
+    })
 
 
 @router.get("/demo/stats")
@@ -599,11 +603,10 @@ def demo_export_campione(
     else:
         tipo = tipo or "offerte"
     if tipo not in CAMPIONI_EXPORT:
-        raise HTTPException(404, "campione sconosciuto: valori ammessi "
-                                 + ", ".join(CAMPIONI_EXPORT))
+        raise HTTPException(404, "unknown sample type: use jobs or companies")
     percorso = _campione_export(tipo)
     if not percorso:
-        raise HTTPException(404, "campione non disponibile oggi")
+        raise HTTPException(404, "sample export is not available today")
     response = _risposta_export(percorso, f"nivult-campione-{tipo}.jsonl.gz")
     response.headers.update(getattr(request.state, "demo_rate_headers", {}))
     return response

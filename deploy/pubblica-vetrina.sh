@@ -38,14 +38,15 @@ fi
 rsync -a --delete "$BASE/vetrina/ats/" "$TMP/vetrina/ats/"
 rsync -a --delete "$BASE/vetrina/job-board/" "$TMP/vetrina/job-board/"
 rsync -a --delete "$BASE/vetrina/solutions/" "$TMP/vetrina/solutions/"
-for f in sitemap-ats.xml sitemap-jobboard.xml sitemap-sito.xml sitemap.xml _redirects; do
+for f in sitemap-ats.xml sitemap-jobboard.xml sitemap-sito.xml sitemap.xml _redirects \
+         index.html llms.txt; do
   cp "$BASE/vetrina/$f" "$TMP/vetrina/$f"
 done
 
 git -C "$TMP" add vetrina/ats vetrina/job-board vetrina/solutions \
     vetrina/sitemap-ats.xml \
     vetrina/sitemap-jobboard.xml vetrina/sitemap-sito.xml vetrina/sitemap.xml \
-    vetrina/_redirects
+    vetrina/_redirects vetrina/index.html vetrina/llms.txt
 if git -C "$TMP" diff --cached --quiet; then
   exit 0
 fi
