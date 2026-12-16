@@ -732,12 +732,15 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            ripristina_marcatori: bool = True,
            max_wal_slot_gb: float = 8.0,
            salva_righe: str | None = None,
+           salva_varianti: str | None = None,
            solo_chiavi: set[str] | None = None) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
     if salva_righe and conferma:
         raise ValueError("--salva-righe e' pensato per il dry-run: in "
                          "--conferma l'audit e' la fonte dei campioni")
+    if salva_varianti and conferma:
+        raise ValueError("--salva-varianti e' pensato per il dry-run")
     bloccanti = processi_bloccanti()
     if bloccanti and conferma:
         raise SystemExit(f"Job in corso, riparazione rifiutata: {bloccanti}")
@@ -753,6 +756,14 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         # with renderebbe il diff illeggibile).
         fh_righe = gzip.open(percorso, "wt", encoding="utf-8")  # noqa: SIM115
         log.info("Righe di fascia A in dry-run -> %s", percorso)
+    fh_varianti = None
+    cache_sf: dict = {}
+    conteggio_no_raw: Counter = Counter()
+    if salva_varianti:
+        percorso_v = Path(salva_varianti)
+        percorso_v.parent.mkdir(parents=True, exist_ok=True)
+        fh_varianti = gzip.open(percorso_v, "wt", encoding="utf-8")  # noqa: SIM115
+        log.info("Varianti valutate (fascia A + non + senza raw) -> %s", percorso_v)
 
     st = Counter()
     t0 = time.time()
@@ -813,7 +824,13 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             for jid, pid, loc, _city, old_country in righe:
                 if solo_chiavi is not None and str(jid) not in solo_chiavi:
                     continue
-                if serve_raw_check(pid, loc, old_country):
+                serve = serve_raw_check(pid, loc, old_country)
+                if fh_varianti is not None:
+                    if loc not in cache_sf:
+                        cache_sf[loc] = resolver.resolve_con_evidenza(loc)
+                    if not serve:
+                        conteggio_no_raw[(loc, old_country)] += 1
+                if serve:
                     cand_ids.append(str(jid))
             st["candidate_da_raw"] += len(cand_ids)
             preparati = []
@@ -822,6 +839,33 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 for t in complete:
                     riga = _riga_da_tuple(t)
                     esito = valuta_fascia_a(riga, versione_snapshot, contatori=st)
+                    if fh_varianti is not None:
+                        rc_v, rs_v, _ = geo_dichiarata_raw(riga.get("raw"))
+                        res_sf, ev_sf = cache_sf[riga.get("location")]
+                        geo_eff = geografia_pubblica(
+                            riga.get("location"), riga.get("country"),
+                            riga.get("state"), riga.get("city"), raw=riga.get("raw"))
+                        fh_varianti.write(json.dumps({
+                            "tipo": "candidato",
+                            "job_id": str(riga["id"]),
+                            "location": riga.get("location"),
+                            "paese_raw": rc_v, "stato_raw": rs_v,
+                            "old_db": riga.get("country"),
+                            "sf_c": res_sf.country if res_sf else None,
+                            "sf_s": res_sf.state if res_sf else None,
+                            "sf_city": res_sf.city if res_sf else None,
+                            "sf_status": res_sf.status if res_sf else "unresolved",
+                            "sf_evidenza": ev_sf,
+                            "eff_c": geo_eff.get("country"),
+                            "eff_s": geo_eff.get("state"),
+                            "eff_city": geo_eff.get("city"),
+                            "motivo_salto": geo_eff.get("motivo_salto"),
+                            "fascia_a": esito is not None,
+                            "regola": esito["regola"] if esito else None,
+                            "new_country": esito["new_country"] if esito else None,
+                            "new_state": esito["new_state"] if esito else None,
+                            "new_city": esito["new_city"] if esito else None,
+                        }, ensure_ascii=False, default=str) + "\n")
                     if esito is None:
                         continue
                     st["fascia_a"] += 1
@@ -897,6 +941,18 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             if pausa_ms and conferma:
                 time.sleep(pausa_ms / 1000)
 
+        if fh_varianti is not None:
+            for (loc, old_db), n in conteggio_no_raw.items():
+                res_sf, ev_sf = cache_sf[loc]
+                fh_varianti.write(json.dumps({
+                    "tipo": "no_raw", "location": loc, "old_db": old_db, "n": n,
+                    "sf_c": res_sf.country if res_sf else None,
+                    "sf_s": res_sf.state if res_sf else None,
+                    "sf_city": res_sf.city if res_sf else None,
+                    "sf_status": res_sf.status if res_sf else "unresolved",
+                    "sf_evidenza": ev_sf,
+                }, ensure_ascii=False) + "\n")
+
         esito_cascata = _riepilogo_aziende_e_ponte(conn, job_ids_cambiati)
         wal = stima_wal_gb(conn, st["riparate" if conferma else "da_riparare"],
                            st["dettagli_da_aggiornare"])
@@ -910,6 +966,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
     finally:
         if fh_righe is not None:
             fh_righe.close()
+        if fh_varianti is not None:
+            fh_varianti.close()
         conn.close()
 
     matrice = [{"da": a, "a": b, "offerte": n} for (a, b), n in coppie.most_common(40)]
@@ -1022,6 +1080,10 @@ def main(argv=None) -> int:
                     help="limita dry-run/scrittura ai job_id elencati (uno per "
                          "riga, '#' = commento): scrittura incrementale del "
                          "sottoinsieme sicuro")
+    ap.add_argument("--salva-varianti", metavar="FILE.jsonl.gz", default=None,
+                    help="dry-run: dump di tutte le varianti valutate (con e "
+                         "senza raw, fascia A e invariato) per il dizionario "
+                         "del confronto Placeholder")
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
@@ -1033,7 +1095,8 @@ def main(argv=None) -> int:
                  cursore=args.cursore, limite=args.limite,
                  ripristina_marcatori=args.ripristina_marcatori,
                  max_wal_slot_gb=args.max_wal_slot_gb,
-                 salva_righe=args.salva_righe, solo_chiavi=solo)
+                 salva_righe=args.salva_righe, salva_varianti=args.salva_varianti,
+                 solo_chiavi=solo)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 

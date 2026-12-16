@@ -1319,3 +1319,45 @@ def test_giro4b_conferma_b_precedenza_documentata():
         assert (geo["country"], geo["state"]) == ("US", "Ohio")
     finally:
         configura_snapshot(None)
+
+
+# Giro 5 (16/12): regressione g4b — «Walldorf, Baden» (comune DE-BW + regione
+# storica Baden) non deve finire sulla cittadina Baden AT/CH; se il primo
+# token ha un candidato in DE-BW e la coda e' «Baden», vale DE Baden-Wurttemberg.
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,citta", [
+    ("Walldorf, Baden", "Walldorf"),
+    ("Pfullendorf, Baden", "Pfullendorf"),
+    ("Mosbach, Baden", "Mosbach"),
+    ("Rheinstetten, Baden", "Rheinstetten"),
+    ("Stockach, Baden", "Stockach"),
+    ("Wehr, Baden", "Wehr"),
+    ("Heddesheim, Baden", "Heddesheim"),
+    ("Eppelheim, Baden", "Eppelheim"),
+    ("Weingarten (Baden)", "Weingarten"),
+])
+def test_giro5_coda_baden_con_citta_in_bw(loc, citta):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db="AT")
+        assert geo["country"] == "DE", loc
+        assert geo["state"] == "Baden-Wurttemberg", loc
+        assert geo["city"] == citta, loc
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames di produzione assente")
+@pytest.mark.parametrize("loc,atteso_cc,atteso_stato", [
+    ("Baden, Austria", "AT", "Lower Austria"),
+    ("Baden bei Wien", "AT", "Lower Austria"),
+    ("Baden, AG", "CH", "Aargau"),
+])
+def test_giro5_baden_esplicito_resta_at_ch(loc, atteso_cc, atteso_stato):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = _geo_feed4(loc, None, db=None)
+        assert (geo["country"], geo["state"]) == (atteso_cc, atteso_stato), loc
+        assert geo["city"] == "Baden", loc
+    finally:
+        configura_snapshot(None)

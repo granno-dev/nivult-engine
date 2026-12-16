@@ -1786,6 +1786,17 @@ class GeoNamesResolver:
                             else:
                                 restanti = restanti[:-1]
         if (paese_row is None and stato_row is None and citta_row is None
+                and len(segs) == 2 and _chiave(segs[1]) == "baden"):
+            # Coda «Baden» dopo un comune del Baden-Wurttemberg: regione
+            # storica tedesca («Walldorf, Baden», «Weingarten (Baden)»), non
+            # la cittadina Baden AT/CH. «Baden, Austria» / «Baden, AG» hanno
+            # la coda sul paese/cantone e non passano di qui.
+            bw = self._stato("Baden-Wurttemberg", "DE")
+            citta_bw = self._citta(segs[0], "DE", bw) if bw is not None else None
+            if citta_bw is not None:
+                return self._finisci(self._paese("DE"), bw, citta_bw, [], city,
+                                     remote_scope, stato_esplicito=True)
+        if (paese_row is None and stato_row is None and citta_row is None
                 and len(segs) >= 2):
             # Classi 4-5 (giro 4b): i token dei segmenti liberi portano
             # «rivendicazioni» (paesi dove esiste una citta' con quel nome).

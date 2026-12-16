@@ -310,6 +310,9 @@ class _Righe:
     def fetchall(self):
         return self._righe
 
+    def fetchone(self):
+        return self._righe[0] if self._righe else None
+
 
 def _trigger_ok():
     corpo_noop = "BEGIN\n    RETURN NULL;\nEND;"
@@ -447,3 +450,84 @@ def test_giro4b_valuta_fascia_a_riporta_location():
         assert out["new_country"] == "DE"
     finally:
         configura_snapshot(None)
+
+
+# ── Giro 5 (16/12): --salva-varianti per il dizionario Placeholder ──
+
+def test_giro5_salva_varianti_rifiutato_con_conferma():
+    with pytest.raises(ValueError, match="salva-varianti"):
+        ripara_mod.ripara("postgresql://finto", conferma=True,
+                          salva_varianti="/tmp/v.jsonl.gz")
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_giro5_salva_varianti_cattura_fascia_a_invariato_e_no_raw(tmp_path, monkeypatch):
+    import json
+
+    id_a = "11111111-1111-1111-1111-111111111111"
+    id_b = "22222222-2222-2222-2222-222222222222"
+    id_c = "33333333-3333-3333-3333-333333333333"
+    riga_a = _riga(id=id_a, location="München, DE", country="US", raw={})
+    riga_b = _riga(id=id_b, location="London", city=None, country="NP",
+                   platform_id="workable", raw={})
+    tuple_a = tuple(riga_a.get(k) for k in (
+        "id", "platform_id", "slug", "location", "city", "country",
+        "geoname_id", "geo_status", "geo_snapshot_version", "remote_scope",
+        "dq_version", "dq_normalized_at", "content_updated_at", "raw",
+        "profiled_at", "tec_v1_at", "detail_job_id", "state", "postal_code",
+        "latitude", "longitude", "geo_da"))
+    tuple_b = tuple(riga_b.get(k) for k in (
+        "id", "platform_id", "slug", "location", "city", "country",
+        "geoname_id", "geo_status", "geo_snapshot_version", "remote_scope",
+        "dq_version", "dq_normalized_at", "content_updated_at", "raw",
+        "profiled_at", "tec_v1_at", "detail_job_id", "state", "postal_code",
+        "latitude", "longitude", "geo_da"))
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            if "SET " in sql:
+                return _Righe([])
+            if "FROM ats_jobs j\n WHERE j.expired_at IS NULL\n   AND j.id >" in sql:
+                if params[0] == "00000000-0000-0000-0000-000000000000":
+                    return _Righe([(id_a, "bamboohr", "München, DE", None, "US"),
+                                   (id_b, "workable", "London", None, "NP"),
+                                   (id_c, "greenhouse", "Detmold", "Detmold", "DE")])
+                return _Righe([])
+            if "WHERE j.id = ANY(%s::uuid[])" in sql:
+                per_id = {id_a: tuple_a, id_b: tuple_b}
+                return _Righe([per_id[i] for i in params[0] if i in per_id])
+            if "to_regclass" in sql:
+                return _Righe([(None,)])
+            raise AssertionError(sql[:80])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ripara_mod.psycopg, "connect", lambda *a, **k: _Conn())
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "_riepilogo_aziende_e_ponte", lambda *a: {})
+    monkeypatch.setattr(ripara_mod, "stima_wal_gb", lambda *a: {})
+    configura_snapshot(SNAPSHOT_REALE)
+    out_path = tmp_path / "varianti.jsonl.gz"
+    try:
+        out = ripara_mod.ripara("postgresql://finto", salva_varianti=str(out_path))
+        assert out["conteggi"]["viste"] == 3
+        assert out["conteggi"]["fascia_a"] == 1
+    finally:
+        configura_snapshot(None)
+    with gzip.open(out_path, "rt", encoding="utf-8") as f:
+        recs = [json.loads(line) for line in f]
+    cand = {r["job_id"]: r for r in recs if r["tipo"] == "candidato"}
+    no_raw = [r for r in recs if r["tipo"] == "no_raw"]
+    assert cand[id_a]["fascia_a"] is True
+    assert cand[id_a]["new_country"] == "DE"
+    assert cand[id_a]["sf_c"] == "DE"
+    assert cand[id_b]["fascia_a"] is False
+    assert cand[id_b]["sf_status"] == "unresolved"
+    assert cand[id_b]["eff_c"] == "NP"
+    assert len(no_raw) == 1
+    assert no_raw[0]["location"] == "Detmold"
+    assert no_raw[0]["n"] == 1
+    assert no_raw[0]["sf_c"] == "DE"
