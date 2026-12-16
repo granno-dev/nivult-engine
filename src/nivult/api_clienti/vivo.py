@@ -37,6 +37,7 @@ from nivult.ats.esporta import (
     select_tecnologie,
     sorgente_tecnologie,
 )
+from nivult.ats.fonti_escluse import escludi_sql
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
@@ -267,6 +268,7 @@ def _dove(filtri: dict, portale: bool = False, *,
     """Filtri OpenSearch equivalenti; ogni valore resta parametrizzato."""
     _valida_ricerca_testuale(filtri, portale)
     dove = ["j.expired_at IS NULL",
+            escludi_sql("j.platform_id"),
             "(j.posted_at IS NULL OR j.posted_at <= now())",
             # un annuncio per chiave di dedup: il piu' vecchio del gruppo,
             # la stessa regola dell'export

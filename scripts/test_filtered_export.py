@@ -415,14 +415,15 @@ def test_duckdb_export_applies_limit_and_deterministic_freshness_order(
         tmp_path, monkeypatch):
     database = tmp_path / "filtered-export.duckdb"
     with duckdb.connect(str(database)) as connection:
-        connection.execute("CREATE TABLE offerte(raw VARCHAR, posted_at TIMESTAMP, id VARCHAR)")
+        connection.execute(
+            "CREATE TABLE offerte(raw VARCHAR, posted_at TIMESTAMP, id VARCHAR, ats VARCHAR)")
         connection.execute(
             "CREATE TABLE aziende(raw VARCHAR, company VARCHAR, ats VARCHAR, company_slug VARCHAR)")
         connection.executemany(
-            "INSERT INTO offerte VALUES (?, ?, ?)", [
-                (json.dumps({"id": "old"}), "2026-01-01", "old"),
-                (json.dumps({"id": "a"}), "2026-03-01", "a"),
-                (json.dumps({"id": "b"}), "2026-03-01", "b"),
+            "INSERT INTO offerte VALUES (?, ?, ?, ?)", [
+                (json.dumps({"id": "old"}), "2026-01-01", "old", "greenhouse"),
+                (json.dumps({"id": "a"}), "2026-03-01", "a", "greenhouse"),
+                (json.dumps({"id": "b"}), "2026-03-01", "b", "greenhouse"),
             ])
         connection.executemany(
             "INSERT INTO aziende VALUES (?, ?, ?, ?)", [
@@ -877,7 +878,10 @@ def test_opensearch_export_query_maps_every_normalized_filter_and_tech_all():
     assert {"term": {"has_salary": True}} in filters
     assert {"range": {"salary_min": {"gte": 40000.0}}} in filters
     assert {"range": {"salary_max": {"lte": 90000.0}}} in filters
-    assert query["bool"]["must_not"] == [{"term": {"ats": "icims"}}]
+    assert query["bool"]["must_not"] == [
+        {"terms": {"ats": ["bundesanstellung", "epraca", "mycareersfuture"]}},
+        {"term": {"ats": "icims"}},
+    ]
     assert any("multi_match" in item for item in query["bool"]["must"])
     ranges = json.dumps(filters)
     assert "2026-11-01T00:00:00" in ranges

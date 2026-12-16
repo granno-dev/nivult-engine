@@ -48,6 +48,7 @@ from nivult.ats.export_quality import (
     scrivi_indice,
     valida_job_sample,
 )
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO, escludi_sql
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
@@ -506,6 +507,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                                 "management_level", "valid_through",
                                 "state", "geo", "job_sources",
                                 "department", "salary_text")}
+    source_type_n: dict[str, int] = {}
     indice = indice_nuovo()
     inizio = time.monotonic()
     ultimo_avanzamento = inizio
@@ -545,6 +547,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
         copertura["description"] += bool(riga.get("description"))
         copertura["salary_text"] += bool(riga.get("salary_text"))
+        st = riga.get("source_type") or "direct"
+        source_type_n[st] = source_type_n.get(st, 0) + 1
         for chiave, campo in (("language", "language"), ("category", "category"),
                               ("country", "country"), ("employment_type", "employment_type"),
                               ("seniority", "seniority"), ("remote", "remote"),
@@ -571,7 +575,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        where = """j.expired_at IS NULL
+        where = f"""j.expired_at IS NULL
+               AND {escludi_sql("j.platform_id")}
                AND NOT EXISTS (SELECT 1 FROM ats_jobs d
                                 WHERE d.duplicate_key = j.duplicate_key
                                   AND d.expired_at IS NULL
@@ -626,6 +631,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 "technology_source": sorgente.nome,
                 "technology_fallback": not sorgente.job_technologies,
                 "technology_fallback_reason": sorgente.motivo_fallback,
+                "source_type_counts": dict(sorted(source_type_n.items())),
                 "coverage": {k: round(100 * v / max(n, 1), 1)
                              for k, v in copertura.items()}}
     if sorgente.job_technologies:
@@ -822,6 +828,7 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     archivio = carica_indice(indice_path)
     n = 0
     copertura: dict[str, int] = {}
+    source_type_az: dict[str, int] = {}
     provenienze_tp: set[str] = set()
     join_campione = ""
     parametri = ()
@@ -836,7 +843,7 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         cancello = CancelloPdl.da_connessione(conn)
         blocchi = _blocchi_keyset(
             conn, AZIENDE_SELECT.format(join_campione=join_campione),
-            "WHERE true", parametri, chiave="ac.id")
+            f"WHERE {escludi_sql('ac.platform_id')}", parametri, chiave="ac.id")
         arricchite = {}
         for blocco in blocchi:
             for r in blocco:
@@ -845,6 +852,8 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
                     arricchite[key] = r
 
     for key, canon in archivio.items():
+        if canon["ats"] in PIATTAFORME_ESCLUSE_PUBBLICO:
+            continue
         r = arricchite.get(key) or [None] * 54
         sito = r[15] if len(r) > 15 else None
         riga, provenienze_riga = riga_azienda_da_record(r, canon, cancello=cancello)
@@ -854,6 +863,8 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         copertura["country"] = copertura.get("country", 0) + (riga["country"] is not None)
         copertura["domain"] = copertura.get("domain", 0) + bool(riga["domain"])
         copertura["website"] = copertura.get("website", 0) + bool(sito)
+        st = riga.get("source_type") or "direct"
+        source_type_az[st] = source_type_az.get(st, 0) + 1
         copertura["industry"] = copertura.get("industry", 0) + bool(riga["industry"])
         copertura["size_range"] = copertura.get("size_range", 0) + bool(riga["size_range"])
         copertura["employees"] = copertura.get("employees", 0) + (riga["employees"] is not None)
@@ -877,6 +888,7 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     except (OSError, json.JSONDecodeError):
         manifest = {"date": RUN_DATE}
     manifest["companies_rows"] = n
+    manifest["source_type_counts_companies"] = dict(sorted(source_type_az.items()))
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
                                         for k, v in copertura.items()}
@@ -1022,17 +1034,18 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
         # database intero. Due conteggi SQL a parte: il file resta la
         # settimana, il manifest dice il totale vero.
         with conn.cursor() as cur:
-            cur.execute("""SELECT count(*),
+            cur.execute(f"""SELECT count(*),
                                   count(*) FILTER (WHERE expired_at >=
                                      now() - make_interval(days => 1))
-                             FROM ats_jobs WHERE expired_at IS NOT NULL""")
+                             FROM ats_jobs WHERE expired_at IS NOT NULL
+                               AND {escludi_sql('platform_id')}""")
             storico_tot, chiuse_oggi_db = cur.fetchone()
         blocchi = _blocchi_keyset(conn, """
                 SELECT id, title, platform_id, slug, url, country, city,
                        lang, seniority, posted_at, expired_at,
                        COALESCE(created_at, posted_at, fetched_at)
                   FROM ats_jobs""",
-            f"WHERE expired_at IS NOT NULL {filtro}",
+            f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}",
             (giorni,) if giorni else (), chiave="id")
         for blocco in blocchi:
             for r in blocco:
@@ -1077,17 +1090,19 @@ def _salva_hash(conn, batch: list[tuple]) -> None:
 def _chiusure_massive_delta(conn, da: str, adesso: dt.datetime) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             WITH chiusi AS (
                 SELECT platform_id, slug, count(*) AS n FROM ats_jobs
                  WHERE expired_at > %s::timestamptz
                    AND expired_at <= %s::timestamptz
+                   AND {escludi_sql('platform_id')}
                    AND COALESCE(closure_reason, '') NOT IN
                        ('zombie_365d', 'zombie_365d_backlog', 'last_seen_7d_backlog')
                  GROUP BY 1, 2),
             tot_tenant AS (
                 SELECT platform_id, slug, count(*) AS tot FROM ats_jobs
-                 WHERE expired_at IS NULL OR expired_at > %s::timestamptz
+                 WHERE (expired_at IS NULL OR expired_at > %s::timestamptz)
+                   AND {escludi_sql('platform_id')}
                  GROUP BY 1, 2),
             rifiuto_tenant AS (
                 SELECT c.platform_id, c.slug, c.n, t.tot
@@ -1097,7 +1112,8 @@ def _chiusure_massive_delta(conn, da: str, adesso: dt.datetime) -> list[tuple]:
                 SELECT platform_id, sum(n) AS n FROM chiusi GROUP BY 1),
             tot_platform AS (
                 SELECT platform_id, count(*) AS tot FROM ats_jobs
-                 WHERE expired_at IS NULL OR expired_at > %s::timestamptz
+                 WHERE (expired_at IS NULL OR expired_at > %s::timestamptz)
+                   AND {escludi_sql('platform_id')}
                  GROUP BY 1)
             SELECT platform_id || '/' || slug, n, tot FROM rifiuto_tenant
             UNION ALL
@@ -1205,8 +1221,9 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.created_at > %s::timestamptz "
-            "AND j.created_at <= %s::timestamptz AND j.expired_at IS NULL",
+            f"WHERE j.created_at > %s::timestamptz "
+            f"AND j.created_at <= %s::timestamptz AND j.expired_at IS NULL "
+            f"AND {escludi_sql('j.platform_id')}",
             (da, cutoff_ts), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
@@ -1225,15 +1242,16 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.content_updated_at > %s::timestamptz "
-            "AND j.content_updated_at <= %s::timestamptz "
-            "AND COALESCE(j.created_at, j.posted_at, j.fetched_at) "
-            "<= %s::timestamptz AND j.expired_at IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM ats_jobs d "
-            "WHERE d.duplicate_key = j.duplicate_key "
-            "AND j.duplicate_key IS NOT NULL AND d.expired_at IS NULL "
-            "AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id) "
-            "< (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))",
+            f"WHERE j.content_updated_at > %s::timestamptz "
+            f"AND j.content_updated_at <= %s::timestamptz "
+            f"AND COALESCE(j.created_at, j.posted_at, j.fetched_at) "
+            f"<= %s::timestamptz AND j.expired_at IS NULL "
+            f"AND {escludi_sql('j.platform_id')} "
+            f"AND NOT EXISTS (SELECT 1 FROM ats_jobs d "
+            f"WHERE d.duplicate_key = j.duplicate_key "
+            f"AND j.duplicate_key IS NOT NULL AND d.expired_at IS NULL "
+            f"AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id) "
+            f"< (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))",
             (da, cutoff_ts, da), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
@@ -1267,8 +1285,9 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                       FROM ats_jobs j"""
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.expired_at > %s::timestamptz "
-            "AND j.expired_at <= %s::timestamptz",
+            f"WHERE j.expired_at > %s::timestamptz "
+            f"AND j.expired_at <= %s::timestamptz "
+            f"AND {escludi_sql('j.platform_id')}",
             (da, cutoff_ts), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:

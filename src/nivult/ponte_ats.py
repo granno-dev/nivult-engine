@@ -76,6 +76,7 @@ from urllib.parse import urlparse
 import psycopg
 from psycopg.types.json import Json
 
+from nivult.ats.fonti_escluse import escludi_sql
 from nivult.ats.tech_projection import filtra_skills
 from nivult.config import database_url
 from nivult.ingestion.models import RawJob
@@ -172,7 +173,7 @@ def _idonee(cur_ats: psycopg.Cursor, coppie: list[tuple[str, str]],
     # nome sbagliato. La cura vera e' a monte, riempiendo
     # `ats_companies.company_name`, ed e' dominio dell'ATS: qui non si tocca.
     cur_ats.execute(
-        """
+        f"""
         SELECT j.id::text, j.title, j.url, j.country, j.city,
                COALESCE(j.posted_at, j.fetched_at) AS posted_at,
                (j.posted_at IS NOT NULL
@@ -206,6 +207,7 @@ def _idonee(cur_ats: psycopg.Cursor, coppie: list[tuple[str, str]],
         LEFT JOIN ats_companies co
                ON co.platform_id = j.platform_id AND co.slug = j.slug
         WHERE j.expired_at IS NULL
+          AND {escludi_sql('j.platform_id')}
           -- La data di pubblicazione ha un RIPIEGO: quando la pagina
           -- carriera non la espone (misurato: 45 offerte HR/Italia su 94,
           -- quasi meta' del corpus utile), vale l'ultima volta che lo

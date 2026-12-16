@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import httpx
 import psycopg
 
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO
 from nivult.ats.pii import sanitize_record
 
 URL = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9200")
@@ -126,8 +127,10 @@ def _query(filtri: dict) -> dict:
     if filtri.get("salary_max") is not None:
         bool_query["filter"].append(
             {"range": {"salary_max": {"lte": float(filtri["salary_max"])}}})
+    must_not = [{"terms": {"ats": sorted(PIATTAFORME_ESCLUSE_PUBBLICO)}}]
     if filtri.get("exclude_ats"):
-        bool_query["must_not"] = [_keyword("ats", filtri["exclude_ats"])]
+        must_not.append(_keyword("ats", filtri["exclude_ats"]))
+    bool_query["must_not"] = must_not
     if filtri.get("dal"):
         bool_query["filter"].append(
             {"range": {"posted_at": {"gte": _norm_ts(str(filtri["dal"]))}}})

@@ -39,6 +39,7 @@ import zlib
 
 import duckdb
 
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO
 from nivult.ats.pii import sanitize_record
 
 from .explorer import clean_company_name, employer_key
@@ -709,6 +710,8 @@ def _dove_export(filtri: dict) -> tuple[str, dict]:
     """I filtri del download, condivisi fra stima e scrittura."""
     dove = ["(posted_at IS NULL OR posted_at <= current_timestamp)"]
     par: dict = {}
+    _where_in(dove, par, "ats", "excluded_platform",
+              sorted(PIATTAFORME_ESCLUSE_PUBBLICO), negate=True)
     _where_in(dove, par, "country", "country",
               _valori_export(filtri, "countries", "country"), upper=True)
     _where_tech(dove, par, filtri)
@@ -768,6 +771,8 @@ def scrivi_export(filtri: dict, percorso: str, tetto: int = 0) -> int:
 def _dove_export_aziende(filtri: dict) -> tuple[str, dict]:
     dove = ["company IS NOT NULL"]
     par: dict = {}
+    _where_in(dove, par, "ats", "excluded_platform",
+              sorted(PIATTAFORME_ESCLUSE_PUBBLICO), negate=True)
     _where_in(dove, par, "country", "country",
               _valori_export(filtri, "countries", "country"), upper=True)
     _where_tech(dove, par, filtri)

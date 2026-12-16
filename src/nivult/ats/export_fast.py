@@ -11,6 +11,7 @@ import psycopg
 from .export_io import riga_orjson
 from .export_quality import aggiorna_indice
 from .export_sidecar import _FETCH_SQL, CLEANER_VERSION, CONTENT_HASH_SQL, _clean_row
+from .fonti_escluse import escludi_sql
 from .source_type import PUBLIC_BOARD_PLATFORMS, STAFFING_PLATFORMS
 from .testo import pulito
 
@@ -39,13 +40,13 @@ _TECH_SQL = """SELECT jt.job_id,array_agg(DISTINCT c.canonical_name ORDER BY c.c
  FROM job_technologies jt JOIN technology_catalog c ON c.technology_id=jt.technology_id
  WHERE c.status='published' GROUP BY jt.job_id"""
 
-_MAIN_FROM = """FROM ats_jobs j
+_MAIN_FROM = f"""FROM ats_jobs j
  LEFT JOIN ats_jobs_export_clean ec ON ec.job_id=j.id
  LEFT JOIN ats_jobs_export_outbox o ON o.job_id=j.id
  LEFT JOIN offerte_dettagli d ON d.job_id=j.id
  LEFT JOIN job_classifications x ON x.job_id=j.id
  LEFT JOIN sintesi_finali sf ON sf.job_id=j.id
- WHERE j.expired_at IS NULL"""
+ WHERE j.expired_at IS NULL AND {escludi_sql('j.platform_id')}"""
 _MAIN_SELECT = """SELECT
  j.id,j.title,j.platform_id,j.slug,NULL,j.url,j.country,j.city,j.location,j.lang,
  j.seniority,j.remote,j.skills,j.salary_min,j.salary_max,j.salary_currency,j.posted_at,
