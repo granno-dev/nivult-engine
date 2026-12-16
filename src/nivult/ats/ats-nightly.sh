@@ -125,6 +125,8 @@ if [ -n "$FRANCE_TRAVAIL_CLIENT_ID" ]; then
     >> "$LOG_DIR/ats-nightly.log" 2>&1 \
     && echo "   ok" || echo "   FALLITO"
 fi
+# 16/12/2026 (compliance): bundesanstellung, mycareersfuture ed epraca
+# sono escluse dalla raccolta (servizi_pubblici.FONTI_ESCLUSE); non aggiungerle.
 
 # ── 6. Classificazione GLM: 1500 nuove offerte per notte ──────────
 echo "── classificatore (1500)"

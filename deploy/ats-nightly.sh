@@ -221,7 +221,6 @@ if [ -n "${FRANCE_TRAVAIL_CLIENT_ID:-}" ]; then
     && echo "   ok" || echo "   FALLITO"
 fi
 
-# ── Bundesagentur (Germania) — API pubblica, 100k+ offerte ──────
 echo "── agenzie per il lavoro (sitemap + JSON-LD)"
 "$PY" -m nivult.ats.agenzie >> "$LOG_DIR/ats-nightly.log" 2>&1 \
   && echo "   ok" || echo "   FALLITO (vedi log)"
@@ -231,21 +230,12 @@ echo "── eures (portale UE — copre l'Italia)"
   >> "$LOG_DIR/ats-nightly.log" 2>&1 \
   && echo "   ok" || echo "   FALLITO"
 
-echo "── bundesanstellung (Germania)"
-"$PY" -m nivult.ats.servizi_pubblici --bundesanstellung --limite 2000 \
-  >> "$LOG_DIR/ats-nightly.log" 2>&1 \
-  && echo "   ok" || echo "   FALLITO"
-
-# ── Portali nazionali zero-auth fuori UE (02/10/2026) ────────────
-echo "── mycareersfuture (Singapore, ~95k, UEN del datore)"
-"$PY" -m nivult.ats.servizi_pubblici --mycareersfuture \
-  >> "$LOG_DIR/ats-nightly.log" 2>&1 \
-  && echo "   ok" || echo "   FALLITO"
-
-echo "── epraca (Polonia, backend JSON della SPA nazionale)"
-"$PY" -m nivult.ats.servizi_pubblici --epraca \
-  >> "$LOG_DIR/ats-nightly.log" 2>&1 \
-  && echo "   ok" || echo "   FALLITO"
+# 16/12/2026 (decisione di Giuseppe, compliance): bundesanstellung,
+# mycareersfuture ed epraca NON si raccolgono piu'. Bundesagentur usa
+# credenziali non autorizzate alla redistribuzione (CLAUDE.md);
+# MyCareersFuture vieta la redistribuzione senza permesso scritto (§5, §15-16);
+# ePraca non ha licenza aperta verificata. Le righe storiche restano in
+# ats_jobs ma vengono escluse dagli export e dall'API. Non riattivare.
 
 echo "── nva (Lettonia, dump CSV giornaliero)"
 "$PY" -m nivult.ats.servizi_pubblici --nva \

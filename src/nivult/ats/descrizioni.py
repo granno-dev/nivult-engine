@@ -781,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bamboohr", action="store_true")
     ap.add_argument("--rippling", action="store_true")
     ap.add_argument("--bundesanstellung", action="store_true",
-                    help="JobPosting dalle pagine pubbliche della BA (un host solo: pochi thread)")
+                    help="DISATTIVATA il 16/12/2026 (compliance: fonte esclusa)")
     ap.add_argument("--eightfold", action="store_true",
                     help="position_details pcsx di Eightfold (dettaglio per offerta)")
     ap.add_argument("--adp", action="store_true",
@@ -797,6 +797,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="InHire: dettaglio JSON pubblico con X-Tenant")
     ap.add_argument("--limite", type=int, default=3000)
     args = ap.parse_args(argv)
+    if args.bundesanstellung:
+        from .servizi_pubblici import _MOTIVO_ESCLUSIONE
+        ap.error(f"bundesanstellung: {_MOTIVO_ESCLUSIONE}")
     dsn = os.environ.get(
         "ATS_DATABASE_URL",
         "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
