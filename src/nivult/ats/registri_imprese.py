@@ -69,7 +69,10 @@ def _combacia(nome: str, candidati: list[str],
             continue
         if cn == core:
             return True
-        if not stretto and (core in cn or cn in core):
+        # «Cognome, Nome» (persone fisiche KBO/SIRENE): mai match per
+        # sottostringa — «Vanroey-Noël, Julie» agganciava «vanroey.be».
+        if (not stretto and "," not in nome and "," not in cand
+                and (core in cn or cn in core)):
             return True
     return False
 
@@ -172,22 +175,39 @@ def _fr(cli: httpx.Client, nome: str):
     # (visto: Bureau Veritas -> 14 dipendenti).
     migliore = None
     for ris in r.json().get("results", []):
+        # 16/12/2026 (compliance SIRENE, doc recherche-entreprises.api.gouv.fr/docs/):
+        # solo unita' legali con diffusione completa ('O'), attive ('A') e
+        # NON persone fisiche / entrepreneur individuel (nature_juridique 1*/2*
+        # o complements.est_entrepreneur_individuel).
+        if ris.get("statut_diffusion") != "O":
+            continue
+        if ris.get("etat_administratif") != "A":
+            continue
+        nat = str(ris.get("nature_juridique") or "") or None
+        if (nat or "").startswith(("1", "2")):
+            continue
+        complements = ris.get("complements") or {}
+        if complements.get("est_entrepreneur_individuel") is True:
+            continue
         nomi = [ris.get("nom_complet"), ris.get("nom_raison_sociale"),
                 ris.get("sigle")]
         if not _combacia(nome, [n for n in nomi if n]):
             continue
         fascia = _TRANCHE.get(ris.get("tranche_effectif_salarie") or "")
         sede = ris.get("siege") or {}
-        nat = str(ris.get("nature_juridique") or "") or None
+        diff_sede = sede.get("statut_diffusion_etablissement")
+        indirizzo_ok = diff_sede in (None, "", "O")
         scheda = _scheda(
             legal_name=ris.get("nom_raison_sociale") or ris.get("nom_complet"),
             registro_id=ris.get("siren"), legal_form_code=nat,
             legal_form=_NATURE_FR.get(nat or ""),
-            street=sede.get("adresse"), postal_code=sede.get("code_postal"),
-            city=sede.get("libelle_commune"), country="FR",
-            latitude=_num(sede.get("latitude")), longitude=_num(sede.get("longitude")),
+            street=sede.get("adresse") if indirizzo_ok else None,
+            postal_code=sede.get("code_postal") if indirizzo_ok else None,
+            city=sede.get("libelle_commune") if indirizzo_ok else None, country="FR",
+            latitude=_num(sede.get("latitude")) if indirizzo_ok else None,
+            longitude=_num(sede.get("longitude")) if indirizzo_ok else None,
             founded=ris.get("date_creation"), categoria=ris.get("categorie_entreprise"),
-            status="active" if ris.get("etat_administratif") == "A" else None)
+            status="active")
         cand = (_nace(ris.get("activite_principale")),
                 fascia[1] if fascia else None,
                 fascia[0] if fascia else None, scheda)
@@ -543,7 +563,9 @@ def _be(cli: httpx.Client, nome: str):
         return None
     try:
         righe = c.execute("""SELECT numero, stato, forma_codice, forma, inizio, nome, nomi, via, civico, cap, comune, nace
-                               FROM kbo_imprese WHERE nome_norm = %s OR nome_norm LIKE %s LIMIT 20""",
+                               FROM kbo_imprese
+                              WHERE (nome_norm = %s OR nome_norm LIKE %s)
+                                AND nullif(forma_codice, '') IS NOT NULL LIMIT 20""",
                           (chiave, chiave + " %")).fetchall()
     except psycopg.errors.UndefinedTable:
         return None
@@ -551,6 +573,8 @@ def _be(cli: httpx.Client, nome: str):
     # tutti (sociale, commerciale, abbreviazione)
     righe.sort(key=lambda r: (r[1] != "AC", r[11] is None, r[7] is None))
     for numero, stato, fcod, forma, inizio, nome_reg, nomi, via, civico, cap, comune, nace in righe:
+        if not (fcod or "").strip():
+            continue
         if not _combacia(nome, [nome_reg] + [x for x in (nomi or "").split(" | ") if x]):
             continue
         scheda = _scheda(legal_name=nome_reg, registro_id=numero, legal_form_code=fcod, legal_form=forma,
