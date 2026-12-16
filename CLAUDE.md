@@ -1805,16 +1805,26 @@ risultato (`ok <ts> <byte> <durata> <sha256>`) lo scrive in
 `/opt/nivult/backup-state`, che canarino e sentinella leggono.
 
 `deploy/backup.sh`/`backup-n5.sh` (`pg_dumpall` dalla replica) sono superati
-dal 3/12/2026 (commit `59b22f0`). La **replica streaming** verso l'N5 è **ferma
-dal 30/11/2026**: lo slot `n5_replica_v2` non è sopravvissuto al riavvio del
-primario e non è mai stato ricreato, e i retry del N5 sono cessati il 6/12.
-L'N5 **non riceve più copie**: la seconda copia 3-2-1 resta sospesa finché la
-replica non viene reimbastita a mano (slot ricreato sul primario +
-re-basebackup verso il N5).
+dal 3/12/2026 (commit `59b22f0`). La **replica streaming** verso l'N5, rimasta
+senza slot dal riavvio del primario del 30/11, è **di nuovo attiva dal
+13/12/2026** dopo il re-basebackup (`.kimi-logs/gennaio/replica-n5-20261213.md`):
+slot `n5_replica_v2` in streaming, lag ~0,04 s, `hot_standby_feedback=off`.
+**Non è però sicura per un failover:** il container `nivult-replica` gira
+ancora sul tag mobile `pgvector/pgvector:pg17`, che ora tira **glibc 2.41**
+contro la **2.36** del primario (*collation mismatch*). Va riallineata
+urgentemente sul tag/digest bookworm del primario (**backlog ad alta
+priorità**).
+
+**RPO: fino a 24 ore.** Il backup è freddo, giornaliero e senza archiviazione
+WAL: tra una notte e l'altra la perdita massima è un giorno intero. I ~40
+minuti misurati il 16/12 (ultima scrittura alle 04:03 → fine backup alle
+04:43) sono solo lo scarto interno al singolo backup, **non** l'RPO: il resto
+della finestra lo copre la replica streaming sull'N5.
 
 **Sul server sta solo il certificato pubblico.** Quella macchina può produrre
 backup ma non può rileggerli: se viene compromessa, l'attaccante non ottiene lo
-storico. La chiave privata vive nel password manager e sul Mac, mai altrove.
+storico. La chiave privata vive nel password manager e sul Mac, mai altrove: la
+usa **solo Giuseppe**, mai su disco né in mano agli agenti.
 
 Conseguenza da tenere a mente: **il server non può verificare i propri backup.**
 Riesce a controllare che lo sha256 coincida con quello sulla Storage Box e che
@@ -1825,10 +1835,9 @@ fuori, con la chiave privata. Va fatto ogni trimestre.
 **Eseguito il 2026-08-23** su un database di prova da 115 MB e 200.000 righe
 (formato di allora, `pg_dumpall`): dump → cifratura → Storage Box → download →
 decifratura sul Mac → ripristino in un container `pgvector/pgvector:pg17`.
-Impronta dei dati identica all'originale, indici e ruoli ripristinati. Il
-ripristino del formato base va ripetuto su un PG 17 di prova con la stessa
-cadenza: il tar estratto è una data directory, va avviato come server (stessa
-major version), non importato con `psql`.
+Impronta dei dati identica all'originale, indici e ruoli ripristinati. Sul
+formato attuale (base backup fisico) la prova è stata rifatta il
+**16/12/2026** sull'N5 con esito **PASS** (procedura sotto).
 
 Se la copia off-site non è configurata o fallisce, lo script **esce in errore**
 (`backup-state` = `failed`, canarino e sentinella chiamano). Un backup che vive
@@ -1844,15 +1853,52 @@ automatico delle 04:00 aveva ucciso `pg_basebackup` lasciando in
 chiamavano finché lo stato non invecchiava. I `.part` sullo Storage Box
 vengono comunque sovrascritti al rilancio (`rclone copyto` / `rclone rcat`).
 
-Ripristino:
+**Ripristino (base backup fisico PG 17).** Dal 03/12 il backup è un `tar.gz`
+con la **data directory alla radice** e il WAL già in `pg_wal/`: si estrae in
+una `pgdata` vuota e si avvia come server, **mai** importato con `psql`.
+Immagine a **digest bloccato**:
+`pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd`
+(Debian bookworm, glibc 2.36). Mai il tag mobile `pgvector/pgvector:pg17`, che
+ora tira glibc 2.41.
+
+Chiave e password stanno **solo in `/dev/shm`** (verificarne prima l'assenza) e
+vengono distrutte alla fine; decifratura in pipe diretta nell'estrazione,
+nessun tar in chiaro su disco:
 
 ```bash
 openssl cms -decrypt -stream -inform DER \
   -in nivult-base-AAAA-MM-GG-hybrid.tar.gz.enc.key.enc \
-  -inkey nivult-backup-PRIVATE.pem -out backup-password
-openssl enc -d -aes-256-cbc -pbkdf2 -pass file:backup-password \
-  -in nivult-base-AAAA-MM-GG-hybrid.tar.gz.enc | tar -xzf -
+  -inkey /dev/shm/k.pem -out /dev/shm/pw && \
+openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/dev/shm/pw \
+  -in nivult-base-AAAA-MM-GG-hybrid.tar.gz.enc | tar -xzf - -C pgdata
+shred -u /dev/shm/k.pem /dev/shm/pw
 ```
+
+Checklist pre-avvio, nell'ordine:
+
+1. `chown -R 999:999 pgdata` e `chmod 700 pgdata` (l'estrazione da root lascia
+   uid misti, es. `backup_manifest`).
+2. Rimuovere `standby.signal`/`recovery.signal` e neutralizzare
+   `primary_conninfo`/`primary_slot_name` nella configurazione.
+3. `pg_verifybackup -e` sulla directory **prima** dell'avvio (in container
+   `--rm --network none`): PG 17 non verifica il formato tar.
+
+Avvio isolato con `--network none` (nessuna porta pubblicata, si lavora via
+`docker exec`), `--shm-size 1g` e
+`-c archive_mode=off -c synchronous_standby_names='' -c listen_addresses=localhost`.
+Tempi misurati il **16/12/2026** sull'N5: trasferimento **37m45s**,
+decifratura + estrazione **16m24s**, `pg_verifybackup` **2m21s**, avvio
+**21m30s** (replay di ~26 GB di WAL) → **RTO end-to-end 1h19m**. Esito **PASS**:
+0 errori, 0 *collation mismatch*, **485 + 253 indici** tutti validi; `amcheck`
+non eseguito (estensione assente).
+
+Controlli finali e pulizia:
+
+- Controllare `pg_database_collation_actual_version(oid)` (2.36 ovunque),
+  conteggi delle tabelle principali, estensioni, indici non validi, trigger e
+  una smoke query.
+- Rimuovere container, immagine (per digest) e directory di lavoro, verificando
+  `docker ps` prima e dopo.
 
 ### Ruoli Postgres
 
@@ -1940,12 +1986,14 @@ per i backup significa considerare compromesso tutto lo storico cifrato con essa
 
 ### Debiti aperti
 
-- **Il ripristino va fatto sulla stessa immagine.** Il database di produzione
-  nasce con `LOCALE = 'en_US.utf8'`, che su macOS non esiste: un
-  `CREATE DATABASE` da quel dump fallisce con `invalid LC_COLLATE locale name`.
-  Si ripristina dentro `pgvector/pgvector:pg17`, decifrando dove sta la chiave
-  privata e mandando il dump in chiaro via SSH nel container. Scoperto facendo
-  il ripristino, non leggendo lo script.
+- **Il ripristino va fatto sulla stessa immagine (digest bloccato).** Il
+  database di produzione nasce con `LOCALE = 'en_US.utf8'` e glibc 2.36: su
+  macOS la locale non esiste, e una glibc diversa cambia le regole di
+  collazione. Il base backup fisico si ripristina avviando la `pgdata` estratta
+  dentro `pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd`
+  (Debian bookworm, glibc 2.36), decifrando dove sta la chiave privata e
+  trasferendo l'archivio cifrato via SSH, mai in chiaro su disco. Scoperto
+  facendo il ripristino, non leggendo lo script.
 - **`gitleaks` non è installato sul Mac**, quindi l'hook usa la scansione di
   riserva. In CI gira quello vero.
 - **La CI non era mai stata verde**, e nessuno lo sapeva: `gh` non è
