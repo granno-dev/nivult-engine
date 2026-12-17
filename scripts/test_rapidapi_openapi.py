@@ -259,3 +259,9 @@ def test_published_spec_shape_for_rapidapi():
             assert "FastAPI" not in node, f"{path}: FastAPI nei testi"
 
     walk(SPEC)
+
+
+def test_listing_has_no_framework_or_internal_env_mentions():
+    listing = (ROOT / "docs" / "rapidapi-listing.md").read_text(encoding="utf-8")
+    assert "FastAPI" not in listing
+    assert "DEMO_" not in listing

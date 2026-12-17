@@ -176,7 +176,7 @@ The Delta endpoint returns 403 through RapidAPI. One-time direct top-ups do not 
 - **401** — missing, invalid, or revoked credentials.
 - **403** — the channel or direct subscription does not include the requested resource.
 - **404** — company or requested resource not found.
-- **422** — FastAPI parameter validation failed, such as `limit=0`, `limit=501`, or a non-integer limit. Its `detail` is an array.
+- **422** — Parameter validation failed, such as `limit=0`, `limit=501`, or a non-integer limit. Its `detail` is an array.
 - **429** — RapidAPI plan quota/rate limit, backend rate limit, or exhausted direct credits on paid-data endpoints. Direct Usage and coverage never return 429 for zero balance.
 - **503** — the direct credit counter or database is temporarily unavailable; the request fails closed.
 
