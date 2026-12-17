@@ -14,10 +14,12 @@ esplicitamente il supporto; ``kosovo="escludi"`` e' l'unica altra policy.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
 import tempfile
+import threading
 import unicodedata
 import zipfile
 from collections.abc import Iterator
@@ -308,6 +310,8 @@ _REMOTE = re.compile(
 _WORLDWIDE = re.compile(r"\b(worldwide|multiple\s+locations?)\b", re.IGNORECASE)
 _PREFISSO = re.compile(
     r"^\s*(?:greater|metropolitan|metro)(?:\s+(?:area|region))?\s+", re.IGNORECASE)
+log = logging.getLogger(__name__)
+
 _SPECIALI_PAESI = {
     "uk": "GB", "u k": "GB", "el": "GR", "usa": "US", "u s": "US",
     "u s a": "US", "uae": "AE", "u a e": "AE",
@@ -319,7 +323,12 @@ class GeoNamesResolver:
 
     def __init__(self, percorso: str | os.PathLike):
         self.percorso = os.fspath(percorso)
-        self._conn: sqlite3.Connection | None = None
+        # Una connessione per (thread, pid): sqlite3 vieta l'uso fra thread e
+        # una connessione ereditata da un fork non va riusata dal figlio.
+        self._locale = threading.local()
+        self._registro: list[sqlite3.Connection] = []
+        self._registro_lock = threading.Lock()
+        self._pid_registro = os.getpid()
         self._errore = False
 
     @property
@@ -331,9 +340,16 @@ class GeoNamesResolver:
         return str(row[0])
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        pid = os.getpid()
+        with self._registro_lock:
+            conns, self._registro = self._registro, []
+            self._locale = threading.local()
+            self._pid_registro = pid
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     def __enter__(self) -> Self:
         return self
@@ -342,13 +358,18 @@ class GeoNamesResolver:
         self.close()
 
     def _connection(self) -> sqlite3.Connection:
-        if self._conn is not None:
-            return self._conn
+        pid = os.getpid()
+        conn = getattr(self._locale, "conn", None)
+        if conn is not None and getattr(self._locale, "pid", None) == pid:
+            return conn
         if self._errore:
             raise sqlite3.DatabaseError("snapshot GeoNames invalido")
         real_path = os.path.realpath(self.percorso)
         try:
-            conn = sqlite3.connect(f"file:{real_path}?mode=ro&immutable=1", uri=True)
+            # check_same_thread=False solo perche' close() puo' chiuderle da
+            # un altro thread: ogni connessione la usa un solo thread.
+            conn = sqlite3.connect(f"file:{real_path}?mode=ro&immutable=1", uri=True,
+                                   check_same_thread=False)
             conn.row_factory = sqlite3.Row
             tabelle = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -358,7 +379,13 @@ class GeoNamesResolver:
                     or versione[0] != SCHEMA_VERSION:
                 raise sqlite3.DatabaseError("schema GeoNames non riconosciuto")
             conn.execute("SELECT geonameid FROM luoghi LIMIT 1").fetchone()
-            self._conn = conn
+            self._locale.conn = conn
+            self._locale.pid = pid
+            with self._registro_lock:
+                if self._pid_registro != pid:
+                    self._registro = []  # figlio: le connessioni del padre non sono nostre
+                self._pid_registro = pid
+                self._registro.append(conn)
             return conn
         except (OSError, sqlite3.Error):
             self._errore = True
@@ -477,6 +504,9 @@ class GeoNamesResolver:
         try:
             row = self._paese(nome)
             return self._country_result(row) if row is not None else self._unresolved()
+        except sqlite3.ProgrammingError:
+            log.error("GeoNames: sqlite3.ProgrammingError, non e' un'offerta irrisolta")
+            raise
         except (OSError, sqlite3.Error):
             return self._unresolved()
 
@@ -573,6 +603,9 @@ class GeoNamesResolver:
                     remote_scope = "country"
                 return self._country_result(paese_row, remote_scope)
             return self._unresolved(remote_scope)
+        except sqlite3.ProgrammingError:
+            log.error("GeoNames: sqlite3.ProgrammingError, non e' un'offerta irrisolta")
+            raise
         except (OSError, sqlite3.Error):
             return self._unresolved(remote_scope)
 
