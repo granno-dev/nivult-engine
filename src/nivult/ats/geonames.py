@@ -20,7 +20,9 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 import unicodedata
+import weakref
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -318,34 +320,57 @@ _SPECIALI_PAESI = {
 }
 
 
+_RIPROVA_S = 60.0
+_LOG_OGNI_S = 60.0
+_ora = time.monotonic  # sostituibile nei test: niente sleep
+_resolver_vivi: weakref.WeakSet[GeoNamesResolver] = weakref.WeakSet()
+
+
+def _dopo_fork_figlio() -> None:
+    # Un altro thread del padre poteva tenere il lock al momento del fork: nel
+    # figlio quel thread non esiste piu', quindi lock e connessione si rifanno.
+    for r in list(_resolver_vivi):
+        r._lock = threading.RLock()
+        r._conn = None
+        r._pid = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_dopo_fork_figlio)
+
+
 class GeoNamesResolver:
-    """Resolver su un solo snapshot; la connessione e' sempre ro+immutable."""
+    """Resolver su un solo snapshot; la connessione e' sempre ro+immutable.
+
+    UNA connessione per processo (legata al PID), condivisa fra i thread e
+    protetta da un RLock tenuto per tutta la durata di ogni chiamata pubblica
+    (execute + fetch insieme). Niente connessioni per thread: i pool che creano
+    thread nuovi a ogni giro non fanno crescere ne' descrittori ne' memoria.
+    """
 
     def __init__(self, percorso: str | os.PathLike):
         self.percorso = os.fspath(percorso)
-        # Una connessione per (thread, pid): sqlite3 vieta l'uso fra thread e
-        # una connessione ereditata da un fork non va riusata dal figlio.
-        self._locale = threading.local()
-        self._registro: list[sqlite3.Connection] = []
-        self._registro_lock = threading.Lock()
-        self._pid_registro = os.getpid()
-        self._errore = False
+        self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        self._pid: int | None = None
+        self._errore_ts: float | None = None
+        self._ultimo_log = -_LOG_OGNI_S
+        _resolver_vivi.add(self)
 
     @property
     def version(self) -> str:
-        row = self._connection().execute(
-            "SELECT valore FROM meta WHERE chiave='created_utc'").fetchone()
-        if row is None:
-            raise sqlite3.DatabaseError("snapshot GeoNames senza created_utc")
-        return str(row[0])
+        with self._lock:
+            row = self._connection().execute(
+                "SELECT valore FROM meta WHERE chiave='created_utc'").fetchone()
+            if row is None:
+                raise sqlite3.DatabaseError("snapshot GeoNames senza created_utc")
+            return str(row[0])
 
     def close(self) -> None:
-        pid = os.getpid()
-        with self._registro_lock:
-            conns, self._registro = self._registro, []
-            self._locale = threading.local()
-            self._pid_registro = pid
-        for conn in conns:
+        with self._lock:
+            conn, self._conn, self._pid = self._conn, None, None
+            self._errore_ts = None
+        if conn is not None:
             try:
                 conn.close()
             except sqlite3.Error:
@@ -358,16 +383,17 @@ class GeoNamesResolver:
         self.close()
 
     def _connection(self) -> sqlite3.Connection:
+        """Da chiamare SOLO col lock tenuto."""
         pid = os.getpid()
-        conn = getattr(self._locale, "conn", None)
-        if conn is not None and getattr(self._locale, "pid", None) == pid:
-            return conn
-        if self._errore:
+        if self._conn is not None and self._pid == pid:
+            return self._conn
+        if self._conn is not None:
+            self._conn = None  # ereditata da un fork: non e' nostra, non si chiude
+        if self._errore_ts is not None and _ora() - self._errore_ts < _RIPROVA_S:
             raise sqlite3.DatabaseError("snapshot GeoNames invalido")
         real_path = os.path.realpath(self.percorso)
+        conn = None
         try:
-            # check_same_thread=False solo perche' close() puo' chiuderle da
-            # un altro thread: ogni connessione la usa un solo thread.
             conn = sqlite3.connect(f"file:{real_path}?mode=ro&immutable=1", uri=True,
                                    check_same_thread=False)
             conn.row_factory = sqlite3.Row
@@ -379,17 +405,22 @@ class GeoNamesResolver:
                     or versione[0] != SCHEMA_VERSION:
                 raise sqlite3.DatabaseError("schema GeoNames non riconosciuto")
             conn.execute("SELECT geonameid FROM luoghi LIMIT 1").fetchone()
-            self._locale.conn = conn
-            self._locale.pid = pid
-            with self._registro_lock:
-                if self._pid_registro != pid:
-                    self._registro = []  # figlio: le connessioni del padre non sono nostre
-                self._pid_registro = pid
-                self._registro.append(conn)
-            return conn
         except (OSError, sqlite3.Error):
-            self._errore = True
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            self._errore_ts = _ora()
             raise
+        self._conn, self._pid, self._errore_ts = conn, pid, None
+        return conn
+
+    def _errore_programmazione(self) -> None:
+        adesso = _ora()
+        if adesso - self._ultimo_log >= _LOG_OGNI_S:
+            self._ultimo_log = adesso
+            log.error("GeoNames: sqlite3.ProgrammingError, risultato unresolved")
 
     @staticmethod
     def _unresolved(remote_scope: str | None = None) -> GeoResult:
@@ -502,11 +533,12 @@ class GeoNamesResolver:
 
     def country(self, nome: str | None) -> GeoResult | None:
         try:
-            row = self._paese(nome)
-            return self._country_result(row) if row is not None else self._unresolved()
+            with self._lock:
+                row = self._paese(nome)
+                return self._country_result(row) if row is not None else self._unresolved()
         except sqlite3.ProgrammingError:
-            log.error("GeoNames: sqlite3.ProgrammingError, non e' un'offerta irrisolta")
-            raise
+            self._errore_programmazione()
+            return self._unresolved()
         except (OSError, sqlite3.Error):
             return self._unresolved()
 
@@ -520,92 +552,93 @@ class GeoNamesResolver:
         testo = _REMOTE.sub(" ", testo)
         remote_scope = "worldwide" if worldwide else ("unknown" if remote else None)
         try:
-            paese_row = self._paese(country) if country else None
-            if country and paese_row is None:
-                return self._unresolved(remote_scope)
-            codice = paese_row["country"] if paese_row is not None else None
-            stato_row = self._stato(state, codice) if state else None
-            if state and stato_row is None:
-                return self._unresolved(remote_scope)
-            if stato_row is not None:
-                if codice and stato_row["country"] != codice:
+            with self._lock:
+                paese_row = self._paese(country) if country else None
+                if country and paese_row is None:
                     return self._unresolved(remote_scope)
-                codice = stato_row["country"]
-                paese_row = self._paese(codice)
-            parti = [p.strip() for p in re.split(r"[,/|():]+", testo) if p.strip()]
-            restanti: list[str] = []
-            intento_stato = False
-            for parte in parti:
-                if paese_row is None:
-                    candidato, resto = self._stacca(parte, self._paese)
-                    if candidato is not None:
-                        # Georgia e altre collisioni admin/paese restano admin
-                        # quando il contesto contiene una localita' separata.
-                        if len(parti) > 1 and not resto and self._stati(parte):
-                            restanti.append(parte)
-                            continue
-                        paese_row = candidato
-                        codice = candidato["country"]
-                        parte = resto
-                if parte:
-                    restanti.append(parte)
-            residue: list[str] = []
-            for parte in restanti:
-                if stato_row is not None and (len(parti) > 1 or len(parte.split()) > 1):
-                    ripetuto, resto = self._stacca(
-                        parte, lambda t, codice=codice: self._stato(t, codice))
-                    if ripetuto is not None:
-                        if ripetuto["geonameid"] != stato_row["geonameid"]:
-                            return self._unresolved(remote_scope)
-                        if resto:
-                            residue.append(resto)
-                        continue
-                if stato_row is None:
-                    candidato, resto = self._stacca(
-                        parte, lambda t, codice=codice: self._stato(t, codice))
-                    if candidato is not None:
-                        stato_row = candidato
-                        intento_stato = True
-                        if codice and candidato["country"] != codice:
-                            return self._unresolved(remote_scope)
-                        codice = candidato["country"]
-                        paese_row = self._paese(codice)
-                        if resto:
-                            residue.append(resto)
-                        continue
-                    if self._stati(_PREFISSO.sub("", parte), codice):
-                        intento_stato = True
-                if parte:
-                    residue.append(parte)
-            candidate_citta = ([city] if city else []) + residue
-            citta_row = None
-            if not intento_stato or city or residue:
-                for candidato in candidate_citta:
-                    pulito = _PREFISSO.sub("", candidato).strip()
-                    if not pulito:
-                        continue
-                    trovata = self._citta(pulito, codice, stato_row)
-                    if trovata is None:
-                        continue
-                    if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
+                codice = paese_row["country"] if paese_row is not None else None
+                stato_row = self._stato(state, codice) if state else None
+                if state and stato_row is None:
+                    return self._unresolved(remote_scope)
+                if stato_row is not None:
+                    if codice and stato_row["country"] != codice:
                         return self._unresolved(remote_scope)
-                    citta_row = trovata
-            if citta_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "city"
-                return self._city_result(citta_row, stato_row, remote_scope)
-            if stato_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "state"
-                return self._state_result(stato_row, remote_scope)
-            if paese_row is not None:
-                if remote_scope == "unknown":
-                    remote_scope = "country"
-                return self._country_result(paese_row, remote_scope)
-            return self._unresolved(remote_scope)
+                    codice = stato_row["country"]
+                    paese_row = self._paese(codice)
+                parti = [p.strip() for p in re.split(r"[,/|():]+", testo) if p.strip()]
+                restanti: list[str] = []
+                intento_stato = False
+                for parte in parti:
+                    if paese_row is None:
+                        candidato, resto = self._stacca(parte, self._paese)
+                        if candidato is not None:
+                            # Georgia e altre collisioni admin/paese restano admin
+                            # quando il contesto contiene una localita' separata.
+                            if len(parti) > 1 and not resto and self._stati(parte):
+                                restanti.append(parte)
+                                continue
+                            paese_row = candidato
+                            codice = candidato["country"]
+                            parte = resto
+                    if parte:
+                        restanti.append(parte)
+                residue: list[str] = []
+                for parte in restanti:
+                    if stato_row is not None and (len(parti) > 1 or len(parte.split()) > 1):
+                        ripetuto, resto = self._stacca(
+                            parte, lambda t, codice=codice: self._stato(t, codice))
+                        if ripetuto is not None:
+                            if ripetuto["geonameid"] != stato_row["geonameid"]:
+                                return self._unresolved(remote_scope)
+                            if resto:
+                                residue.append(resto)
+                            continue
+                    if stato_row is None:
+                        candidato, resto = self._stacca(
+                            parte, lambda t, codice=codice: self._stato(t, codice))
+                        if candidato is not None:
+                            stato_row = candidato
+                            intento_stato = True
+                            if codice and candidato["country"] != codice:
+                                return self._unresolved(remote_scope)
+                            codice = candidato["country"]
+                            paese_row = self._paese(codice)
+                            if resto:
+                                residue.append(resto)
+                            continue
+                        if self._stati(_PREFISSO.sub("", parte), codice):
+                            intento_stato = True
+                    if parte:
+                        residue.append(parte)
+                candidate_citta = ([city] if city else []) + residue
+                citta_row = None
+                if not intento_stato or city or residue:
+                    for candidato in candidate_citta:
+                        pulito = _PREFISSO.sub("", candidato).strip()
+                        if not pulito:
+                            continue
+                        trovata = self._citta(pulito, codice, stato_row)
+                        if trovata is None:
+                            continue
+                        if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
+                            return self._unresolved(remote_scope)
+                        citta_row = trovata
+                if citta_row is not None:
+                    if remote_scope == "unknown":
+                        remote_scope = "city"
+                    return self._city_result(citta_row, stato_row, remote_scope)
+                if stato_row is not None:
+                    if remote_scope == "unknown":
+                        remote_scope = "state"
+                    return self._state_result(stato_row, remote_scope)
+                if paese_row is not None:
+                    if remote_scope == "unknown":
+                        remote_scope = "country"
+                    return self._country_result(paese_row, remote_scope)
+                return self._unresolved(remote_scope)
         except sqlite3.ProgrammingError:
-            log.error("GeoNames: sqlite3.ProgrammingError, non e' un'offerta irrisolta")
-            raise
+            self._errore_programmazione()
+            return self._unresolved(remote_scope)
         except (OSError, sqlite3.Error):
             return self._unresolved(remote_scope)
 
