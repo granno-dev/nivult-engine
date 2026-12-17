@@ -13,8 +13,8 @@ _SPORCO = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 
-def nome_sporco(nome: str | None) -> bool:
-    return not nome_valido(nome) or bool(_SPORCO.search(nome.strip()))
+def nome_sporco(nome: str | None, slug: str | None = None) -> bool:
+    return not nome_valido(nome, "ukg", slug) or bool(_SPORCO.search(nome.strip()))
 
 
 def nome_da_slug(slug: str | None) -> str | None:
@@ -23,13 +23,13 @@ def nome_da_slug(slug: str | None) -> str | None:
     return slug.replace("-", " ").title()
 
 
-def pulisci_nome(nome: str | None) -> str | None:
+def pulisci_nome(nome: str | None, slug: str | None = None) -> str | None:
     if not nome:
         return None
     n = re.sub(r"\s+", " ", nome).strip(" \t\r\n-|–—")
     if not n or _SPORCO.search(n):
         return None
-    return pulisci(n)
+    return pulisci(n, "ukg", slug)
 
 
 def _dominio(url: str | None) -> str | None:
@@ -45,13 +45,13 @@ def _dominio(url: str | None) -> str | None:
     return host
 
 
-def _nome_home(html: str) -> str | None:
+def _nome_home(html: str, slug: str | None = None) -> str | None:
     for tag in re.findall(r"<meta[^>]+og:site_name[^>]*>", html, re.IGNORECASE):
         contenuto = re.search(r"content\s*=\s*\"([^\"]+)\"", tag, re.IGNORECASE)
         if not contenuto:
             contenuto = re.search(r"content\s*=\s*'([^']+)'", tag, re.IGNORECASE)
         if contenuto:
-            nome = pulisci_nome(contenuto.group(1))
+            nome = pulisci_nome(contenuto.group(1), slug)
             if nome:
                 return nome
     title = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
@@ -59,7 +59,7 @@ def _nome_home(html: str) -> str | None:
         return None
     testo = re.sub(r"<[^>]+>", " ", title.group(1))
     candidato = re.split(r"\s+[|–—]\s+|\s+-\s+", testo, maxsplit=1)[0]
-    return pulisci_nome(candidato)
+    return pulisci_nome(candidato, slug)
 
 
 def leggi_board(client: httpx.Client, slug: str, home: bool = True) -> dict:
@@ -74,14 +74,14 @@ def leggi_board(client: httpx.Client, slug: str, home: bool = True) -> dict:
             board = json.JSONDecoder().raw_decode(html[marker.end():])[0]
         except (json.JSONDecodeError, TypeError):
             board = {}
-    nome = pulisci_nome(board.get("Name"))
+    nome = pulisci_nome(board.get("Name"), slug)
     logo = re.search(r"logoHref\s*:\s*['\"]([^'\"]+)", html)
     dominio = _dominio(logo.group(1) if logo else None)
     if not nome and dominio and home:
         try:
             pagina = client.get(f"https://{dominio}")
             if pagina.status_code == 200:
-                nome = _nome_home(pagina.text)
+                nome = _nome_home(pagina.text, slug)
         except httpx.HTTPError:
             pass
     return {"company_name": nome, "site_domain": dominio,

@@ -32,42 +32,58 @@ COLONNE_ATTESE = (
     "tenant", "piattaforma", "offerte", "nome attuale", "dominio attuale",
     "nome proposto", "dominio proposto", "prova con fonte", "classe",
 )
+COLONNE_OPZIONALI = ("esito", "esito_mio")
 CLASSI = frozenset({"A", "B", "C", "D", "E", "A/B", "A/C", "A/D", "A/E",
                     "B/C", "B/D", "B/E", "C/D", "C/E", "D/E"})
+ESITI_VALIDI = frozenset({"", "proposta", "invariato", "lasciato_da_parte"})
 
 
 def carica_proposte(percorso: str) -> list[dict]:
     with open(percorso, encoding="utf-8", newline="") as f:
         righe = list(csv.DictReader(f, delimiter="\t"))
-    if righe and tuple(righe[0].keys()) != COLONNE_ATTESE:
-        raise SystemExit(f"intestazione TSV non valida: {tuple(righe[0].keys())}")
+    if righe:
+        chiavi = tuple(righe[0].keys())
+        if chiavi[:len(COLONNE_ATTESE)] != COLONNE_ATTESE or any(
+                k not in COLONNE_ATTESE + COLONNE_OPZIONALI for k in chiavi):
+            raise SystemExit(f"intestazione TSV non valida: {chiavi}")
     valide = []
     for n, r in enumerate(righe, 2):
         classe = (r["classe"] or "").strip()
         if classe not in CLASSI:
             raise SystemExit(f"riga {n}: classe sconosciuta {classe!r}")
+        pid = r["piattaforma"].strip()
+        slug = r["tenant"].strip()
+        esito_tsv = (r.get("esito") or "").strip()
+        if esito_tsv not in ESITI_VALIDI:
+            raise SystemExit(f"riga {n}: esito sconosciuto {esito_tsv!r}")
+        nome_att = (r["nome attuale"] or "").strip() or None
+        dom_att = (r["dominio attuale"] or "").strip() or None
         nome_nuovo = (r["nome proposto"] or "").strip() or None
         dom_nuovo = (r["dominio proposto"] or "").strip() or None
+        if esito_tsv in ("invariato", "lasciato_da_parte"):
+            nome_nuovo = nome_att if esito_tsv == "invariato" else None
+            dom_nuovo = dom_att if esito_tsv == "invariato" else dom_nuovo
         if dom_nuovo:
             dom_nuovo = normalize_company_domain(dom_nuovo)
             if not dom_nuovo:
                 raise SystemExit(f"riga {n}: dominio proposto non valido {r['dominio proposto']!r}")
-        if nome_nuovo and not nome_valido(nome_nuovo):
+        if nome_nuovo and not nome_valido(nome_nuovo, pid, slug):
             raise SystemExit(f"riga {n}: nome proposto respinto (QID/segnaposto): {nome_nuovo!r}")
-        if "D" in classe and not (nome_nuovo or dom_nuovo):
+        if "D" in classe and not (nome_nuovo or dom_nuovo) and esito_tsv != "lasciato_da_parte":
             raise SystemExit(f"riga {n}: classe {classe} senza fonte dichiarata non si ripara")
         if ("C" in classe or "E" in classe) and not (r["prova con fonte"] or "").strip():
             raise SystemExit(f"riga {n}: classe {classe} senza prova indipendente")
         valide.append({
-            "tenant": r["tenant"].strip(),
-            "piattaforma": r["piattaforma"].strip(),
+            "tenant": slug,
+            "piattaforma": pid,
             "offerte": int(r["offerte"] or 0),
-            "nome_attuale": (r["nome attuale"] or "").strip() or None,
-            "dominio_attuale": (r["dominio attuale"] or "").strip() or None,
+            "nome_attuale": nome_att,
+            "dominio_attuale": dom_att,
             "nome_nuovo": nome_nuovo,
             "dominio_nuovo": dom_nuovo,
             "fonte": (r["prova con fonte"] or "").strip(),
             "classe": classe,
+            "esito_tsv": esito_tsv,
         })
     return valide
 
@@ -90,9 +106,13 @@ def pianifica(conn, proposte: list[dict]) -> list[dict]:
             piano.append({**p, "esito": "assente"})
             continue
         cid, nome_db, nome_src, dom_db, dom_src = riga
+        if p.get("esito_tsv") == "lasciato_da_parte":
+            piano.append({**p, "esito": "lasciato_da_parte"})
+            continue
+        pid, slug = p["piattaforma"], p["tenant"]
         # Se il nome attuale e' cambiato da quando e' stata letta la proposta
         # e non era un QID/segnaposto, non lo sovrascriviamo alla cieca.
-        if (nome_db != p["nome_attuale"] and nome_valido(nome_db)
+        if (nome_db != p["nome_attuale"] and nome_valido(nome_db, pid, slug)
                 and p["nome_nuovo"] is not None and classe_solo_nome(p["classe"])):
             piano.append({**p, "esito": "conflitto_nome_nuovo", "nome_db": nome_db})
             continue
@@ -101,7 +121,8 @@ def pianifica(conn, proposte: list[dict]) -> list[dict]:
         cambia_nome = nuovo_nome != nome_db
         cambia_dom = nuovo_dom != dom_db
         claims = []
-        if nome_db and (e_qid(nome_db) or not nome_valido(nome_db) or ("C" in p["classe"] and cambia_nome)):
+        if nome_db and (e_qid(nome_db) or not nome_valido(nome_db, pid, slug)
+                        or ("C" in p["classe"] and cambia_nome)):
             domini = sorted({d for d in (dom_db, nuovo_dom) if d})
             claims = [r[0] for r in conn.execute("""
                 SELECT claim_id::text FROM company_claims
@@ -118,7 +139,8 @@ def pianifica(conn, proposte: list[dict]) -> list[dict]:
             nome_cd = cd[0]
             if not nome_cd:
                 continue
-            if e_qid(nome_cd) or not nome_valido(nome_cd) or (nome_cd == nome_db and "C" in p["classe"]):
+            if (e_qid(nome_cd) or not nome_valido(nome_cd, pid, slug)
+                    or (nome_cd == nome_db and "C" in p["classe"])):
                 nuovo_cd = nuovo_nome if (nuovo_dom == d or d in (dom_db, nuovo_dom)) else None
                 if nuovo_cd != nome_cd:
                     domini_da_ripulire.append({"domain": d, "nome_db": nome_cd, "nuovo_nome": nuovo_cd})

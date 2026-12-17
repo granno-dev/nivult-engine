@@ -560,7 +560,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         except ImportError:
                             nome_sporco = None
                         jobs = adapter.jobs(az["slug"])
-                        sporco = (nome_sporco(az.get("company_name"))
+                        sporco = (nome_sporco(az.get("company_name"), az["slug"])
                                   if nome_sporco else not (az.get("company_name") or "").strip())
                         if sporco or not az.get("site_domain"):
                             az["_ukg_meta"] = _leggi_meta_ukg(adapter, az["slug"])
@@ -571,16 +571,20 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     if nome_url:
                         az["_company_meta"] = {"company_name": nome_url,
                                                "company_name_source": "domain"}
-                    elif az["platform_id"] != "ukg" and not nome_valido(az.get("company_name")):
+                    elif az["platform_id"] != "ukg" and not nome_valido(
+                            az.get("company_name"), az["platform_id"], az["slug"]):
                         try:
                             from .company_names import board_url, nome_da_html, nome_unico
                         except ImportError:
                             pass
                         else:
-                            nome = nome_unico([j.raw for j in jobs])
+                            nome = nome_unico([j.raw for j in jobs],
+                                              az["platform_id"], az["slug"])
                             fonte = "raw" if nome else None
                             if not nome and (not az.get("company_name_source")
-                                             or not nome_valido(az.get("company_name"))):
+                                             or not nome_valido(
+                                                 az.get("company_name"),
+                                                 az["platform_id"], az["slug"])):
                                 url = board_url(az["platform_id"], az["slug"])
                                 if az["platform_id"] == "workday" and az.get("wd_server"):
                                     url = (f"https://{az['slug']}.{az['wd_server']}.myworkdayjobs.com/"
@@ -589,7 +593,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                                     try:
                                         r = adapter.client.get(url)
                                         if r.status_code == 200:
-                                            nome = nome_da_html(r.text)
+                                            nome = nome_da_html(
+                                                r.text, az["platform_id"], az["slug"])
                                             fonte = "board" if nome else "unresolved"
                                     except Exception as exc:  # noqa: BLE001
                                         log.debug("metadata azienda non letti %s/%s: %s",

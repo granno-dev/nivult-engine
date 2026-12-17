@@ -102,7 +102,8 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                     # mantiene, ma intanto l'offerta è gia' nostra
                     if tenant not in tenant_visti:
                         tenant_visti.add(tenant)
-                        nome_feed = pulisci((j.get("company") or {}).get("name"))
+                        nome_feed = pulisci((j.get("company") or {}).get("name"),
+                                            "smartrecruiters", tenant)
                         if nome_feed:
                             r2 = conn.execute(f"""
                                 INSERT INTO ats_companies
@@ -111,10 +112,13 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                                 VALUES ('smartrecruiters', %s, %s, %s, 'feed')
                                 ON CONFLICT (platform_id, slug) DO UPDATE SET
                                   company_name = EXCLUDED.company_name
-                                WHERE NOT {sql_nome_valido('ats_companies.company_name')}
+                                WHERE NOT {sql_nome_valido(
+                                    'ats_companies.company_name',
+                                    "'smartrecruiters'", 'ats_companies.slug')}
                                 RETURNING (xmax = 0) AS inserito""",
                                 (tenant, nome_feed, paese.upper()))
-                            if r2.fetchone()[0]:
+                            riga_tenant = r2.fetchone()
+                            if riga_tenant and riga_tenant[0]:
                                 stats["tenant_nuovi"] += 1
                         else:
                             r2 = conn.execute("""
