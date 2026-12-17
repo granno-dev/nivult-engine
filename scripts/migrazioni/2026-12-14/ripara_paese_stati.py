@@ -1769,6 +1769,50 @@ def applica_riga_piano(conn, voce: dict, versione_snapshot: str | None, batch_id
         return "scritta"
 
 
+def _prova_piano(conn, voci: list[dict], sha: str, versione: str | None, cursore: str,
+                 lotto: int, t0: float) -> dict:
+    """Prova in SOLA LETTURA di un piano: confronta ogni voce con la riga viva,
+    senza lock e senza scrivere (la connessione e' read-only), a lotti, con
+    ripresa legata allo sha del piano (file `<cursore>.prova`, mai sul DB).
+    Conteggi: da_scrivere, saltata_prima_diverso, saltata_dopo_diverso,
+    saltata_audit_aperto, inesistenti (non piu' attiva o sparita)."""
+    prova = Path(str(cursore) + ".prova")
+    cur = {"piano_sha256": sha, "indice": 0, "conteggi": {}}
+    if prova.exists():
+        vecchio = json.loads(prova.read_text())
+        if vecchio.get("piano_sha256") != sha:
+            raise SystemExit(f"cursore di prova {prova} legato a un altro piano: fermo")
+        cur = vecchio
+    st = Counter(cur["conteggi"])
+    for i in range(cur["indice"], len(voci), lotto):
+        pezzo = voci[i:i + lotto]
+        ids = [v["job_id"] for v in pezzo]
+        vive = {str(t[0]): _riga_da_tuple(t)
+                for t in conn.execute(SQL_RIGHE_PER_ID, (ids,)).fetchall()}
+        aperti = {str(r[0]) for r in conn.execute(
+            f"SELECT job_id FROM {TABELLA_AUDIT} WHERE job_id = ANY(%s::uuid[])"
+            " AND rolled_back_at IS NULL", (ids,)).fetchall()}
+        for v in pezzo:
+            riga = vive.get(v["job_id"])
+            if riga is None:
+                st["inesistenti"] += 1
+            elif v["job_id"] in aperti:
+                st["saltata_audit_aperto"] += 1
+            elif any(riga.get(c) != v["prima"].get(k) for k, c in _CAMPI_PIANO):
+                st["saltata_prima_diverso"] += 1
+            else:
+                esito = valuta_fascia_a(riga, versione, conserva_coerenti=True)
+                if esito is None or any(esito.get(f"new_{c}") != v["dopo"].get(k)
+                                        for k, c in _CAMPI_PIANO):
+                    st["saltata_dopo_diverso"] += 1
+                else:
+                    st["da_scrivere"] += 1
+        cur = {"piano_sha256": sha, "indice": i + len(pezzo), "conteggi": dict(st)}
+        _scrivi_cursore_piano(str(prova), cur)
+    return {"modalita": "piano_dry_run", "conteggi": dict(st), "righe": len(voci),
+            "secondi": round(time.time() - t0, 1)}
+
+
 def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                   cursore: str, lotto: int = LOTTO_PIANO, pausa_ms: int = 100,
                   finestra: str = "08:00-22:30", ripristina_marcatori: bool = True,
@@ -1803,23 +1847,7 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
             if pf["problemi"]:
                 log.warning("Pre-volo: %s", pf["problemi"])
         if not conferma:
-            for v in voci:
-                t = conn.execute(SQL_RIGHE_PER_ID, ([v["job_id"]],)).fetchone()
-                if t is None:
-                    st["saltata_non_attiva"] += 1
-                    continue
-                riga = _riga_da_tuple(t)
-                if any(riga.get(c) != v["prima"].get(k) for k, c in _CAMPI_PIANO):
-                    st["saltata_prima_diverso"] += 1
-                    continue
-                esito = valuta_fascia_a(riga, resolver.version, conserva_coerenti=True)
-                if esito is None or any(esito.get(f"new_{c}") != v["dopo"].get(k)
-                                        for k, c in _CAMPI_PIANO):
-                    st["saltata_dopo_diverso"] += 1
-                else:
-                    st["scrivibile"] += 1
-            return {"modalita": "piano_dry_run", "conteggi": dict(st), "righe": len(voci),
-                    "secondi": round(time.time() - t0, 1)}
+            return _prova_piano(conn, voci, sha, resolver.version, cursore, lotto, t0)
 
         def giro(da_fare: list[str], prima_passata: bool) -> tuple[list[str], bool]:
             rinviate: list[str] = []
