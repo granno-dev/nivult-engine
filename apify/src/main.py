@@ -19,6 +19,41 @@ COMPANY_FILTERS = ("country", "industry", "q", "technology",
                    "employees_min", "employees_max")
 MAX_ROWS = 5_000          # oltre, il canale giusto e' l'export giornaliero
 
+# Compat NON documentata per i nomi italiani rinominati in 16206df: run
+# salvati, task pianificati e integrazioni li mandano ancora. La piattaforma
+# Apify inietta i default dello schema quando il campo e' omesso (specifica
+# input schema: "the platform automatically passes the Actor this default
+# value"), quindi il nome nuovo vince solo se valorizzato in modo esplicito
+# e diverso dal default; con il default iniettato vince il vecchio.
+# Da rimuovere in una release futura, dopo il periodo di deprecazione.
+ALIAS_VECCHI = {"tipo": "type", "limite": "limit", "dal": "posted_after"}
+DEFAULT_NUOVO = {"type": "jobs", "limit": 100}
+
+
+def valore_input(inp, nuovo):
+    """Valore effettivo di un campo input, con l'alias deprecato se usato.
+
+    Ritorna (valore o None, alias usato o None) e logga la deprecazione in
+    inglese. Il nome nuovo vince solo se presente, non vuoto e diverso dal
+    default dello schema: Apify inietta i default anche quando il chiamante
+    li omette, quindi nuovo == default non dimostra una scelta esplicita.
+    """
+    vecchio = next((v for v, n in ALIAS_VECCHI.items() if n == nuovo), None)
+    nuovo_val = inp.get(nuovo)
+    nuovo_esplicito = (nuovo_val not in (None, "")
+                       and nuovo_val != DEFAULT_NUOVO.get(nuovo))
+    vecchio_val = inp.get(vecchio) if vecchio else None
+    if vecchio is not None and vecchio_val not in (None, ""):
+        if nuovo_esplicito:
+            Actor.log.warning(
+                "input key '%s' is deprecated and was ignored, use '%s' instead",
+                vecchio, nuovo)
+            return nuovo_val, None
+        Actor.log.warning("input key '%s' is deprecated, use '%s' instead",
+                          vecchio, nuovo)
+        return vecchio_val, vecchio
+    return (nuovo_val if nuovo_val not in (None, "") else None), None
+
 
 async def main() -> None:
     async with Actor:
@@ -27,11 +62,17 @@ async def main() -> None:
         if not api_key:
             raise RuntimeError("NIVULT_API_KEY is missing: configure it as an "
                                "Actor secret in the Apify console")
-        result_type = inp.get("type", "jobs")
+        result_type, _ = valore_input(inp, "type")
+        result_type = result_type or "jobs"
         endpoint = "companies" if result_type == "companies" else "jobs"
         allowed = COMPANY_FILTERS if result_type == "companies" else JOB_FILTERS
         filters = {k: v for k, v in inp.items()
                    if k in allowed and v not in (None, "")}
+        # `dal` copre `posted_after` solo quando questo non e' valorizzato
+        # in modo esplicito (non ha default nello schema)
+        dal, _ = valore_input(inp, "posted_after")
+        if dal:
+            filters["posted_after"] = dal
         # le nicchie dello store (un Actor per ATS/tecnologia): lo STESSO
         # codice con un filtro preimpostato via env. Il filtro dell'utente
         # vince se copre lo stesso campo — il preset non ingabbia mai.
@@ -39,7 +80,14 @@ async def main() -> None:
         for k, v in preset.items():
             if k in allowed and not filters.get(k):
                 filters[k] = v
-        limit = min(int(inp.get("limit") or 100), MAX_ROWS)
+        limite, _ = valore_input(inp, "limit")
+        try:
+            limit = min(int(limite or 100), MAX_ROWS)
+        except (TypeError, ValueError):
+            # `limite` non e' nello schema: nessuna validazione di piattaforma
+            Actor.log.warning("invalid %r for input key 'limit', using 100",
+                              limite)
+            limit = 100
         event = "company-result" if result_type == "companies" else "job-result"
         pricing = Actor.get_charging_manager().get_pricing_info()
         custom_event = event if event in pricing.per_event_prices else None
@@ -77,9 +125,14 @@ async def main() -> None:
                 if not cursor:
                     break
                 Actor.log.info("… %d rows written", written)
-        await Actor.set_value("SUMMARY", {"rows": written,
-                                          "type": result_type,
-                                          "filters": filters})
+        summary = {"rows": written, "type": result_type, "filters": filters}
+        await Actor.set_value("SUMMARY", summary)
+        # Compat per lettori legacy del KV pre-16206df: stesso contenuto con
+        # le chiavi italiane, con nota di rimozione futura nel record.
+        await Actor.set_value("RIEPILOGO", {
+            "righe": written, "tipo": result_type, "filtri": filters,
+            "deprecation": "RIEPILOGO is deprecated and will be removed in a "
+                           "future release; read SUMMARY instead."})
         Actor.log.info("finished: %d rows (%s)", written, result_type)
 
 

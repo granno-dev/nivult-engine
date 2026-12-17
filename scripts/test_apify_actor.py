@@ -25,8 +25,14 @@ def load_actor_module(actor_dir: Path):
 
 
 class FakeLog:
+    def __init__(self):
+        self.warnings = []
+
     def info(self, *args):
         pass
+
+    def warning(self, *args):
+        self.warnings.append(args[0] % args[1:] if len(args) > 1 else args[0])
 
 
 class FakeActor:
@@ -66,7 +72,8 @@ class FakeActor:
 
     async def set_value(self, key, value):
         self.values[key] = value
-        self.summary = value
+        if key == "SUMMARY":
+            self.summary = value
 
 
 class FakeResponse:
@@ -125,9 +132,15 @@ def test_english_only_input_filters_and_summary(monkeypatch, actor_dir):
         {"type": "jobs", "country": "DE", "posted_after": "2026-12-01", "limit": 3},
         {"job-result": 1})
     assert len(actor.rows) == 3
-    assert set(actor.values) == {"SUMMARY"}
+    assert set(actor.values) == {"SUMMARY", "RIEPILOGO"}
     assert actor.summary == {
         "rows": 3, "type": "jobs", "filters": {"country": "DE", "posted_after": "2026-12-01"}}
+    assert actor.values["RIEPILOGO"] == {
+        "righe": 3, "tipo": "jobs",
+        "filtri": {"country": "DE", "posted_after": "2026-12-01"},
+        "deprecation": "RIEPILOGO is deprecated and will be removed in a "
+                       "future release; read SUMMARY instead."}
+    assert actor.log.warnings == []
     _, params, _ = client.calls[0]
     assert params["posted_after"] == "2026-12-01"
     assert params["limit"] == 3
@@ -195,3 +208,101 @@ def test_actor_schemas_declare_english_keys_only(actor_dir):
     assert out_props["results"]["template"] == "{{links.apiDefaultDatasetUrl}}/items"
     assert out_props["summary"]["template"] == (
         "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY")
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_deprecated_italian_keys_still_drive_type_limit_and_date(monkeypatch, actor_dir):
+    actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"tipo": "companies", "limite": 2, "dal": "2026-11-01"}, {})
+    assert len(actor.rows) == 2
+    assert actor.summary["type"] == "companies"
+    url, params, _ = client.calls[0]
+    assert url.endswith("/v1/companies")
+    assert params["posted_after"] == "2026-11-01"
+    assert params["limit"] == 2
+    legacy = actor.values["RIEPILOGO"]
+    assert legacy["righe"] == 2 and legacy["tipo"] == "companies"
+    assert legacy["filtri"] == actor.summary["filters"]
+    assert "deprecation" in legacy
+    warnings = " ".join(actor.log.warnings)
+    for old, new in (("tipo", "type"), ("limite", "limit"), ("dal", "posted_after")):
+        assert f"'{old}' is deprecated, use '{new}' instead" in warnings
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_explicit_new_keys_win_over_deprecated_italian_keys(monkeypatch, actor_dir):
+    actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"tipo": "jobs", "type": "companies", "limite": 9, "limit": 3,
+         "dal": "2026-10-01", "posted_after": "2026-12-01"}, {})
+    assert actor.summary["type"] == "companies"
+    assert actor.summary["rows"] == 3
+    url, params, _ = client.calls[0]
+    assert url.endswith("/v1/companies")
+    assert params["posted_after"] == "2026-12-01"
+    assert params["limit"] == 3
+    warnings = " ".join(actor.log.warnings)
+    for old in ("tipo", "limite", "dal"):
+        assert f"'{old}' is deprecated and was ignored" in warnings
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_deprecated_keys_win_against_injected_schema_defaults(monkeypatch, actor_dir):
+    # Apify inietta i default dello schema (type=jobs, limit=100) quando il
+    # chiamante omette i nomi nuovi: l'input che conta e' solo quello italiano
+    actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"tipo": "companies", "limite": 250, "type": "jobs", "limit": 100}, {})
+    assert actor.summary["type"] == "companies"
+    assert actor.summary["rows"] == 250
+    url, params, _ = client.calls[0]
+    assert url.endswith("/v1/companies")
+    assert params["limit"] == 250
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_deprecated_limite_beyond_cap_is_capped(monkeypatch, actor_dir):
+    module = load_actor_module(actor_dir)
+    actor, client = run_actor(
+        monkeypatch, actor_dir, {"limite": 10**7}, {}, always_next=True)
+    assert actor.summary["rows"] == module.MAX_ROWS
+    assert actor.summary["type"] == "jobs"
+    assert all(params["limit"] == 500 for _, params, _ in client.calls)
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_empty_values_fall_back_and_never_reach_the_api(monkeypatch, actor_dir):
+    actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"tipo": "", "limite": "", "dal": ""}, {})
+    assert actor.summary["type"] == "jobs"
+    assert actor.summary["filters"] == {}
+    assert actor.summary["rows"] == 100
+    _, params, _ = client.calls[0]
+    assert params["limit"] == 100
+    assert "posted_after" not in params
+    assert actor.log.warnings == []
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_empty_deprecated_dal_yields_to_explicit_new_key_and_back(monkeypatch, actor_dir):
+    _actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"posted_after": "", "dal": "2026-11-01", "limite": 1}, {})
+    _, params, _ = client.calls[0]
+    assert params["posted_after"] == "2026-11-01"
+    _actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"dal": "", "posted_after": "2026-12-01", "limit": 1}, {})
+    _, params, _ = client.calls[0]
+    assert params["posted_after"] == "2026-12-01"
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_deprecated_limite_invalid_falls_back_with_warning(monkeypatch, actor_dir):
+    # `limite` non e' nello schema, quindi nessuna validazione di piattaforma:
+    # un valore non numerico non deve far fallire la run
+    actor, _client = run_actor(monkeypatch, actor_dir, {"limite": "abc"}, {})
+    assert actor.summary["rows"] == 100
+    assert any("invalid 'abc' for input key 'limit'" in w for w in actor.log.warnings)
