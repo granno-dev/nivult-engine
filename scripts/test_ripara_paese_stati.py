@@ -1419,31 +1419,45 @@ def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path):
 
 
 def test_giro8_pg_deadlock_provocato_con_due_connessioni(ats_vero, tmp_path):
+    """Il cron di dettagli fa il VERO INSERT multiriga (dettagli.SQL_SCRIVI in
+    executemany: due offerte, la nostra per seconda) e solo dopo aggiorna
+    ats_jobs: l'inverso del nostro ordine. Deve scadere il NOSTRO lock_timeout."""
     import threading
     import time as _t
 
     import psycopg
+
+    from nivult.ats import dettagli
+    _J2 = "00000000-0000-0000-0000-0000000000b2"
+    _q(ats_vero, "INSERT INTO ats_jobs (id, platform_id, slug, external_id, title, url, location,"
+       " city, country, raw) VALUES (%s, 'jsonld', 's', 'e2', 't', 'https://x.test/2', 'Roma',"
+       " 'Roma', 'IT', '{}') RETURNING id", _J2)
     _q(ats_vero, "INSERT INTO offerte_dettagli (job_id) VALUES (%s) RETURNING job_id", _JID)
     voce = {**_VOCE, "dopo": dict(_VOCE["dopo"])}
     esiti = {}
+    righe = [tuple([j] + [None] * (len(dettagli.COLONNE) - 1)) for j in (_J2, _JID)]
 
     def altro():
         try:
             with psycopg.connect(ats_vero) as c:
-                c.execute("SELECT job_id FROM offerte_dettagli WHERE job_id = %s FOR UPDATE",
-                          (_JID,))
-                _t.sleep(1.0)
+                with c.cursor() as cur:
+                    cur.executemany(dettagli.SQL_SCRIVI, righe)
+                _t.sleep(1.2)
                 c.execute("UPDATE ats_jobs SET dettagli_at = now() WHERE id = %s", (_JID,))
+                c.commit()
                 esiti["altro"] = "ok"
         except psycopg.errors.DeadlockDetected:
             esiti["altro"] = "deadlock"
     th = threading.Thread(target=altro)
     th.start()
-    _t.sleep(0.3)
+    _t.sleep(0.5)
     out = _applica(ats_vero, tmp_path, voci=[voce])
     th.join()
-    vittima_noi = out["conteggi"].get("rinviata_DeadlockDetected") == 1
-    assert vittima_noi or esiti.get("altro") == "deadlock", (out, esiti)
+    # il cron (che prende offerte_dettagli e poi ats_jobs) non e' MAI la vittima:
+    # il nostro lock_timeout (400 ms) scade prima del deadlock_timeout (1 s)
+    assert esiti.get("altro") == "ok", (out, esiti)
+    assert out["conteggi"].get("rinviata_LockNotAvailable") == 1, out
+    assert not out["conteggi"].get("rinviata_DeadlockDetected"), out
     assert out["conteggi"].get("scritta") == 1, out
 
 
@@ -1490,3 +1504,179 @@ def test_giro9_pg_prova_sola_lettura_conteggi_e_ripresa(ats_vero, tmp_path):
     # altro piano con lo stesso cursore: errore
     with pytest.raises(SystemExit, match="un altro piano"):
         _prova(ats_vero, tmp_path, voci[:2])
+
+
+# ── Giro 10: cursore, storico durevole, batch, lotti ───────────────────────
+class _Stop(BaseException):
+    """Interruzione brusca (come un kill): non e' un'Exception."""
+
+
+def _molte(ats_vero, n, base=0x1000):
+    voci = []
+    for k in range(n):
+        jid = f"00000000-0000-0000-0000-{base + k:012x}"
+        _q(ats_vero, "INSERT INTO ats_jobs (id, platform_id, slug, external_id, title, url, location,"
+           " city, country, raw) VALUES (%s, 'jsonld', 's', %s, 't', %s, 'Toledo, Michigan',"
+           " 'Toledo', 'MX', '{\"countryCode\": \"US\"}') RETURNING id",
+           jid, f"m{base}-{k}", f"https://x.test/m{base}-{k}")
+        voci.append({**_VOCE, "job_id": jid, "prima": dict(_VOCE["prima"]),
+                     "dopo": dict(_VOCE["dopo"])})
+    return voci
+
+
+def _lotti(dsn, tmp_path, voci, nome, piano=None, lotto=10):
+    p, sha = piano or _scrivi_piano(tmp_path, list(voci), nome=nome + ".gz")
+    return ripara_mod.applica_piano(dsn, p, sha, conferma=True, cursore=str(tmp_path / nome),
+                                    lotto=lotto, pausa_ms=0, controlla_ambiente=False), (p, sha)
+
+
+def test_giro10_cursore_non_salta_righe_con_ritenta_e_interruzioni(ats_vero, tmp_path, monkeypatch):
+    import psycopg
+    monkeypatch.setattr(ripara_mod.time, "sleep", lambda s: None)
+    voci = _molte(ats_vero, 25)
+    ids = [v["job_id"] for v in voci]
+    piano = _scrivi_piano(tmp_path, voci, nome="p.jsonl.gz")
+    vere = ripara_mod.applica_riga_piano
+    scritte = Counter()
+    modo = {}
+
+    def finta(conn, voce, *a, **k):
+        jid = voce["job_id"]
+        if modo.get("lock") == jid:
+            raise psycopg.errors.LockNotAvailable("finto")
+        if modo.get("stop") == jid:
+            raise _Stop()
+        esito = vere(conn, voce, *a, **k)
+        if esito == "scritta":
+            scritte[jid] += 1
+        return esito
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
+    # giro 1: la riga 3 non si scrive mai e il giro si interrompe a meta' (riga 15)
+    modo.update(lock=ids[3], stop=ids[15])
+    with pytest.raises(_Stop):
+        _lotti(ats_vero, tmp_path, voci, "c", piano)
+    cur = ripara_mod._leggi_cursore_piano(str(tmp_path / "c"), piano[1])
+    assert cur["indice"] == 10 and cur["ritenta"] == sorted(ids[3:10])   # G: resto del lotto rinviato
+    # giro 2: 7 righe da ritentare + voci dall'indice; interrotto di nuovo nel 2o lotto
+    modo.clear()
+    modo.update(stop=ids[20])
+    with pytest.raises(_Stop):
+        _lotti(ats_vero, tmp_path, voci, "c", piano)
+    cur = ripara_mod._leggi_cursore_piano(str(tmp_path / "c"), piano[1])
+    assert cur["indice"] == 13 and cur["ritenta"] == [], cur   # 7 ritenta + 3 voci, non +10
+    # giro 3: nessun guasto
+    modo.clear()
+    out, _ = _lotti(ats_vero, tmp_path, voci, "c", piano)
+    assert out["completo"] and not out["non_applicate_dopo_ritenta"]
+    # i lotti interrotti sono tornati indietro: conta lo stato committato
+    assert set(scritte) == set(ids)
+    assert not [k for k in out["conteggi"] if k.startswith("saltata_")], out["conteggi"]
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
+              ids)[0][0] == 25
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE job_id = ANY(%s::uuid[])",
+              ids)[0][0] == 25
+    cur = ripara_mod._leggi_cursore_piano(str(tmp_path / "c"), piano[1])
+    assert cur["indice"] == 25 and cur["ritenta"] == [] and cur["batch_id"] == out["batch_id"]
+
+
+def test_giro10_storico_audit_durevole_prima_del_commit(ats_vero, tmp_path, monkeypatch):
+    voci = _molte(ats_vero, 25, base=0x2000)
+    ids = [v["job_id"] for v in voci]
+    for j in ids:      # audit gia' annullati: la nuova scrittura li sovrascrive
+        _q(ats_vero, "INSERT INTO ats_jobs_geo_repair_audit (job_id, batch_id, regola, rolled_back_at)"
+           " VALUES (%s, gen_random_uuid(), 'x', now()) RETURNING job_id", j)
+    vere = ripara_mod.applica_riga_piano
+
+    def finta(conn, voce, *a, **k):
+        if voce["job_id"] == ids[15]:
+            raise _Stop()
+        return vere(conn, voce, *a, **k)
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
+    with pytest.raises(_Stop):
+        _lotti(ats_vero, tmp_path, voci, "s")
+    f = Path(str(tmp_path / "s") + ".storico-audit.jsonl")
+    righe = f.read_text().splitlines()
+    assert len(righe) == 10          # il lotto 1 e' li' anche se il processo e' morto nel 2o
+
+
+def test_giro10_commit_sincrono_solo_nell_ultimo_lotto(ats_vero, tmp_path, monkeypatch):
+    voci = _molte(ats_vero, 25, base=0x3000)
+    vere = ripara_mod.applica_riga_piano
+    visto = []
+
+    def finta(conn, voce, *a, **k):
+        visto.append(conn.execute("SHOW synchronous_commit").fetchone()[0])
+        return vere(conn, voce, *a, **k)
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
+    out, _ = _lotti(ats_vero, tmp_path, voci, "y")
+    assert visto == ["off"] * 20 + ["on"] * 5, visto
+    assert "da_scrivere = 0" in out["prossimo_passo"]
+
+
+def test_giro10_annulla_con_piano_e_conferma_senza_batch_sono_errori(monkeypatch):
+    def mai(*a, **k):
+        raise AssertionError("niente deve essere toccato")
+    monkeypatch.setattr(ripara_mod, "_dsn_ats", mai)
+    monkeypatch.setattr(ripara_mod.psycopg, "connect", mai)
+    monkeypatch.setattr(ripara_mod, "applica_piano", mai)
+    monkeypatch.setattr(ripara_mod, "ripara", mai)
+    for argv in (["--annulla", "--piano", "x.jsonl.gz"],
+                 ["--annulla", "--piano", "x.jsonl.gz", "--sha256", "ab", "--conferma"],
+                 ["--annulla", "--conferma"]):
+        with pytest.raises(SystemExit) as e:
+            ripara_mod.main(argv)
+        assert e.value.code == 2, argv
+
+
+def test_giro10_due_piani_si_annulla_un_solo_batch(ats_vero, tmp_path):
+    import psycopg
+    v1 = _molte(ats_vero, 12, base=0x4000)
+    v2 = _molte(ats_vero, 12, base=0x5000)
+    o1, _ = _lotti(ats_vero, tmp_path, v1, "u1")
+    o2, _ = _lotti(ats_vero, tmp_path, v2, "u2")
+    assert o1["batch_id"] != o2["batch_id"]
+    import json as _j
+    assert _j.loads((tmp_path / "u1").read_text())["batch_id"] == o1["batch_id"]
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        elenco = ripara_mod._annulla(c, lotto=1000, conferma=False, pausa_ms=0, finestra="00:00-23:00",
+                                     st=Counter(), t0=0.0)
+        aperti = {b["batch_id"]: b["righe_aperte"] for b in elenco["batch_aperti"]}
+        assert aperti[o1["batch_id"]] == 12 and aperti[o2["batch_id"]] == 12
+    with pytest.raises(SystemExit):
+        ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0)
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        out = ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-23:00",
+                                  st=Counter(), t0=0.0, batch=o1["batch_id"])
+        assert out["conteggi"]["rollback_eseguiti"] == 12
+        aperti = _q(ats_vero, "SELECT batch_id::text, count(*) FROM ats_jobs_geo_repair_audit "
+                    "WHERE rolled_back_at IS NULL GROUP BY 1")
+        assert aperti == [(o2["batch_id"], 12)]
+
+
+def test_giro10_annulla_skip_locked_riprende_le_righe_tenute(ats_vero, tmp_path):
+    import threading
+    import time as _t
+
+    import psycopg
+    voci = _molte(ats_vero, 25, base=0x6000)
+    o, _ = _lotti(ats_vero, tmp_path, voci, "k")
+    tenuta = voci[7]["job_id"]
+    pronto = threading.Event()
+
+    def tieni():
+        with psycopg.connect(ats_vero) as c:
+            c.execute("SELECT id FROM ats_jobs WHERE id = %s FOR UPDATE", (tenuta,))
+            pronto.set()
+            _t.sleep(1.0)
+            c.commit()
+    th = threading.Thread(target=tieni)
+    th.start()
+    pronto.wait(10)
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        t0 = _t.time()
+        out = ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-23:00",
+                                  st=Counter(), t0=0.0, batch=o["batch_id"])
+        assert _t.time() - t0 < 10
+    th.join()
+    assert out["conteggi"]["annulla_righe_saltate_lock"] == 1, out
+    assert out["righe_ancora_saltate"] == 0 and out["conteggi"]["rollback_eseguiti"] == 25, out

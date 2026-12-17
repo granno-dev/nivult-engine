@@ -1272,9 +1272,12 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            salva_righe: str | None = None,
            salva_varianti: str | None = None,
            solo_chiavi: set[str] | None = None,
+           batch: str | None = None,
            _senza_piano_solo_test: bool = False) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
+    if annulla and conferma and not batch:
+        raise SystemExit("--annulla --conferma richiede --batch: si annulla un batch alla volta")
     if conferma and not conserva_coerenti:
         raise SystemExit("--no-conserva-coerenti salta la classificazione: vietato con --conferma")
     if salva_righe and conferma:
@@ -1348,7 +1351,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
 
         if annulla:
             esito_annulla = _annulla(conn, lotto=lotto, conferma=conferma, pausa_ms=pausa_ms,
-                                     finestra=finestra, st=st, t0=t0)
+                                     finestra=finestra, st=st, t0=t0, batch=batch)
             esito_annulla["preflight"] = esito_preflight
             return esito_annulla
 
@@ -1548,84 +1551,154 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
 
 RITENTABILI = (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
                psycopg.errors.DeadlockDetected)
-# Lotto dell'applicazione del piano: 200 righe = 200 SAVEPOINT da pochi ms
-# (stima < 1 s per lotto); lock_timeout 2 s sul singolo statement: il cron
+# Lotto dell'applicazione del piano: 100 righe = 100 SAVEPOINT da pochi ms
+# (stima < 1 s per lotto); lock_timeout 400 ms sul singolo statement: il cron
 # di dettagli, che scrive offerte_dettagli e poi ats_jobs.dettagli_at in
 # autocommit, aspetta al massimo un lotto.
-LOTTO_PIANO = 200
-LOCK_TIMEOUT_PIANO_MS = 2000
+LOTTO_PIANO = 100
+LOTTO_ANNULLA = 200
+# 400 ms < deadlock_timeout (1 s): a un conflitto di lock con il cron di
+# dettagli (che prende offerte_dettagli e poi ats_jobs, noi l'inverso) scade
+# SEMPRE il nostro lock_timeout prima che Postgres cerchi il deadlock, quindi
+# la vittima siamo noi e mai il cron.
+LOCK_TIMEOUT_PIANO_MS = 400
 MAX_PASSATE_RITENTA = 3
 
 
+def _batch_aperti(conn) -> list[dict]:
+    return [{"batch_id": str(r[0]), "righe_aperte": r[1]} for r in conn.execute(
+        f"SELECT batch_id, count(*) FROM {TABELLA_AUDIT} WHERE rolled_back_at IS NULL "
+        "GROUP BY batch_id ORDER BY min(repaired_at), batch_id").fetchall()]
+
+
+def _annulla_lotto(conn, ids: list[str], st: Counter, batch: str | None) -> list[str]:
+    """Un lotto di annullamento in UNA transazione, con SKIP LOCKED: le righe
+    (job o dettaglio) tenute da altri si saltano e si ritornano per un nuovo
+    tentativo. Ritorna gli id saltati per lock."""
+    saltate: list[str] = []
+    with conn.transaction():
+        conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_PIANO_MS}ms'")
+        liberi = [str(r[0]) for r in conn.execute(
+            "SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[]) "
+            "ORDER BY id FOR UPDATE SKIP LOCKED", (ids,)).fetchall()]
+        esistono = {str(r[0]) for r in conn.execute(
+            "SELECT job_id FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[])",
+            (liberi,)).fetchall()}
+        det_liberi = {str(r[0]) for r in conn.execute(
+            "SELECT job_id FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) "
+            "ORDER BY job_id FOR UPDATE SKIP LOCKED", (liberi,)).fetchall()}
+        proc = [j for j in liberi if j not in esistono or j in det_liberi]
+        presi = set(proc)
+        saltate = [j for j in ids if j not in presi]
+        if not proc:
+            return saltate
+        idonee = conn.execute(SQL_ROLLBACK_IDONEE, (proc,)).fetchall()
+        ok = [str(r[0]) for r in idonee]
+        n_det = sum(1 for r in idonee if r[1])
+        n_job = n_det_fatti = 0
+        if ok:
+            # marcatori correnti: il trigger wave3a li azzera al cambio
+            # di country/city; si rimettono come fa la scrittura
+            marc = conn.execute("SELECT id, profiled_at, tec_v1_at FROM ats_jobs "
+                                "WHERE id = ANY(%s::uuid[])", (ok,)).fetchall()
+            n_job = conn.execute(SQL_ROLLBACK_JOB, (ok,)).rowcount
+            with conn.cursor() as cur:
+                cur.executemany(SQL_RIPRISTINA_MARCATORI, [
+                    {"job_id": r[0], "prev_profiled_at": r[1], "prev_tec_v1_at": r[2]}
+                    for r in marc if r[1] is not None or r[2] is not None])
+            n_det_fatti = (conn.execute(SQL_ROLLBACK_DETTAGLIO, (ok,)).rowcount
+                           + conn.execute(SQL_ROLLBACK_DETTAGLIO_INSERITO, (ok,)).rowcount
+                           + conn.execute(SQL_ROLLBACK_DETTAGLIO_ARRICCHITO, (ok,)).rowcount)
+            if n_job != len(ok) or n_det_fatti != n_det:
+                raise RuntimeError(
+                    f"annullamento incoerente: job {n_job}/{len(ok)}, "
+                    f"dettagli {n_det_fatti}/{n_det}: lotto NON annullato")
+            conn.execute(f"""
+                UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
+                 WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
+                   AND (%s::uuid IS NULL OR batch_id = %s::uuid)
+            """, (ok, batch, batch))
+    if len(ok) < len(proc):
+        st["rollback_non_ripristinati"] += len(proc) - len(ok)
+        log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
+                    "nell'audit: job o dettaglio cambiati dopo la riparazione)",
+                    len(proc) - len(ok))
+    st["rollback_eseguiti"] += n_job
+    st["rollback_dettagli"] += n_det_fatti
+    return saltate
+
+
 def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
-             finestra: str, st: Counter, t0: float) -> dict:
+             finestra: str, st: Counter, t0: float, batch: str | None = None) -> dict:
     if not _tabella_audit_presente(conn):
         raise SystemExit(f"Tabella {TABELLA_AUDIT} assente: nulla da annullare")
+    if not conferma:
+        # elenco dei batch aperti con i conteggi; con --batch anche le righe
+        # che oggi sarebbero davvero annullabili
+        out = {"modalita": "annulla_dry_run", "batch_aperti": _batch_aperti(conn),
+               "secondi": round(time.time() - t0, 1), "conteggi": dict(st)}
+        if batch:
+            last_id = "00000000-0000-0000-0000-000000000000"
+            while True:
+                righe = conn.execute(f"""
+                    SELECT job_id FROM {TABELLA_AUDIT}
+                     WHERE rolled_back_at IS NULL AND job_id > %s
+                       AND (%s::uuid IS NULL OR batch_id = %s::uuid)
+                     ORDER BY job_id LIMIT %s
+                """, (last_id, batch, batch, lotto)).fetchall()
+                if not righe:
+                    break
+                ids = [str(r[0]) for r in righe]
+                last_id = ids[-1]
+                st["audit_esaminati"] += len(ids)
+                st["rollback_possibili"] += len(
+                    conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall())
+            out["conteggi"] = dict(st)
+        return out
+    lotto = min(lotto, LOTTO_ANNULLA)
     last_id = "00000000-0000-0000-0000-000000000000"
+    saltate_tot: list[str] = []
     while True:
-        if conferma and not nella_finestra(dt.datetime.now(dt.UTC), finestra):
+        if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
             break
         righe = conn.execute(f"""
             SELECT job_id FROM {TABELLA_AUDIT}
              WHERE rolled_back_at IS NULL AND job_id > %s
+               AND (%s::uuid IS NULL OR batch_id = %s::uuid)
              ORDER BY job_id LIMIT %s
-        """, (last_id, lotto)).fetchall()
+        """, (last_id, batch, batch, lotto)).fetchall()
         if not righe:
             break
         ids = [str(r[0]) for r in righe]
         last_id = ids[-1]
         st["audit_esaminati"] += len(ids)
-        if not conferma:
-            st["rollback_possibili"] += len(conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall())
-            continue
         try:
-            with conn.transaction():
-                conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_PIANO_MS}ms'")
-                conn.execute("SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[]) "
-                             "ORDER BY id FOR UPDATE", (ids,))
-                conn.execute("SELECT job_id FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) "
-                             "ORDER BY job_id FOR UPDATE", (ids,))
-                idonee = conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall()
-                ok = [str(r[0]) for r in idonee]
-                n_det = sum(1 for r in idonee if r[1])
-                n_job = n_det_fatti = 0
-                if ok:
-                    # marcatori correnti: il trigger wave3a li azzera al cambio
-                    # di country/city; si rimettono come fa la scrittura
-                    marc = conn.execute("SELECT id, profiled_at, tec_v1_at FROM ats_jobs "
-                                        "WHERE id = ANY(%s::uuid[])", (ok,)).fetchall()
-                    n_job = conn.execute(SQL_ROLLBACK_JOB, (ok,)).rowcount
-                    with conn.cursor() as cur:
-                        cur.executemany(SQL_RIPRISTINA_MARCATORI, [
-                            {"job_id": r[0], "prev_profiled_at": r[1], "prev_tec_v1_at": r[2]}
-                            for r in marc if r[1] is not None or r[2] is not None])
-                    n_det_fatti = (conn.execute(SQL_ROLLBACK_DETTAGLIO, (ok,)).rowcount
-                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_INSERITO, (ok,)).rowcount
-                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_ARRICCHITO, (ok,)).rowcount)
-                    if n_job != len(ok) or n_det_fatti != n_det:
-                        raise RuntimeError(
-                            f"annullamento incoerente: job {n_job}/{len(ok)}, "
-                            f"dettagli {n_det_fatti}/{n_det}: lotto NON annullato")
-                    conn.execute(f"""
-                        UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
-                         WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
-                    """, (ok,))
+            saltate_tot.extend(_annulla_lotto(conn, ids, st, batch))
         except RITENTABILI as e:
-            # lotto intero tornato indietro: resta aperto nell'audit e un
-            # nuovo --annulla lo riprende
+            # lotto intero tornato indietro: resta aperto e si ritenta
             st[f"annulla_lotti_rinviati_{type(e).__name__}"] += 1
-            continue
-        if len(ok) < len(ids):
-            st["rollback_non_ripristinati"] += len(ids) - len(ok)
-            log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
-                        "nell'audit: job o dettaglio cambiati dopo la riparazione)",
-                        len(ids) - len(ok))
-        st["rollback_eseguiti"] += n_job
-        st["rollback_dettagli"] += n_det_fatti
+            saltate_tot.extend(ids)
         if pausa_ms:
             time.sleep(pausa_ms / 1000)
-    return {"modalita": "annulla_conferma" if conferma else "annulla_dry_run",
-            "secondi": round(time.time() - t0, 1), "conteggi": dict(st)}
+    st["annulla_righe_saltate_lock"] += len(saltate_tot)
+    passate = 0
+    while saltate_tot and passate < MAX_PASSATE_RITENTA:
+        if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
+            break
+        passate += 1
+        time.sleep(1 + passate)
+        prossime: list[str] = []
+        for i in range(0, len(saltate_tot), lotto):
+            pezzo = saltate_tot[i:i + lotto]
+            try:
+                prossime.extend(_annulla_lotto(conn, pezzo, st, batch))
+            except RITENTABILI as e:
+                st[f"annulla_lotti_rinviati_{type(e).__name__}"] += 1
+                prossime.extend(pezzo)
+        saltate_tot = prossime
+    return {"modalita": "annulla_conferma", "batch_id": batch,
+            "secondi": round(time.time() - t0, 1), "righe_ancora_saltate": len(saltate_tot),
+            "passate_ritenta": passate, "conteggi": dict(st)}
 
 
 # --- Giro 8: esclusioni del capocantiere (G) --------------------------------
@@ -1718,6 +1791,18 @@ def _leggi_cursore_piano(percorso: str, sha: str) -> dict:
         raise SystemExit(f"cursore {percorso} legato a un altro piano "
                          f"({cur.get('piano_sha256')}): fermo")
     return cur
+
+
+def _scrivi_storico_durevole(percorso: str, righe: list[str]) -> None:
+    """Storico degli audit sovrascritti: flush + fsync PRIMA del commit del
+    lotto, cosi' un crollo non puo' lasciare scritto il lotto e perso lo
+    storico. Al peggio il file ha righe di un lotto poi annullato (innocue)."""
+    if not righe:
+        return
+    with open(percorso, "a", encoding="utf-8") as fh:
+        fh.writelines(s + "\n" for s in righe)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def _scrivi_cursore_piano(percorso: str, cur: dict) -> None:
@@ -1831,7 +1916,6 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
     if resolver is None:
         raise SystemExit("Snapshot GeoNames non configurato (NIVULT_GEONAMES_SNAPSHOT)")
     st: Counter = Counter()
-    storico: list[str] = []
     batch_id = cur.get("batch_id") or str(uuid.uuid4())
     cur["batch_id"] = batch_id
     t0 = time.time()
@@ -1849,33 +1933,47 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
         if not conferma:
             return _prova_piano(conn, voci, sha, resolver.version, cursore, lotto, t0)
 
+        file_storico = str(cursore) + ".storico-audit.jsonl"
+        _scrivi_cursore_piano(cursore, cur)      # il batch e' nel cursore da subito
+        da_voci: set[str] = set()                # righe prese da `voci` in questo giro
+
         def giro(da_fare: list[str], prima_passata: bool) -> tuple[list[str], bool]:
             rinviate: list[str] = []
             for i in range(0, len(da_fare), lotto):
                 if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
                     return rinviate + da_fare[i:], False
                 pezzo = da_fare[i:i + lotto]
+                ultimo = i + lotto >= len(da_fare)
                 st_t: Counter = Counter()
                 ritardate: list[str] = []
                 sto_t: list[str] = []
                 with conn.transaction():
                     conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_PIANO_MS}ms'")
-                    conn.execute("SET LOCAL synchronous_commit = 'off'")
-                    for jid in pezzo:
+                    if not ultimo:
+                        conn.execute("SET LOCAL synchronous_commit = 'off'")
+                    # ultimo lotto del giro: commit sincrono, che rende durevoli
+                    # anche i lotti asincroni precedenti
+                    for k, jid in enumerate(pezzo):
                         try:
                             esito = applica_riga_piano(
                                 conn, per_id[jid], resolver.version, batch_id, st_t, sto_t,
                                 ripristina_marcatori=ripristina_marcatori)
                         except RITENTABILI as e:
-                            ritardate.append(jid)
+                            # al primo timeout il resto del lotto si rinvia e il
+                            # lotto si chiude col commit di quanto gia' scritto
+                            ritardate.extend(pezzo[k:])
                             st_t[f"rinviata_{type(e).__name__}"] += 1
-                            continue
+                            st_t["rinviate_resto_lotto"] += len(pezzo) - k - 1
+                            break
                         st_t[esito] += 1
+                    _scrivi_storico_durevole(file_storico, sto_t)   # prima del commit
                 st.update(st_t)          # solo dopo il commit
-                storico.extend(sto_t)
                 rinviate.extend(ritardate)
                 if prima_passata:
-                    cur["indice"] = min(cur["indice"] + len(pezzo), len(voci))
+                    # l'indice avanza solo per le righe di `voci`, non per quelle
+                    # riprese dalla lista da ritentare
+                    cur["indice"] = min(cur["indice"] + sum(1 for j in pezzo if j in da_voci),
+                                        len(voci))
                 cur["ritenta"] = sorted(set(cur.get("ritenta", [])) - set(pezzo)
                                         | set(rinviate))
                 _scrivi_cursore_piano(cursore, cur)
@@ -1884,7 +1982,8 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
             return rinviate, True
 
         ids = [v["job_id"] for v in voci[cur["indice"]:]]
-        precedenti = [j for j in cur.get("ritenta", []) if j in per_id]
+        da_voci.update(ids)
+        precedenti = [j for j in cur.get("ritenta", []) if j in per_id and j not in da_voci]
         rinviate, completo = giro(precedenti + ids, True)
         passate = 0
         while rinviate and completo and passate < MAX_PASSATE_RITENTA:
@@ -1893,13 +1992,15 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
             rinviate, completo = giro(rinviate, False)
     finally:
         conn.close()
-    if storico:
-        with open(str(cursore) + ".storico-audit.jsonl", "a", encoding="utf-8") as fh:
-            fh.writelines(s + "\n" for s in storico)
+    log.info("Batch di questa scrittura: %s (annullabile con --annulla --conferma --batch %s)",
+             batch_id, batch_id)
+    prossimo = ("PROSSIMO PASSO: ripetere il comando SENZA --conferma (prova in sola lettura) "
+                "e verificare che da_scrivere = 0; se resta > 0 ripartire.")
+    log.info(prossimo)
     return {"modalita": "piano_conferma", "batch_id": batch_id, "conteggi": dict(st),
             "righe": len(voci), "passate_ritenta": passate,
             "non_applicate_dopo_ritenta": rinviate, "completo": completo,
-            "secondi": round(time.time() - t0, 1)}
+            "secondi": round(time.time() - t0, 1), "prossimo_passo": prossimo}
 
 
 def main(argv=None) -> int:
@@ -1939,11 +2040,22 @@ def main(argv=None) -> int:
     ap.add_argument("--piano", default=None, help="piano congelato .jsonl.gz (obbligatorio con --conferma)")
     ap.add_argument("--sha256", default=None, help="sha256 atteso del piano")
     ap.add_argument("--lotto-piano", type=int, default=LOTTO_PIANO)
+    ap.add_argument("--batch", default=None, help="con --annulla --conferma: l'unico "
+                    "batch da annullare (senza --conferma: elenco dei batch aperti)")
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
     if args.conferma and not args.annulla and not (args.piano and args.sha256):
         ap.error("--conferma richiede --piano e --sha256")
+    if args.annulla and args.piano:
+        ap.error("--annulla e --piano sono incompatibili: nessuna modifica")
+    if args.batch:
+        try:
+            uuid.UUID(args.batch)
+        except ValueError:
+            ap.error("--batch deve essere un UUID")
+    if args.annulla and args.conferma and not args.batch:
+        ap.error("--annulla --conferma richiede --batch (si annulla un batch alla volta)")
     if args.piano:
         out = applica_piano(_dsn_ats(), args.piano, args.sha256, conferma=args.conferma,
                             cursore=args.cursore + ".piano", lotto=args.lotto_piano,
@@ -1961,7 +2073,7 @@ def main(argv=None) -> int:
                  conserva_coerenti=args.conserva_coerenti,
                  max_wal_slot_gb=args.max_wal_slot_gb,
                  salva_righe=args.salva_righe, salva_varianti=args.salva_varianti,
-                 solo_chiavi=solo)
+                 solo_chiavi=solo, batch=args.batch)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     return 0
 
