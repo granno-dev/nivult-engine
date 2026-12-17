@@ -1420,7 +1420,6 @@ def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path, monkeyp
             return vera(*a, **k)
         except psycopg.errors.LockNotAvailable:
             rilascia.set()
-            time_mod.sleep(0.3)      # il thread fa il commit
             raise
     import time as time_mod
     monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
@@ -1707,7 +1706,8 @@ def test_giro12_prova_scrittura_prova_rilegge_il_db(ats_vero, tmp_path):
     assert pr.exists()
     w, _ = _lotti(ats_vero, tmp_path, voci, "g", piano)
     assert w["conteggi"]["scritta"] == 12
-    assert "gia_applicata" in w["prossimo_passo"] and "12" in w["prossimo_passo"]
+    assert "da_scrivere = 0" in w["prossimo_passo"] and "gia_applicata = 12" in w["prossimo_passo"]
+    assert "meno 0 saltate" in w["prossimo_passo"]
     assert not pr.exists()                       # cancellato a fine scrittura
     o = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)
     assert o["conteggi"] == {"gia_applicata": 12}, o      # ha riletto davvero il DB
@@ -1715,8 +1715,9 @@ def test_giro12_prova_scrittura_prova_rilegge_il_db(ats_vero, tmp_path):
     # audit aperto di altro tipo: resta saltata_audit_aperto
     _q(ats_vero, "UPDATE ats_jobs_geo_repair_audit SET new_city = 'Altra' WHERE job_id = %s "
        "RETURNING job_id", voci[0]["job_id"])
-    ripara_mod_prova = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)   # cursore a fine
-    assert ripara_mod_prova["conteggi"] == {"gia_applicata": 12}                 # ripresa: invariato
+    # prova a fine piano: riparte sempre da zero rileggendo il DB
+    ripara_mod_prova = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)
+    assert ripara_mod_prova["conteggi"] == {"gia_applicata": 11, "saltata_audit_aperto": 1}
     p, sha = piano
     out = ripara_mod.applica_piano(ats_vero, p, sha, conferma=False, cursore=str(tmp_path / "g"),
                                    lotto=10, controlla_ambiente=False, ricomincia_prova=True)
@@ -1740,7 +1741,8 @@ def test_giro12_cursore_a_fine_piano_ma_righe_non_scritte_si_riscrivono(ats_vero
     assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 25
 
 
-def test_giro12_annulla_job_assenti_e_completo(ats_vero, tmp_path):
+def test_giro12_annulla_job_assenti_e_completo(ats_vero, tmp_path, monkeypatch):
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
     voci = _molte(ats_vero, 12, base=0x9000)
     o, _ = _lotti(ats_vero, tmp_path, voci, "a")
     spariti = [v["job_id"] for v in voci[:3]]
@@ -1754,6 +1756,9 @@ def test_giro12_annulla_job_assenti_e_completo(ats_vero, tmp_path):
     assert cn["annulla_job_assenti"] == 3 and cn["rollback_eseguiti"] == 9, out
     assert not cn.get("annulla_righe_saltate_lock") and out["righe_ancora_saltate"] == 0
     assert out["completo"] is True and out["passate_ritenta"] == 0
+    with psycopg.connect(ats_vero, autocommit=True) as c:      # D4: audit chiuso
+        assert o["batch_id"] not in {b["batch_id"] for b in ripara_mod._batch_aperti(c)}
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 0
 
 
 def test_giro12_annulla_interrotto_dalla_finestra_non_e_completo(ats_vero, tmp_path, monkeypatch):
@@ -1769,6 +1774,7 @@ def test_giro12_annulla_interrotto_dalla_finestra_non_e_completo(ats_vero, tmp_p
 
 
 def test_giro12_annulla_non_richiede_snapshot_e_cancella_la_prova(ats_vero, tmp_path, monkeypatch):
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
     monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
                         lambda *a, **k: {"problemi": [], "slot": []})
     monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
@@ -1782,3 +1788,68 @@ def test_giro12_annulla_non_richiede_snapshot_e_cancella_la_prova(ats_vero, tmp_
                             batch=o["batch_id"])
     assert out["completo"] is True and out["conteggi"]["rollback_eseguiti"] == 4, out
     assert not prova.exists()
+
+
+def test_giro13_riscrittura_dopo_annullamento_rifiutata_salvo_opzione(ats_vero, tmp_path, monkeypatch):
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    voci = _molte(ats_vero, 12, base=0xc000)
+    o, piano = _lotti(ats_vero, tmp_path, voci, "d1")
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                            finestra="00:00-23:00", cursore=str(tmp_path / "x"), batch=o["batch_id"])
+    assert out["completo"] is True
+    ids = [v["job_id"] for v in voci]
+    def us():
+        return _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
+                  ids)[0][0]
+    assert us() == 0
+    with pytest.raises(SystemExit) as e:
+        _lotti(ats_vero, tmp_path, voci, "d1", piano)
+    assert "ANNULLATE" in str(e.value) and us() == 0
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 0
+    p, sha = piano
+    w = ripara_mod.applica_piano(ats_vero, p, sha, conferma=True, cursore=str(tmp_path / "d1"),
+                                 lotto=10, pausa_ms=0, controlla_ambiente=False,
+                                 riapplica_dopo_annullamento=True)
+    assert w["batch_id"] != o["batch_id"] and w["conteggi"]["scritta"] == 12, w
+    assert us() == 12
+    assert _q(ats_vero, "SELECT count(DISTINCT batch_id) FROM ats_jobs_geo_repair_audit "
+              "WHERE rolled_back_at IS NULL")[0][0] == 1
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                            finestra="00:00-23:00", cursore=str(tmp_path / "x"), batch=w["batch_id"])
+    assert out["completo"] is True and us() == 0
+
+
+def test_giro13_prova_cancellata_all_inizio_di_conferma(ats_vero, tmp_path, monkeypatch):
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    voci = _molte(ats_vero, 12, base=0xd000)
+    piano = _scrivi_piano(tmp_path, voci, nome="e.gz")
+    _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
+    pr = tmp_path / "e.prova"
+    assert pr.exists()
+    def boom(*a, **k):
+        raise RuntimeError("interrotta")
+    vera = ripara_mod.applica_riga_piano
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", boom)
+    with pytest.raises(RuntimeError):
+        _lotti(ats_vero, tmp_path, voci, "e", piano)
+    assert not pr.exists()                      # scrittura interrotta: prova da rifare
+    o = _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
+    assert o["conteggi"] == {"da_scrivere": 12}, o
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", vera)
+    w, _ = _lotti(ats_vero, tmp_path, voci, "e", piano)
+    assert w["batch_id"]
+    # annullamento interrotto: la prova e' stata cancellata all'inizio
+    _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
+    pa = tmp_path / "x.piano.prova"
+    pa.write_text("{}")
+    monkeypatch.setattr(ripara_mod, "_annulla", boom)
+    with pytest.raises(RuntimeError):
+        ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                          finestra="00:00-23:00", cursore=str(tmp_path / "x"), batch=w["batch_id"])
+    assert not pa.exists()
