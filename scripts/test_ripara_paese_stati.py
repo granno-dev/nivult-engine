@@ -159,14 +159,7 @@ def test_serve_raw_check_copre_anche_fuori_dai_44():
         configura_snapshot(None)
 
 
-def test_sql_lotti_audit_e_rollback_condizionato():
-    assert "FOR UPDATE SKIP LOCKED" in ripara_mod.SQL_LOCK_LOTTO
-    assert "ORDER BY j.id" in ripara_mod.SQL_LOCK_LOTTO
-    assert "ON CONFLICT (job_id) DO NOTHING" in ripara_mod.SQL_INSERT_AUDIT
-    assert "j.country IS NOT DISTINCT FROM a.new_country" in ripara_mod.SQL_ROLLBACK_IDONEE
-    assert "d.state IS NOT DISTINCT FROM a.new_state" in ripara_mod.SQL_ROLLBACK_IDONEE
-    assert "DELETE FROM offerte_dettagli" in ripara_mod.SQL_ROLLBACK_DETTAGLIO_INSERITO
-    assert "a.prev_detail_exists" in ripara_mod.SQL_ROLLBACK_DETTAGLIO
+def test_lotto_fuori_misura_rifiutato():
     with pytest.raises(ValueError):
         ripara_mod.ripara("postgresql://finto", lotto=500)
 
@@ -664,7 +657,7 @@ def test_giro6_set_local_synchronous_commit_solo_nel_lotto_conferma(
     monkeypatch.setattr(ripara_mod, "stima_wal_gb", lambda *a: {})
     monkeypatch.setattr(ripara_mod, "_puo_vacuum", lambda *a: False)
     try:
-        out = ripara_mod.ripara("postgresql://finto", conferma=True, pausa_ms=0,
+        out = ripara_mod.ripara("postgresql://finto", conferma=True, pausa_ms=0, _senza_piano_solo_test=True,
                                 cursore=str(tmp_path / "cursore.json"),
                                 finestra="00:00-23:00")
         assert out["conteggi"]["riparate"] == 1
@@ -938,7 +931,7 @@ def test_g8_giro_vero_valuta_update_audit_annulla(nome, kw, paese, monkeypatch):
     monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
     try:
         with psycopg.connect(dsn, autocommit=True) as c:
-            c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
+            c.execute("DROP SCHEMA public CASCADE"); c.execute("CREATE SCHEMA public")
             c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
                       " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
                       " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
@@ -995,7 +988,7 @@ def test_g8_annulla_non_marca_se_non_ripristina(monkeypatch):
     dsn = _dsn_usa_e_getta()
     monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
     with psycopg.connect(dsn, autocommit=True) as c:
-        c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
+        c.execute("DROP SCHEMA public CASCADE"); c.execute("CREATE SCHEMA public")
         c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
                   " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
                   " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
@@ -1096,29 +1089,13 @@ def test_giro7_territorio_provato(loc, nuovo, atteso):
         configura_snapshot(None)
 
 
-def test_giro7_contatori_lotto_solo_scritte_e_retry_senza_doppio_conteggio():
-    """_conta_riga e' l'unico punto che alimenta paesi_da/coppie/regole: si
-    chiama sulle righe scritte; scrivi_riga conta le saltate su un Counter
-    locale che il chiamante fonde solo dopo il commit."""
-    import inspect
-    src = inspect.getsource(ripara_mod.ripara)
-    assert "st.update(st_t)" in src and "_conta_riga(" in src
-    assert "paesi_da[" not in src and "coppie[" not in src and "regole[" not in src
-    st, da, a, reg, cp = Counter(), Counter(), Counter(), Counter(), Counter()
-    es = {"prev_country": "US", "new_country": "GB", "regola": "R1", "prev_state": None,
-          "new_state": None, "prev_city": None, "new_city": None, "fascia_a_piena": True,
-          "prev_detail_exists": False, "prev_profiled_at": None, "prev_tec_v1_at": None}
-    ripara_mod._conta_riga(es, st, da, a, reg, cp, False)
-    assert da["US"] == 1 and cp[("US", "GB")] == 1 and reg["R1"] == 1
-
-
 def test_giro6_no_conserva_coerenti_vietato_con_conferma():
     with pytest.raises(SystemExit):
         ripara_mod.ripara("dbname=mai_usato", conferma=True, conserva_coerenti=False)
 
 
 def _schema_usa_e_getta(c):
-    c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
+    c.execute("DROP SCHEMA public CASCADE"); c.execute("CREATE SCHEMA public")
     c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
               " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
               " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
@@ -1235,3 +1212,243 @@ def test_giro6_regione_di_terzo_paese_o_non_indirizzo_e_dubbia(stato, paese):
         assert out is None and cont["saltate_dubbie_geo"] == 1
     finally:
         configura_snapshot(None)
+
+
+# ── Giro 8: si applica un PIANO (test di comportamento) ────────────────────
+def _scrivi_piano(tmp_path, voci, nome="piano.jsonl.gz"):
+    import json as _j
+    p = tmp_path / nome
+    with gzip.open(p, "wt", encoding="utf-8") as f:
+        for v in voci:
+            f.write(_j.dumps(v) + "\n")
+    sha = ripara_mod.sha256_file(p)
+    Path(str(p) + ".meta.json").write_text(_j.dumps({"sha256": sha, "righe": len(voci)}))
+    return str(p), sha
+
+
+_VOCE = {"job_id": "00000000-0000-0000-0000-0000000000b1", "regola": "R5_feed_raw",
+         "prima": {"country": "MX", "state": None, "city": "Toledo"},
+         "dopo": {"country": "US", "state": "Michigan", "city": "Toledo"}}
+
+
+def test_giro8_sha_sbagliato_e_righe_fermano_prima_della_connessione(tmp_path):
+    p, sha = _scrivi_piano(tmp_path, [_VOCE])
+    with pytest.raises(SystemExit, match="sha256"):
+        ripara_mod.applica_piano("dbname=mai_usato", p, "0" * 64, conferma=True,
+                                 cursore=str(tmp_path / "c.json"))
+    Path(p + ".meta.json").write_text(f'{{"sha256": "{sha}", "righe": 2}}')
+    with pytest.raises(SystemExit, match="righe"):
+        ripara_mod.applica_piano("dbname=mai_usato", p, sha, conferma=True,
+                                 cursore=str(tmp_path / "c.json"))
+
+
+def test_giro8_conferma_senza_piano_si_ferma():
+    with pytest.raises(SystemExit):
+        ripara_mod.main(["--conferma"])
+    with pytest.raises(SystemExit, match="piano"):
+        ripara_mod.ripara("dbname=mai_usato", conferma=True)
+    with pytest.raises(SystemExit, match="--piano"):
+        ripara_mod.verifica_piano(None, None)
+
+
+def test_giro8_cursore_di_un_altro_piano(tmp_path):
+    p, sha = _scrivi_piano(tmp_path, [_VOCE])
+    c = tmp_path / "c.json"
+    c.write_text('{"piano_sha256": "' + 'f' * 64 + '", "indice": 0, "ritenta": []}')
+    with pytest.raises(SystemExit, match="altro piano"):
+        ripara_mod.applica_piano("dbname=mai_usato", p, sha, conferma=True, cursore=str(c))
+
+
+def test_giro8_colonne_non_geo_come_il_cron():
+    from nivult.ats.dettagli import COLONNE
+    geo = {"job_id", "state", "postal_code", "latitude", "longitude", "geo_da"}
+    assert set(ripara_mod.COLONNE_DETTAGLIO_NON_GEO) == set(COLONNE) - geo
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("loc,vecchio,nuovo,feed,atteso", [
+    ("São Paulo JK, SP, BR, +2 more…", "BR", "IN", False, "sigla_vecchio_dopo_stato"),
+    ("São Paulo JK, SP, BR", "BR", "IN", False, "sigla_vecchio_dopo_stato"),
+    ("North Wales", "GB", "US", False, "gb_us_senza_stato_usa"),
+    ("Talacre, North Wales", "GB", "US", False, "gb_us_senza_stato_usa"),
+    ("North Wales, PA", "GB", "US", False, None),
+    ("US-PA-North Wales", "GB", "US", False, None),
+    ("Cambridge", "GB", "US", True, None),
+    ("Barcelona, Spain or Amsterdam, Netherlands", "ES", "NL", False,
+     "due_paesi_vecchio_fra_loro"),
+    ("Lebanon, TN", "LB", "US", False, None),
+    ("Jersey City", "JE", "US", False, None),
+    ("Albuquerque, New Mexico", "MX", "US", False, None),
+    ("Jamaica, NY", "JM", "US", False, None),
+    ("Denmark, WI, US", "DK", "US", False, None),
+])
+def test_giro8_esclusioni_capocantiere(loc, vecchio, nuovo, feed, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        assert ripara_mod.esclusione_giro8(resolver_globale(), loc, vecchio, nuovo,
+                                           feed_valido=feed) == atteso
+    finally:
+        configura_snapshot(None)
+
+
+_MIGR = Path(__file__).resolve().parent.parent / "migrations"
+_JID = _VOCE["job_id"]
+_HASH_JOB = ("SELECT md5(string_agg(concat_ws('|', id, country, city, location, geoname_id,"
+             " geo_status, geo_snapshot_version, remote_scope, dq_version, dq_normalized_at,"
+             " profiled_at, tec_v1_at, raw::text), ';' ORDER BY id)) FROM ats_jobs")
+_HASH_DET = ("SELECT md5(coalesce(string_agg(concat_ws('|', job_id, state, postal_code,"
+             " latitude, longitude, geo_da, management_level, recruiter::text), ';'"
+             " ORDER BY job_id), '')) FROM offerte_dettagli")
+
+
+@pytest.fixture
+def ats_vero(monkeypatch):
+    """Schema ATS VERO (0117 + 0137, trigger compresi) su Postgres usa-e-getta."""
+    if not os.environ.get("NIVULT_TEST_PG_DSN"):
+        pytest.skip("serve un Postgres usa-e-getta")
+    import psycopg
+    dsn = _dsn_usa_e_getta()
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE")
+        c.execute("CREATE SCHEMA public")
+        c.execute((_MIGR / "0117_ats_runtime_consolidation.sql").read_text())
+        c.execute((_MIGR / "0137_ats_jobs_geo_repair_audit.sql").read_text())
+        c.execute("INSERT INTO ats_platforms (id, name, api_type) VALUES ('jsonld', 'jsonld', 'json') ON CONFLICT DO NOTHING")
+        c.execute("INSERT INTO ats_jobs (id, platform_id, slug, external_id, title, url, location,"
+                  " city, country, raw, profiled_at, tec_v1_at) VALUES (%s, 'jsonld', 's', 'e1',"
+                  " 't', 'https://x.test/1', 'Toledo, Michigan', 'Toledo', 'MX',"
+                  " '{\"countryCode\": \"US\"}', now(), now())", (_JID,))
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a: True)
+    configura_snapshot(SNAPSHOT_REALE)
+    yield dsn
+    configura_snapshot(None)
+
+
+def _applica(dsn, tmp_path, nome="c.json", voci=(_VOCE,)):
+    p, sha = _scrivi_piano(tmp_path, list(voci), nome=nome + ".gz")
+    return ripara_mod.applica_piano(dsn, p, sha, conferma=True, cursore=str(tmp_path / nome),
+                                    lotto=10, pausa_ms=0, controlla_ambiente=False)
+
+
+def _annulla(dsn):
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as c:
+        return ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0,
+                                   finestra="00:00-23:00", st=Counter(), t0=0.0)
+
+
+def _hash(dsn):
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as c:
+        return c.execute(_HASH_JOB).fetchone()[0], c.execute(_HASH_DET).fetchone()[0]
+
+
+def _q(dsn, sql, *a):
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as c:
+        return c.execute(sql, a).fetchall()
+
+
+def test_giro8_pg_doppio_ciclo_e_hash_identico(ats_vero, tmp_path):
+    h0 = _hash(ats_vero)
+    out = _applica(ats_vero, tmp_path, "c1.json")
+    assert out["conteggi"] == {"scritta": 1}, out
+    assert _q(ats_vero, "SELECT country, profiled_at IS NOT NULL FROM ats_jobs")[0] == ("US", True)
+    b1 = _q(ats_vero, "SELECT batch_id FROM ats_jobs_geo_repair_audit")[0][0]
+    assert _annulla(ats_vero)["conteggi"]["rollback_eseguiti"] == 1
+    assert _hash(ats_vero) == h0
+    out = _applica(ats_vero, tmp_path, "c2.json")
+    assert out["conteggi"] == {"scritta": 1}, out
+    b2 = _q(ats_vero, "SELECT batch_id FROM ats_jobs_geo_repair_audit")[0][0]
+    assert b1 != b2
+    assert _annulla(ats_vero)["conteggi"]["rollback_eseguiti"] == 1
+    assert _hash(ats_vero) == h0
+    assert (tmp_path / "c2.json.storico-audit.jsonl").read_text().count("\n") == 1
+
+
+def test_giro8_pg_raw_cambiato_dal_crawler(ats_vero, tmp_path):
+    _q(ats_vero, "UPDATE ats_jobs SET raw = '{\"countryCode\": \"MX\"}' RETURNING id")
+    h0 = _hash(ats_vero)
+    out = _applica(ats_vero, tmp_path)
+    assert out["conteggi"] == {"saltata_dopo_diverso": 1}, out
+    assert _hash(ats_vero) == h0
+
+
+def test_giro8_pg_prima_diverso_e_audit_aperto(ats_vero, tmp_path):
+    voce = {**_VOCE, "prima": {**_VOCE["prima"], "city": "Altro"}}
+    assert _applica(ats_vero, tmp_path, "a.json", [voce])["conteggi"] == {
+        "saltata_prima_diverso": 1}
+    _q(ats_vero, "INSERT INTO ats_jobs_geo_repair_audit (job_id, batch_id, regola)"
+                 " VALUES (%s, gen_random_uuid(), 'x') RETURNING job_id", _JID)
+    h0 = _hash(ats_vero)
+    assert _applica(ats_vero, tmp_path, "b.json")["conteggi"] == {"saltata_audit_aperto": 1}
+    assert _hash(ats_vero) == h0
+
+
+def test_giro8_pg_dettaglio_inserito_arricchito_non_si_cancella(ats_vero, tmp_path):
+    h0 = _hash(ats_vero)
+    assert _applica(ats_vero, tmp_path)["conteggi"] == {"scritta": 1}
+    assert _q(ats_vero, "SELECT count(*) FROM offerte_dettagli")[0][0] == 1
+    _q(ats_vero, "UPDATE offerte_dettagli SET management_level = 'senior' RETURNING job_id")
+    assert _annulla(ats_vero)["conteggi"]["rollback_eseguiti"] == 1
+    det = _q(ats_vero, "SELECT management_level, state, latitude, geo_da FROM offerte_dettagli")
+    assert det == [("senior", None, None, None)]
+    assert _hash(ats_vero)[0] == h0[0]
+
+
+def test_giro8_pg_dettaglio_inserito_non_arricchito_si_cancella(ats_vero, tmp_path):
+    h0 = _hash(ats_vero)
+    assert _applica(ats_vero, tmp_path)["conteggi"] == {"scritta": 1}
+    _annulla(ats_vero)
+    assert _q(ats_vero, "SELECT count(*) FROM offerte_dettagli")[0][0] == 0
+    assert _hash(ats_vero) == h0
+
+
+def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path):
+    import threading
+
+    import psycopg
+    pronto = threading.Event()
+
+    def tieni():
+        with psycopg.connect(ats_vero) as c:
+            c.execute("SELECT id FROM ats_jobs WHERE id = %s FOR UPDATE", (_JID,))
+            pronto.set()
+            import time as _t
+            _t.sleep(3)
+    th = threading.Thread(target=tieni)
+    th.start()
+    pronto.wait(10)
+    out = _applica(ats_vero, tmp_path)
+    th.join()
+    assert out["conteggi"].get("rinviata_LockNotAvailable") == 1, out
+    assert out["conteggi"].get("scritta") == 1 and out["non_applicate_dopo_ritenta"] == []
+
+
+def test_giro8_pg_deadlock_provocato_con_due_connessioni(ats_vero, tmp_path):
+    import threading
+    import time as _t
+
+    import psycopg
+    _q(ats_vero, "INSERT INTO offerte_dettagli (job_id) VALUES (%s) RETURNING job_id", _JID)
+    voce = {**_VOCE, "dopo": dict(_VOCE["dopo"])}
+    esiti = {}
+
+    def altro():
+        try:
+            with psycopg.connect(ats_vero) as c:
+                c.execute("SELECT job_id FROM offerte_dettagli WHERE job_id = %s FOR UPDATE",
+                          (_JID,))
+                _t.sleep(1.0)
+                c.execute("UPDATE ats_jobs SET dettagli_at = now() WHERE id = %s", (_JID,))
+                esiti["altro"] = "ok"
+        except psycopg.errors.DeadlockDetected:
+            esiti["altro"] = "deadlock"
+    th = threading.Thread(target=altro)
+    th.start()
+    _t.sleep(0.3)
+    out = _applica(ats_vero, tmp_path, voci=[voce])
+    th.join()
+    vittima_noi = out["conteggi"].get("rinviata_DeadlockDetected") == 1
+    assert vittima_noi or esiti.get("altro") == "deadlock", (out, esiti)
+    assert out["conteggi"].get("scritta") == 1, out

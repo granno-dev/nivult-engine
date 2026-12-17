@@ -199,6 +199,18 @@ INSERT INTO {TABELLA_AUDIT} (
 )
 ON CONFLICT (job_id) DO NOTHING
 """
+# Giro 8: la chiave dell'audit e' il solo job_id (0137) e nessuna migrazione
+# nuova e' ammessa. Riparazione -> annullamento -> nuova riparazione riusa la
+# riga CHIUSA (rolled_back_at valorizzato) col batch del nuovo giro; una riga
+# con audit APERTO non si tocca: rowcount 0 -> la riga intera si annulla. Il
+# contenuto dell'audit chiuso sovrascritto va nel file storico (applica_piano).
+_COLONNE_AUDIT = re.findall(r"%\((\w+)\)s", SQL_INSERT_AUDIT)
+SQL_UPSERT_AUDIT = SQL_INSERT_AUDIT.replace(
+    "ON CONFLICT (job_id) DO NOTHING",
+    "ON CONFLICT (job_id) DO UPDATE SET "
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COLONNE_AUDIT if c != "job_id")
+    + ", repaired_at = now(), rolled_back_at = NULL"
+    f" WHERE {TABELLA_AUDIT}.rolled_back_at IS NOT NULL")
 
 # G3: secondo UPDATE nella stessa transazione. Il trigger
 # trg_wave3a_enrichment_invalidation e' BEFORE e azzera NEW.profiled_at/
@@ -236,6 +248,11 @@ UPDATE ats_jobs
    AND country IS NOT DISTINCT FROM %(prev_country)s
    AND city IS NOT DISTINCT FROM %(prev_city)s
    AND location IS NOT DISTINCT FROM %(prev_location)s
+   AND geoname_id IS NOT DISTINCT FROM %(prev_geoname_id)s
+   AND geo_status IS NOT DISTINCT FROM %(prev_geo_status)s
+   AND geo_snapshot_version IS NOT DISTINCT FROM %(prev_geo_snapshot_version)s
+   AND remote_scope IS NOT DISTINCT FROM %(prev_remote_scope)s
+   AND dq_version IS NOT DISTINCT FROM %(prev_dq_version)s
    AND NOT (%(new_city)s::text IS NULL AND city IS NOT NULL AND %(keep_city)s::boolean)
 """
 
@@ -323,6 +340,13 @@ UPDATE offerte_dettagli d
    AND a.job_id = ANY(%s::uuid[])
 """
 
+# colonne di offerte_dettagli che solo il cron scrive (nivult.ats.dettagli.COLONNE
+# meno job_id e le cinque geo): un test le confronta col modulo.
+COLONNE_DETTAGLIO_NON_GEO = (
+    "management_level", "is_decision_maker", "shift_schedule", "shift_testo",
+    "work_hours", "is_urgently_hiring", "benefits", "benefits_dichiarati",
+    "salary_text", "valid_through", "applicants_count", "is_easy_apply", "recruiter")
+_NON_GEO_VUOTE = "(" + " AND ".join(f"d.{c} IS NULL" for c in COLONNE_DETTAGLIO_NON_GEO) + ")"
 SQL_ROLLBACK_DETTAGLIO_INSERITO = f"""
 DELETE FROM offerte_dettagli d
  USING {TABELLA_AUDIT} a
@@ -331,6 +355,23 @@ DELETE FROM offerte_dettagli d
    AND a.new_geo_status = 'resolved'
    AND a.rolled_back_at IS NULL
    AND a.job_id = ANY(%s::uuid[])
+   AND {_NON_GEO_VUOTE}
+"""
+
+# Giro 8: dettaglio inserito dalla riparazione e poi arricchito dal cron
+# (qualunque colonna non geo valorizzata): non si cancella, si azzerano solo
+# le colonne geo che la riparazione ha scritto.
+SQL_ROLLBACK_DETTAGLIO_ARRICCHITO = f"""
+UPDATE offerte_dettagli d
+   SET state = NULL, postal_code = NULL, latitude = NULL, longitude = NULL,
+       geo_da = NULL
+  FROM {TABELLA_AUDIT} a
+ WHERE a.job_id = d.job_id
+   AND NOT a.prev_detail_exists
+   AND a.new_geo_status = 'resolved'
+   AND a.rolled_back_at IS NULL
+   AND a.job_id = ANY(%s::uuid[])
+   AND NOT {_NON_GEO_VUOTE}
 """
 
 
@@ -357,7 +398,9 @@ def scrivi_riga(conn, p: dict, st: Counter, *, ripristina_marcatori: bool = Fals
                   and conn.execute(SQL_INSERT_DETTAGLIO, p).rowcount != 1):
                 st["saltate_concorrenza_dettaglio"] += 1
                 raise _RigaSaltata
-            conn.execute(SQL_INSERT_AUDIT, p)
+            if conn.execute(SQL_UPSERT_AUDIT, p).rowcount != 1:
+                st["saltate_audit_aperto"] += 1
+                raise _RigaSaltata
             if ripristina_marcatori:
                 st["marcatori_ripristinati"] += conn.execute(
                     SQL_RIPRISTINA_MARCATORI, p).rowcount
@@ -1228,7 +1271,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            max_wal_slot_gb: float = 8.0,
            salva_righe: str | None = None,
            salva_varianti: str | None = None,
-           solo_chiavi: set[str] | None = None) -> dict:
+           solo_chiavi: set[str] | None = None,
+           _senza_piano_solo_test: bool = False) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
     if conferma and not conserva_coerenti:
@@ -1238,6 +1282,9 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                          "--conferma l'audit e' la fonte dei campioni")
     if salva_varianti and conferma:
         raise ValueError("--salva-varianti e' pensato per il dry-run")
+    if conferma and not annulla and not _senza_piano_solo_test:
+        raise SystemExit("--conferma scrive solo da un piano: usare --piano e --sha256 "
+                         "(applica_piano), non il ricalcolo")
     bloccanti = processi_bloccanti()
     if bloccanti and conferma:
         raise SystemExit(f"Job in corso, riparazione rifiutata: {bloccanti}")
@@ -1499,6 +1546,17 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
     }
 
 
+RITENTABILI = (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
+               psycopg.errors.DeadlockDetected)
+# Lotto dell'applicazione del piano: 200 righe = 200 SAVEPOINT da pochi ms
+# (stima < 1 s per lotto); lock_timeout 2 s sul singolo statement: il cron
+# di dettagli, che scrive offerte_dettagli e poi ats_jobs.dettagli_at in
+# autocommit, aspetta al massimo un lotto.
+LOTTO_PIANO = 200
+LOCK_TIMEOUT_PIANO_MS = 2000
+MAX_PASSATE_RITENTA = 3
+
+
 def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
              finestra: str, st: Counter, t0: float) -> dict:
     if not _tabella_audit_presente(conn):
@@ -1516,8 +1574,13 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
             break
         ids = [str(r[0]) for r in righe]
         last_id = ids[-1]
-        if conferma:
+        st["audit_esaminati"] += len(ids)
+        if not conferma:
+            st["rollback_possibili"] += len(conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall())
+            continue
+        try:
             with conn.transaction():
+                conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_PIANO_MS}ms'")
                 conn.execute("SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[]) "
                              "ORDER BY id FOR UPDATE", (ids,))
                 conn.execute("SELECT job_id FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) "
@@ -1527,12 +1590,19 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
                 n_det = sum(1 for r in idonee if r[1])
                 n_job = n_det_fatti = 0
                 if ok:
+                    # marcatori correnti: il trigger wave3a li azzera al cambio
+                    # di country/city; si rimettono come fa la scrittura
+                    marc = conn.execute("SELECT id, profiled_at, tec_v1_at FROM ats_jobs "
+                                        "WHERE id = ANY(%s::uuid[])", (ok,)).fetchall()
                     n_job = conn.execute(SQL_ROLLBACK_JOB, (ok,)).rowcount
+                    with conn.cursor() as cur:
+                        cur.executemany(SQL_RIPRISTINA_MARCATORI, [
+                            {"job_id": r[0], "prev_profiled_at": r[1], "prev_tec_v1_at": r[2]}
+                            for r in marc if r[1] is not None or r[2] is not None])
                     n_det_fatti = (conn.execute(SQL_ROLLBACK_DETTAGLIO, (ok,)).rowcount
-                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_INSERITO, (ok,)).rowcount)
+                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_INSERITO, (ok,)).rowcount
+                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_ARRICCHITO, (ok,)).rowcount)
                     if n_job != len(ok) or n_det_fatti != n_det:
-                        # righe bloccate: non deve succedere; il lotto intero
-                        # torna indietro e lo si dice
                         raise RuntimeError(
                             f"annullamento incoerente: job {n_job}/{len(ok)}, "
                             f"dettagli {n_det_fatti}/{n_det}: lotto NON annullato")
@@ -1540,20 +1610,268 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
                         UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
                          WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
                     """, (ok,))
-            if len(ok) < len(ids):
-                st["rollback_non_ripristinati"] += len(ids) - len(ok)
-                log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
-                            "nell'audit: job o dettaglio cambiati dopo la riparazione)",
-                            len(ids) - len(ok))
-            st["rollback_eseguiti"] += n_job
-            st["rollback_dettagli"] += n_det_fatti
-            if pausa_ms:
-                time.sleep(pausa_ms / 1000)
-        else:
-            st["rollback_possibili"] += len(conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall())
-        st["audit_esaminati"] += len(ids)
+        except RITENTABILI as e:
+            # lotto intero tornato indietro: resta aperto nell'audit e un
+            # nuovo --annulla lo riprende
+            st[f"annulla_lotti_rinviati_{type(e).__name__}"] += 1
+            continue
+        if len(ok) < len(ids):
+            st["rollback_non_ripristinati"] += len(ids) - len(ok)
+            log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
+                        "nell'audit: job o dettaglio cambiati dopo la riparazione)",
+                        len(ids) - len(ok))
+        st["rollback_eseguiti"] += n_job
+        st["rollback_dettagli"] += n_det_fatti
+        if pausa_ms:
+            time.sleep(pausa_ms / 1000)
     return {"modalita": "annulla_conferma" if conferma else "annulla_dry_run",
             "secondi": round(time.time() - t0, 1), "conteggi": dict(st)}
+
+
+# --- Giro 8: esclusioni del capocantiere (G) --------------------------------
+_RE_PEZZI_G = re.compile(r"[,/|;()]+|\s+(?:or|and|o|et|und|y|ou|oder)\s+", re.IGNORECASE)
+_SIGLE_USA = frozenset({"US", "USA", "U.S.", "U.S.A.", "UNITED STATES",
+                        "UNITED STATES OF AMERICA"})
+
+
+def _pezzi_g(loc: str) -> list[str]:
+    return [p.strip(" .-…") for p in _RE_PEZZI_G.split(loc) if p and p.strip(" .-…")]
+
+
+def esclusione_giro8(resolver, location: str | None, vecchio: str | None,
+                     nuovo: str | None, *, feed_valido: bool = False) -> str | None:
+    """Motivo per cui la riga esce dal piano (None = resta).
+
+    1. la localita' porta la sigla del paese VECCHIO come pezzo a se' subito
+       dopo uno stato di quel paese, per nome o per sigla maiuscola: GeoNames
+       non conosce le sigle brasiliane («Sao Paulo JK, SP, BR, +2 more»);
+    2. GB->US senza stato USA ne' sigla US («North Wales», «Talacre, North Wales»),
+       solo senza paese valido nel feed: dove il feed dichiara US la prova c'e';
+    3. due paesi diversi nominati per esteso e il vecchio e' fra loro
+       («Barcelona, Spain or Amsterdam, Netherlands»). Un nome di paese
+       seguito da uno stato del paese nuovo e' una citta' («Denmark, WI»).
+    """
+    if not location or not vecchio or not nuovo:
+        return None
+    pezzi = _pezzi_g(location)
+    for i in range(1, len(pezzi)):
+        if pezzi[i].upper() == vecchio.upper() and (
+                re.fullmatch(r"[A-Z]{2,3}", pezzi[i - 1])  # «SP»: sigla di stato
+                or resolver._stato(pezzi[i - 1], vecchio)):
+            return "sigla_vecchio_dopo_stato"
+    if vecchio == "GB" and nuovo == "US" and not feed_valido:
+        fini = [t.strip() for p in pezzi for t in re.split(r"\s*-\s*|\s+", p)] + pezzi
+        if not any(t.upper() in _SIGLE_USA or resolver._stato(t, "US") for t in fini if t):
+            return "gb_us_senza_stato_usa"
+    paesi = set()
+    for i, p in enumerate(pezzi):
+        if len(p) <= 3:
+            continue
+        r = risolvi_paese(p)
+        if r is None or r.status != "resolved":
+            continue
+        if i + 1 < len(pezzi) and resolver._stato(pezzi[i + 1], nuovo):
+            continue
+        paesi.add(r.country)
+    if len(paesi) >= 2 and vecchio in paesi:
+        return "due_paesi_vecchio_fra_loro"
+    return None
+
+
+# --- Giro 8: si applica un PIANO, non un ricalcolo ---------------------------
+def sha256_file(percorso: str | Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(percorso, "rb") as f:
+        for blocco in iter(lambda: f.read(1 << 20), b""):
+            h.update(blocco)
+    return h.hexdigest()
+
+
+def verifica_piano(percorso: str, sha_atteso: str | None) -> list[dict]:
+    """Hash e numero di righe del piano, PRIMA di aprire la connessione."""
+    if not percorso or not sha_atteso:
+        raise SystemExit("--conferma richiede --piano e --sha256")
+    p = Path(percorso)
+    sha = sha256_file(p)
+    if sha != sha_atteso.strip().lower():
+        raise SystemExit(f"sha256 del piano {sha} diverso da quello atteso: fermo")
+    meta = json.loads(Path(str(p) + ".meta.json").read_text(encoding="utf-8"))
+    if meta.get("sha256") != sha:
+        raise SystemExit("sha256 del piano diverso dal suo meta: fermo")
+    with gzip.open(p, "rt", encoding="utf-8") as f:
+        voci = [json.loads(r) for r in f if r.strip()]
+    if len(voci) != meta.get("righe"):
+        raise SystemExit(f"righe del piano {len(voci)} != meta {meta.get('righe')}: fermo")
+    ids = [v["job_id"] for v in voci]
+    if len(set(ids)) != len(ids) or ids != sorted(ids):
+        raise SystemExit("piano con job_id duplicati o non ordinati: fermo")
+    return voci
+
+
+def _leggi_cursore_piano(percorso: str, sha: str) -> dict:
+    p = Path(percorso)
+    if not p.exists():
+        return {"piano_sha256": sha, "indice": 0, "ritenta": []}
+    cur = json.loads(p.read_text())
+    if cur.get("piano_sha256") != sha:
+        raise SystemExit(f"cursore {percorso} legato a un altro piano "
+                         f"({cur.get('piano_sha256')}): fermo")
+    return cur
+
+
+def _scrivi_cursore_piano(percorso: str, cur: dict) -> None:
+    p = Path(percorso)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur))
+    tmp.replace(p)
+
+
+SQL_LOCK_JOB_UNO = """
+SELECT id FROM ats_jobs WHERE id = %s AND expired_at IS NULL FOR UPDATE
+"""
+SQL_LOCK_DETTAGLIO_UNO = "SELECT job_id FROM offerte_dettagli WHERE job_id = %s FOR UPDATE"
+SQL_AUDIT_UNO = f"""
+SELECT rolled_back_at IS NULL, row_to_json(a)::text
+  FROM {TABELLA_AUDIT} a WHERE job_id = %s FOR UPDATE
+"""
+_CAMPI_PIANO = (("country", "country"), ("state", "state"), ("city", "city"))
+
+
+def applica_riga_piano(conn, voce: dict, versione_snapshot: str | None, batch_id: str,
+                       st: Counter, storico: list, *, ripristina_marcatori: bool = True) -> str:
+    """Una riga del piano in un SAVEPOINT. Errori di lock/deadlock risalgono
+    (savepoint gia' annullato) e il chiamante la rinvia."""
+    jid = voce["job_id"]
+    with conn.transaction():
+        if conn.execute(SQL_LOCK_JOB_UNO, (jid,)).fetchone() is None:
+            return "saltata_non_attiva"
+        conn.execute(SQL_LOCK_DETTAGLIO_UNO, (jid,))
+        aud = conn.execute(SQL_AUDIT_UNO, (jid,)).fetchone()
+        if aud is not None and aud[0]:
+            return "saltata_audit_aperto"
+        # rilettura completa a riga bloccata (raw, geoname_id, geo_status,
+        # remote_scope, dq_* compresi): l'UPDATE e' condizionato su tutti
+        riga = _riga_da_tuple(conn.execute(SQL_RIGHE_PER_ID, ([jid],)).fetchone())
+        prima = voce["prima"]
+        if any(riga.get(c) != prima.get(k) for k, c in _CAMPI_PIANO):
+            return "saltata_prima_diverso"
+        esito = valuta_fascia_a(riga, versione_snapshot, conserva_coerenti=True)
+        dopo = voce["dopo"]
+        if esito is None or any(esito.get(f"new_{c}") != dopo.get(k) for k, c in _CAMPI_PIANO):
+            return "saltata_dopo_diverso"
+        esito["batch_id"] = batch_id
+        if not scrivi_riga(conn, esito, st, ripristina_marcatori=ripristina_marcatori):
+            return "saltata_concorrenza"
+        if aud is not None:
+            storico.append(aud[1])
+        return "scritta"
+
+
+def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
+                  cursore: str, lotto: int = LOTTO_PIANO, pausa_ms: int = 100,
+                  finestra: str = "08:00-22:30", ripristina_marcatori: bool = True,
+                  controlla_ambiente: bool = True) -> dict:
+    """Applica (o in dry-run confronta) un piano congelato. Ogni differenza fra
+    vivo e piano -> riga saltata e contata per motivo, mai ricalcolo libero."""
+    if not 10 <= lotto <= 500:
+        raise ValueError("lotto del piano fra 10 e 500")
+    voci = verifica_piano(piano, sha256)          # prima della connessione
+    sha = sha256.strip().lower()
+    cur = _leggi_cursore_piano(cursore, sha) if conferma else {"indice": 0, "ritenta": []}
+    per_id = {v["job_id"]: v for v in voci}
+    if controlla_ambiente and conferma and processi_bloccanti():
+        raise SystemExit(f"Job in corso, riparazione rifiutata: {processi_bloccanti()}")
+    resolver = resolver_globale()
+    if resolver is None:
+        raise SystemExit("Snapshot GeoNames non configurato (NIVULT_GEONAMES_SNAPSHOT)")
+    st: Counter = Counter()
+    storico: list[str] = []
+    batch_id = cur.get("batch_id") or str(uuid.uuid4())
+    cur["batch_id"] = batch_id
+    t0 = time.time()
+    conn = psycopg.connect(dsn, autocommit=True)
+    try:
+        conn.execute("SET statement_timeout = '60s'")
+        if not conferma:
+            conn.execute("SET default_transaction_read_only = on")
+        elif controlla_ambiente:
+            if not _tabella_audit_presente(conn):
+                raise SystemExit(f"Tabella {TABELLA_AUDIT} assente: applicare prima 0137")
+            pf = preflight_trigger_e_replica(conn, conferma=True, max_wal_slot_gb=8.0)
+            if pf["problemi"]:
+                log.warning("Pre-volo: %s", pf["problemi"])
+        if not conferma:
+            for v in voci:
+                t = conn.execute(SQL_RIGHE_PER_ID, ([v["job_id"]],)).fetchone()
+                if t is None:
+                    st["saltata_non_attiva"] += 1
+                    continue
+                riga = _riga_da_tuple(t)
+                if any(riga.get(c) != v["prima"].get(k) for k, c in _CAMPI_PIANO):
+                    st["saltata_prima_diverso"] += 1
+                    continue
+                esito = valuta_fascia_a(riga, resolver.version, conserva_coerenti=True)
+                if esito is None or any(esito.get(f"new_{c}") != v["dopo"].get(k)
+                                        for k, c in _CAMPI_PIANO):
+                    st["saltata_dopo_diverso"] += 1
+                else:
+                    st["scrivibile"] += 1
+            return {"modalita": "piano_dry_run", "conteggi": dict(st), "righe": len(voci),
+                    "secondi": round(time.time() - t0, 1)}
+
+        def giro(da_fare: list[str], prima_passata: bool) -> tuple[list[str], bool]:
+            rinviate: list[str] = []
+            for i in range(0, len(da_fare), lotto):
+                if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
+                    return rinviate + da_fare[i:], False
+                pezzo = da_fare[i:i + lotto]
+                st_t: Counter = Counter()
+                ritardate: list[str] = []
+                sto_t: list[str] = []
+                with conn.transaction():
+                    conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_PIANO_MS}ms'")
+                    conn.execute("SET LOCAL synchronous_commit = 'off'")
+                    for jid in pezzo:
+                        try:
+                            esito = applica_riga_piano(
+                                conn, per_id[jid], resolver.version, batch_id, st_t, sto_t,
+                                ripristina_marcatori=ripristina_marcatori)
+                        except RITENTABILI as e:
+                            ritardate.append(jid)
+                            st_t[f"rinviata_{type(e).__name__}"] += 1
+                            continue
+                        st_t[esito] += 1
+                st.update(st_t)          # solo dopo il commit
+                storico.extend(sto_t)
+                rinviate.extend(ritardate)
+                if prima_passata:
+                    cur["indice"] = min(cur["indice"] + len(pezzo), len(voci))
+                cur["ritenta"] = sorted(set(cur.get("ritenta", [])) - set(pezzo)
+                                        | set(rinviate))
+                _scrivi_cursore_piano(cursore, cur)
+                if pausa_ms:
+                    time.sleep(pausa_ms / 1000)
+            return rinviate, True
+
+        ids = [v["job_id"] for v in voci[cur["indice"]:]]
+        precedenti = [j for j in cur.get("ritenta", []) if j in per_id]
+        rinviate, completo = giro(precedenti + ids, True)
+        passate = 0
+        while rinviate and completo and passate < MAX_PASSATE_RITENTA:
+            passate += 1
+            time.sleep(1 + passate)
+            rinviate, completo = giro(rinviate, False)
+    finally:
+        conn.close()
+    if storico:
+        with open(str(cursore) + ".storico-audit.jsonl", "a", encoding="utf-8") as fh:
+            fh.writelines(s + "\n" for s in storico)
+    return {"modalita": "piano_conferma", "batch_id": batch_id, "conteggi": dict(st),
+            "righe": len(voci), "passate_ritenta": passate,
+            "non_applicate_dopo_ritenta": rinviate, "completo": completo,
+            "secondi": round(time.time() - t0, 1)}
 
 
 def main(argv=None) -> int:
@@ -1590,9 +1908,21 @@ def main(argv=None) -> int:
                     help="dry-run: dump di tutte le varianti valutate (con e "
                          "senza raw, fascia A e invariato) per il dizionario "
                          "del confronto Placeholder")
+    ap.add_argument("--piano", default=None, help="piano congelato .jsonl.gz (obbligatorio con --conferma)")
+    ap.add_argument("--sha256", default=None, help="sha256 atteso del piano")
+    ap.add_argument("--lotto-piano", type=int, default=LOTTO_PIANO)
     args = ap.parse_args(argv)
     if args.conferma and args.dry_run:
         ap.error("--conferma e --dry-run sono mutuamente esclusivi")
+    if args.conferma and not args.annulla and not (args.piano and args.sha256):
+        ap.error("--conferma richiede --piano e --sha256")
+    if args.piano:
+        out = applica_piano(_dsn_ats(), args.piano, args.sha256, conferma=args.conferma,
+                            cursore=args.cursore + ".piano", lotto=args.lotto_piano,
+                            pausa_ms=args.pausa_ms, finestra=args.finestra,
+                            ripristina_marcatori=args.ripristina_marcatori)
+        print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+        return 0
     if not nella_finestra(dt.datetime.now(dt.UTC), args.finestra):
         raise SystemExit(f"Fuori finestra oraria UTC configurata ({args.finestra})")
     solo = carica_solo_chiavi(args.solo_chiavi) if args.solo_chiavi else None
