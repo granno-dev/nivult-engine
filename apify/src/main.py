@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import httpx
 from apify import Actor
@@ -23,25 +24,52 @@ MAX_ROWS = 5_000          # oltre, il canale giusto e' l'export giornaliero
 # salvati, task pianificati e integrazioni li mandano ancora. La piattaforma
 # Apify inietta i default dello schema quando il campo e' omesso (specifica
 # input schema: "the platform automatically passes the Actor this default
-# value"), quindi il nome nuovo vince solo se valorizzato in modo esplicito
-# e diverso dal default; con il default iniettato vince il vecchio.
+# value") e la console persiste i prefill nello input salvato: il nome nuovo
+# vince solo se valorizzato in modo esplicito, cioe' diverso da default e
+# prefill dello schema; con default/prefill iniettati vince il vecchio.
 # Da rimuovere in una release futura, dopo il periodo di deprecazione.
 ALIAS_VECCHI = {"tipo": "type", "limite": "limit", "dal": "posted_after"}
-DEFAULT_NUOVO = {"type": "jobs", "limit": 100}
+
+
+def _default_e_prefill_schema():
+    """(default, prefill) dei nomi nuovi, letti da `.actor/input_schema.json`.
+
+    Il Dockerfile copia tutte le sorgenti nell'immagine (COPY . ./), quindi
+    lo schema e' leggibile a runtime e codice e schema restano allineati.
+    Senza schema leggibile si ripiega sui default gia' noti.
+    """
+    try:
+        schema = json.loads((Path(__file__).resolve().parents[1] / ".actor"
+                             / "input_schema.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"type": "jobs", "limit": 100}, {}
+    default, prefill = {}, {}
+    for nuovo in ALIAS_VECCHI.values():
+        prop = schema.get("properties", {}).get(nuovo) or {}
+        if "default" in prop:
+            default[nuovo] = prop["default"]
+        if "prefill" in prop:
+            prefill[nuovo] = prop["prefill"]
+    return default, prefill
+
+
+DEFAULT_NUOVO, PREFILL_NUOVO = _default_e_prefill_schema()
 
 
 def valore_input(inp, nuovo):
     """Valore effettivo di un campo input, con l'alias deprecato se usato.
 
     Ritorna (valore o None, alias usato o None) e logga la deprecazione in
-    inglese. Il nome nuovo vince solo se presente, non vuoto e diverso dal
-    default dello schema: Apify inietta i default anche quando il chiamante
-    li omette, quindi nuovo == default non dimostra una scelta esplicita.
+    inglese. Il nome nuovo vince solo se presente, non vuoto e diverso da
+    default e prefill dello schema: Apify inietta i default anche quando il
+    chiamante li omette e la console persiste i prefill nello input salvato,
+    quindi nuovo == default/prefill non dimostra una scelta esplicita.
     """
     vecchio = next((v for v, n in ALIAS_VECCHI.items() if n == nuovo), None)
     nuovo_val = inp.get(nuovo)
     nuovo_esplicito = (nuovo_val not in (None, "")
-                       and nuovo_val != DEFAULT_NUOVO.get(nuovo))
+                       and nuovo_val != DEFAULT_NUOVO.get(nuovo)
+                       and nuovo_val != PREFILL_NUOVO.get(nuovo))
     vecchio_val = inp.get(vecchio) if vecchio else None
     if vecchio is not None and vecchio_val not in (None, ""):
         if nuovo_esplicito:

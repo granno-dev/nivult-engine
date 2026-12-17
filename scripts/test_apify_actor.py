@@ -286,6 +286,38 @@ def test_deprecated_keys_win_against_injected_schema_defaults(monkeypatch, actor
 
 
 @pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_deprecated_keys_win_against_injected_schema_prefill(monkeypatch, actor_dir):
+    # Oltre ai default, la console Apify mostra i prefill e li persiste nello
+    # input salvato (greenhouse/workday/jobs-by-technology: limit=10;
+    # jobs-by-technology anche technology="Snowflake"): nuovo == prefill non
+    # dimostra una scelta esplicita, vince il vecchio nome; il prefill resta
+    # il valore della run quando l'utente non ha mai scelto quel campo.
+    schema = json.loads((actor_dir / ".actor" / "input_schema.json").read_text())
+    props = schema["properties"]
+    prefill_limit = props.get("limit", {}).get("prefill")
+    if prefill_limit is None:
+        pytest.skip("attore senza prefill su limit")
+    inp = {"tipo": "companies", "limite": 250, "type": "jobs",
+           "limit": prefill_limit}
+    prefill_tech = props.get("technology", {}).get("prefill")
+    if prefill_tech:
+        inp["technology"] = prefill_tech
+    actor, client = run_actor(monkeypatch, actor_dir, inp, {})
+    assert actor.summary["type"] == "companies"
+    assert actor.summary["rows"] == 250
+    _, params, _ = client.calls[0]
+    assert params["limit"] == 250
+    if prefill_tech:
+        assert params["technology"] == prefill_tech
+    # prefill senza scelta dell'utente: resta il valore effettivo della run
+    actor, client = run_actor(
+        monkeypatch, actor_dir, {"type": "jobs", "limit": prefill_limit}, {})
+    assert actor.summary["rows"] == prefill_limit
+    _, params, _ = client.calls[0]
+    assert params["limit"] == prefill_limit
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
 def test_deprecated_limite_beyond_cap_is_capped(monkeypatch, actor_dir):
     module = load_actor_module(actor_dir)
     actor, client = run_actor(
