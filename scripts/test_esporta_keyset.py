@@ -353,6 +353,7 @@ def test_full_export_omits_delta_hash_join_but_delta_keeps_it():
 def test_export_lock_skips_overlapping_run_and_preserves_lockfile(monkeypatch, tmp_path):
     lock = tmp_path / "export.lock"
     monkeypatch.setattr(esporta, "LOCK_PATH", str(lock))
+    monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "exports"))
     monkeypatch.setattr(esporta, "attive", lambda *_args: 1 / 0)
     with lock.open("w") as primo:
         esporta.fcntl.flock(primo, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
@@ -361,8 +362,14 @@ def test_export_lock_skips_overlapping_run_and_preserves_lockfile(monkeypatch, t
 
 
 def test_export_lock_is_held_for_whole_run_and_released_after(monkeypatch, tmp_path):
+    # incidente 17/12/2026: cambiare solo LOCK_PATH lasciava CARTELLA sul
+    # default /opt/nivult/exports e _pulisce_resti_orfani cancellava la
+    # staging viva. Entrambi i percorsi devono stare su tmp_path.
     lock = tmp_path / "export.lock"
+    cartella = tmp_path / "exports"
     monkeypatch.setattr(esporta, "LOCK_PATH", str(lock))
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    visti = []
 
     def coppia(*_args):
         with lock.open() as altro:
@@ -375,8 +382,14 @@ def test_export_lock_is_held_for_whole_run_and_released_after(monkeypatch, tmp_p
                 raise AssertionError("lock non esclusivo durante l'export")
         return 0, 0
 
+    def pulizia(lock_fd):
+        assert esporta._lock_tenuto_da_noi(lock_fd) is True
+        visti.append(lock_fd)
+
     monkeypatch.setattr(esporta, "esporta_coppia", coppia)
+    monkeypatch.setattr(esporta, "_pulisce_resti_orfani", pulizia)
     assert esporta.main(["--attive", "--aziende"]) == 0
+    assert len(visti) == 1
     with lock.open() as altro:
         esporta.fcntl.flock(altro, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
     assert lock.exists()

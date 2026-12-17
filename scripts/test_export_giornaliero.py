@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 riga_stub "$modulo"
+echo "WORKERS=${NIVULT_EXPORT_WORKERS:-assente}"
 exit 0
 ''',
     # flock: scarta -w <n> e -n, il primo argomento e' il lock, il resto il comando
@@ -107,8 +108,11 @@ def _sandbox(tmp_path):
     return engine, percorso_log_exporta, percorso_log_clienti
 
 
-def _lancia(tmp_path):
+def _lancia(tmp_path, workers_file: "Path | None" = None):
     engine, log_exporta, log_clienti = _sandbox(tmp_path)
+    # il file operativo dei worker NON e' l'oggetto di questo banco di
+    # default: si punta a un percorso inesistente, cosi' i casi espliciti
+    # sono gli unici a leggerlo (come export-salta piu' sopra)
     env = dict(os.environ,
                NIVULT_ENGINE=str(engine),
                NIVULT_LOG_EXPORTA=str(log_exporta),
@@ -118,6 +122,8 @@ def _lancia(tmp_path):
                # copre il salto vero e proprio)
                NIVULT_EXPORT_SALTA_FILE=str(tmp_path / "export-salta-assente"),
                NIVULT_EXPORT_DIR=str(tmp_path / "exports-assente"),
+               NIVULT_EXPORT_WORKERS_FILE=str(
+                   workers_file or tmp_path / "export-workers-assente"),
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
     proc = subprocess.run(["bash", str(SCRIPT)], check=False, env=env,
                           capture_output=True, text=True, timeout=60)
@@ -194,6 +200,46 @@ def test_la_riga_cron_delle_0545_invoca_lo_script():
             for anello in anelli:
                 assert not re.match(r"^\s*[A-Z_][A-Z0-9_]*=", anello), \
                     f"prefisso non-export in catena multipla: {riga}"
+
+
+@pytest.mark.parametrize("contenuto", ["3", " 2 \n", "4\n\n"])
+def test_workers_validi_dal_file_operativo(tmp_path, contenuto):
+    # accensione a caldo: il file operativo dice 2-4 worker e la catena li
+    # esporta a esporta, con riga di log di audit
+    percorso = tmp_path / "export-workers"
+    percorso.write_text(contenuto)
+    atteso = contenuto.strip()[0]
+    proc, log_exporta, _ = _lancia(tmp_path, workers_file=percorso)
+    assert proc.returncode == 0, f"catena interrotta: {proc.stderr[-500:]}"
+    log = log_exporta.read_text()
+    assert f"EXPORT WORKERS: {percorso} = {atteso}" in log
+    assert f"WORKERS={atteso}" in log
+
+
+@pytest.mark.parametrize("contenuto",
+                         [None, "", "\n", "0", "5", "9", "abc", "2.5", "-1", "03"])
+def test_workers_assente_vuoti_o_non_validi_vanno_seriale_con_log(tmp_path, contenuto):
+    # fail-safe verso il seriale, SEMPRE con riga di log: assente, vuoto,
+    # non intero, fuori range o non canonico
+    percorso = tmp_path / "export-workers"
+    if contenuto is not None:
+        percorso.write_text(contenuto)
+    proc, log_exporta, _ = _lancia(tmp_path, workers_file=percorso)
+    assert proc.returncode == 0, f"catena interrotta: {proc.stderr[-500:]}"
+    log = log_exporta.read_text()
+    assert "uso 1 (seriale)" in log
+    assert "WORKERS=1" in log
+
+
+def test_il_campione_delle_0546_resta_seriale():
+    # il campione delle 05:46 ha la sua riga cron e NON passa da
+    # export-giornaliero.sh: nessun riferimento al file operativo dei worker
+    proc = subprocess.run(["bash", str(CRON_SH), "--print"], check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0
+    riga = next(r for r in proc.stdout.splitlines()
+                if r.startswith("46 5 * * *") and "esporta" in r)
+    assert "EXPORT_WORKERS" not in riga and "export-workers" not in riga
 
 
 def test_il_pattern_della_regressione_verrebbe_intercettato():

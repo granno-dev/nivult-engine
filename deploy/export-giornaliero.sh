@@ -23,6 +23,7 @@
 #   NIVULT_ENGINE           radice del repo (default /opt/nivult/engine)
 #   NIVULT_LOG_EXPORTA      log di attendi+esporta (default /var/log/nivult-esporta.log)
 #   NIVULT_LOG_API_CLIENTI  log del builder (default /var/log/nivult-api-clienti.log)
+#   NIVULT_EXPORT_WORKERS_FILE  file operativo dei worker (default /opt/nivult/export-workers)
 #
 # La guardia di banco e' scripts/test_export_giornaliero.py.
 #
@@ -73,6 +74,29 @@ export ATS_DATABASE_URL="postgresql://nivult:${PW}@127.0.0.1:5432/nivult_ats"
 export AGG_THREADS=1
 export AGG_MEMORIA=4GB
 export API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb
+
+# EXPORT PARALLELO (17/12/2026): il numero di worker non si rilascia con il
+# codice ma si accende/spegne a caldo dal file operativo /opt/nivult/export-workers
+# (una riga con un solo intero 1-4; assente, vuoto o non valido = 1 seriale,
+# SEMPRE con riga di log). Il file NON viene creato qui. La variabile la
+# esporta solo questa catena: il campione delle 05:46 (riga a parte in
+# cron.sh) resta seriale.
+EXPORT_WORKERS_FILE="${NIVULT_EXPORT_WORKERS_FILE:-/opt/nivult/export-workers}"
+workers_file=$(head -n 1 "$EXPORT_WORKERS_FILE" 2>/dev/null | tr -d '[:space:]')
+case $workers_file in
+  1|2|3|4)
+    export NIVULT_EXPORT_WORKERS=$workers_file
+    printf '%s EXPORT WORKERS: %s = %s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPORT_WORKERS_FILE" \
+      "$workers_file" >> "$LOG_EXPORTA"
+    ;;
+  *)
+    export NIVULT_EXPORT_WORKERS=1
+    printf '%s EXPORT WORKERS: %s assente/vuoto/non valido (%s): uso 1 (seriale)\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPORT_WORKERS_FILE" \
+      "${workers_file:-vuoto}" >> "$LOG_EXPORTA"
+    ;;
+esac
 
 # attendi-tech-sync esce SEMPRE 0: la catena non si spezza mai per l'attesa.
 "$ENGINE/deploy/attendi-tech-sync.sh" 5400 >> "$LOG_EXPORTA" 2>&1 &&
