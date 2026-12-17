@@ -12,11 +12,11 @@ Use the dataset for labor-market research, talent intelligence, recruiter sourci
 
 ```json
 {
-  "tipo": "jobs",
+  "type": "jobs",
   "country": "US",
   "technology": "Snowflake",
   "q": "data",
-  "limite": 10
+  "limit": 10
 }
 ```
 
@@ -26,7 +26,7 @@ Run the Actor and download the default dataset as JSON, CSV, or Excel, or read i
 
 | Field | Applies to | Description |
 | --- | --- | --- |
-| `tipo` | Both | `jobs` (default) or `companies`. |
+| `type` | Both | `jobs` (default) or `companies`. |
 | `country` | Both | ISO 3166-1 alpha-2 country code; comma-separated values are ORed. Empty means worldwide. |
 | `category` | Jobs | Job-family category; comma-separated values are ORed. |
 | `ats` | Jobs | Source platform slug such as `workday`, `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `icims`, or `successfactors`; comma-separated values are ORed. |
@@ -35,10 +35,10 @@ Run the Actor and download the default dataset as JSON, CSV, or Excel, or read i
 | `seniority` | Jobs | `intern`, `junior`, `mid`, `senior`, `lead`, or `head`. |
 | `remote` | Jobs | `remote`, `hybrid`, or `onsite`. |
 | `language` | Jobs | ISO language code such as `en`, `de`, or `it`. |
-| `dal` | Jobs | Inclusive posted-after ISO 8601 date or timestamp. Dates can be estimated when a source does not provide one. |
+| `posted_after` | Jobs | Inclusive posted-after ISO 8601 date or timestamp. Dates can be estimated when a source does not provide one. |
 | `industry` | Companies | Exact industry value on the company record. |
 | `employees_min`, `employees_max` | Companies | Employee-count bounds. |
-| `limite` | Both | Maximum rows per run: 1–5,000; default 100. |
+| `limit` | Both | Maximum rows per run: 1–5,000; default 100. |
 
 Filters that do not apply to the selected result type are ignored. Company mode is not a distinct-employers query over a filtered job slice: it queries company records directly.
 
@@ -46,12 +46,12 @@ Filters that do not apply to the selected result type are ignored. Company mode 
 
 ```json
 {
-  "tipo": "companies",
+  "type": "companies",
   "country": "IT",
   "technology": "SAP",
   "industry": "Software",
   "employees_min": 100,
-  "limite": 100
+  "limit": 100
 }
 ```
 

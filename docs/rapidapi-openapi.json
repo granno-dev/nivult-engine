@@ -17,11 +17,12 @@
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "US,DE" }, "description": "ISO 3166-1 alpha-2 country code; comma-separated values are ORed" },
           { "name": "technology", "in": "query", "schema": { "type": "string", "example": "SAP,Teamcenter" }, "description": "Case-insensitive exact match against extracted, normalized technologies; comma-separated values are ORed" },
-          { "name": "ats", "in": "query", "schema": { "type": "string", "example": "workday,greenhouse" }, "description": "Source platform slug; comma-separated values are ORed. bundesagentur is accepted as an alias for bundesanstellung only when used alone." },
+          { "name": "ats", "in": "query", "schema": { "type": "string", "example": "workday,greenhouse" }, "description": "Source platform slug; comma-separated values are ORed" },
           { "name": "exclude_ats", "in": "query", "schema": { "type": "string", "example": "jsonld,indeed" }, "description": "Exclude these source platform slugs; comma-separated values are supported. If the same value appears in ats and exclude_ats, it is excluded." },
           { "name": "category", "in": "query", "schema": { "type": "string", "example": "Technology,Sales" }, "description": "Comma-separated values are ORed" },
           { "name": "seniority", "in": "query", "schema": { "type": "string", "example": "mid,senior" }, "description": "Comma-separated values are ORed" },
           { "name": "remote", "in": "query", "schema": { "type": "string", "example": "remote,hybrid" }, "description": "remote, hybrid or onsite; comma-separated values are ORed" },
+          { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Normalized remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true; returns 400 when disabled." },
           { "name": "language", "in": "query", "schema": { "type": "string", "example": "en,it" }, "description": "Comma-separated values are ORed" },
           { "name": "q", "in": "query", "schema": { "type": "string", "example": "MBSE SysML" }, "description": "Full-text search over job title and description; all terms are required (AND)" },
           { "name": "q_any", "in": "query", "schema": { "type": "string", "example": "MBSE,SysML,CATIA" }, "description": "At least one comma-separated keyword must match the title or description (OR); maximum 15 keywords. Can be combined with q." },
@@ -113,13 +114,13 @@
         }
       }
     },
-    "/v1/companies/{piattaforma}/{slug}": {
+    "/v1/companies/{ats}/{slug}": {
       "get": {
         "summary": "Get one company record",
         "operationId": "companyDetail",
         "description": "Returns one company record for 3 custom credits. Missing companies and application errors bill 0 credits.",
         "parameters": [
-          { "name": "piattaforma", "in": "path", "required": true, "schema": { "type": "string" }, "description": "ATS/source identifier" },
+          { "name": "ats", "in": "path", "required": true, "schema": { "type": "string" }, "description": "ATS/source identifier" },
           { "name": "slug", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Employer slug within that ATS" }
         ],
         "responses": {
@@ -152,13 +153,19 @@
         "description": "Returns percentages from 0 to 100 for documented fields measured in the latest export. Bills 0 custom credits and returns X-RapidAPI-Billing: Credits=0.",
         "responses": {
           "200": {
-            "description": "Field coverage percentages; company fields are nested under aziende",
+            "description": "Field coverage percentages; company fields are nested under companies and third-party license notices under third_party_attributions",
             "headers": { "X-RapidAPI-Billing": { "schema": { "type": "string", "example": "Credits=0" } } },
             "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/Coverage" },
               "example": {
                 "description": 95.4, "country": 89.4, "seniority": 56.7,
-                "aziende": { "domain": 70.0, "industry": 62.0 }
+                "companies": { "domain": 70.0, "industry": 62.0 },
+                "third_party_attributions": [{
+                  "source": "Wikidata", "url": "https://www.wikidata.org/",
+                  "license": "CC0 1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+                  "changes": "filtered, normalized, and combined with other sources",
+                  "disclaimer": "provided without warranty of any kind, express or implied"
+                }]
               }
             } }
           },
@@ -207,7 +214,7 @@
     "schemas": {
       "Job": {
         "type": "object",
-        "required": ["id", "title", "ats", "company_slug", "url"],
+        "required": ["id", "source_type", "has_salary"],
         "properties": {
           "id": { "type": "string" }, "title": { "type": "string" },
           "ats": { "type": "string" }, "company_slug": { "type": "string" },
@@ -215,38 +222,128 @@
           "company_domain": { "type": ["string", "null"] },
           "country": { "type": ["string", "null"] }, "city": { "type": ["string", "null"] },
           "location": { "type": ["string", "null"] }, "state": { "type": ["string", "null"] },
+          "postal_code": { "type": ["string", "null"] },
           "language": { "type": ["string", "null"] }, "seniority": { "type": ["string", "null"] },
-          "remote": { "type": ["string", "null"] }, "category": { "type": ["string", "null"] },
+          "remote": { "type": ["string", "null"] },
+          "remote_scope": { "type": ["string", "null"], "description": "Normalized remote scope: unknown, worldwide, country, state or city" },
+          "category": { "type": ["string", "null"] },
           "employment_type": { "type": ["string", "null"] }, "department": { "type": ["string", "null"] },
           "description": { "type": ["string", "null"] },
+          "summary": { "type": ["string", "null"] }, "summary_source": { "type": ["string", "null"] },
+          "external_id": { "type": ["string", "null"] },
+          "hours_type": { "type": ["string", "null"] }, "duration_type": { "type": ["string", "null"] },
+          "management_level": { "type": ["string", "null"] },
+          "shift_schedule": { "type": ["string", "null"] }, "work_hours": { "type": ["string", "null"] },
           "skills": { "type": "array", "items": { "type": "string" } },
           "technologies": { "type": "array", "items": { "type": "string" } },
+          "languages_required": { "type": "array", "items": { "type": "string" } },
+          "benefits": { "type": "array", "items": { "type": "string" } },
           "has_salary": { "type": "boolean" },
           "salary_min": { "type": ["number", "null"] }, "salary_max": { "type": ["number", "null"] },
           "salary_currency": { "type": ["string", "null"] },
+          "salary_period": { "type": ["string", "null"] }, "salary_source": { "type": ["string", "null"] },
+          "salary_text": { "type": ["string", "null"] },
+          "salary_is_estimate": { "type": ["boolean", "null"] },
+          "salary_estimate_min": { "type": ["number", "null"] },
+          "salary_estimate_median": { "type": ["number", "null"] },
+          "salary_estimate_max": { "type": ["number", "null"] },
+          "salary_estimate_currency": { "type": ["string", "null"] },
+          "salary_estimate_basis": { "type": ["string", "null"] },
           "posted_at": { "type": ["string", "null"] }, "first_seen": { "type": ["string", "null"] },
           "last_seen": { "type": ["string", "null"] }, "updated_at": { "type": ["string", "null"] },
+          "valid_through": { "type": ["string", "null"] },
+          "posted_at_estimated": { "type": ["boolean", "null"] },
+          "is_decision_maker": { "type": ["boolean", "null"] },
+          "is_urgently_hiring": { "type": ["boolean", "null"] },
+          "is_easy_apply": { "type": ["boolean", "null"] },
+          "applicants_count": { "type": ["integer", "null"] },
+          "geo": {
+            "type": ["object", "null"],
+            "properties": {
+              "latitude": { "type": "number" }, "longitude": { "type": "number" },
+              "source": { "type": ["string", "null"] }
+            }
+          },
+          "job_sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": ["string", "null"] }, "ats": { "type": ["string", "null"] },
+                "company_slug": { "type": ["string", "null"] }, "url": { "type": ["string", "null"] },
+                "posted_at": { "type": ["string", "null"] }, "status": { "type": ["string", "null"] }
+              }
+            }
+          },
           "source_type": { "type": "string", "enum": ["direct", "aggregator", "staffing", "public_board"] }
         },
         "additionalProperties": true
       },
       "Company": {
         "type": "object",
-        "required": ["ats", "company_slug", "company"],
+        "required": ["ats", "company_slug"],
         "properties": {
           "ats": { "type": "string" }, "company_slug": { "type": "string" },
-          "company": { "type": "string" }, "country": { "type": ["string", "null"] },
+          "golden_id": { "type": ["string", "null"], "format": "uuid" },
+          "trade_name": { "type": ["string", "null"] },
+          "primary_domain": { "type": ["string", "null"] },
+          "hq_country": { "type": ["string", "null"] },
+          "linkedin_url": { "type": ["string", "null"] },
+          "logo_url": { "type": ["string", "null"] },
+          "company": { "type": ["string", "null"] }, "country": { "type": ["string", "null"] },
           "domain": { "type": ["string", "null"] }, "website": { "type": ["string", "null"] },
-          "active_jobs": { "type": "integer" }, "employees": { "type": ["integer", "null"] },
+          "logo": { "type": ["string", "null"] },
+          "description": { "type": ["string", "null"] }, "description_source": { "type": ["string", "null"] },
+          "active_jobs": { "type": ["integer", "null"], "description": "Compact compatibility count; equals open_jobs_count" },
+          "open_jobs_count": { "type": ["integer", "null"], "description": "Canonical active postings of the tenant or golden entity" },
+          "employees": { "type": ["integer", "null"] },
+          "employees_scope": { "type": ["string", "null"] }, "employees_source": { "type": ["string", "null"] },
+          "employees_legal_entity": { "type": ["integer", "null"] },
+          "employees_legal_entity_band": { "type": ["string", "null"] },
+          "employees_legal_entity_source": { "type": ["string", "null"] },
           "industry": { "type": ["string", "null"] }, "industry_source": { "type": ["string", "null"] },
+          "industry_mix_share": { "type": ["number", "null"] },
           "legal_name": { "type": ["string", "null"] }, "legal_form": { "type": ["string", "null"] },
-          "registration_id": { "type": ["string", "null"] }, "founded": { "type": ["string", "null"] },
+          "legal_form_code": { "type": ["string", "null"] },
+          "registration_id": { "type": ["string", "null"] }, "lei": { "type": ["string", "null"] },
+          "founded": { "type": ["string", "null"] }, "founded_source": { "type": ["string", "null"] },
           "size_range": { "type": ["string", "null"] }, "size_range_source": { "type": ["string", "null"] },
+          "company_name_source": { "type": ["string", "null"] },
           "jobs_posted_30d": { "type": ["integer", "null"] },
+          "n_locations": { "type": ["integer", "null"] },
+          "languages": { "type": "array", "items": { "type": "string" } },
+          "external_urls": { "type": "array", "items": { "type": "string" } },
+          "top_skills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "skill": { "type": "string" }, "jobs": { "type": "integer" } }
+            }
+          },
+          "keywords": { "type": "object" },
           "locations": { "type": "array", "items": { "type": "object" } },
-          "technologies": { "type": "array", "items": { "type": "object" } }
+          "headquarters": { "$ref": "#/components/schemas/CompanyHeadquarters" },
+          "technologies": { "type": "array", "items": { "$ref": "#/components/schemas/CompanyTechnology" } }
         },
         "additionalProperties": true
+      },
+      "CompanyHeadquarters": {
+        "type": "object",
+        "properties": {
+          "country": { "type": ["string", "null"] }, "state": { "type": ["string", "null"] },
+          "city": { "type": ["string", "null"] }, "street": { "type": ["string", "null"] },
+          "zipcode": { "type": ["string", "null"] }, "full_address": { "type": ["string", "null"] },
+          "latitude": { "type": ["number", "null"] }, "longitude": { "type": ["number", "null"] },
+          "source": { "type": ["string", "null"] }
+        }
+      },
+      "CompanyTechnology": {
+        "type": "object",
+        "properties": {
+          "technology": { "type": "string" },
+          "active_jobs": { "type": ["integer", "null"] }, "jobs": { "type": ["integer", "null"] },
+          "first_verified_at": { "type": ["string", "null"] }, "last_verified_at": { "type": ["string", "null"] }
+        }
       },
       "Change": {
         "type": "object",
@@ -281,19 +378,33 @@
           "next_cursor": { "type": ["string", "null"] }, "count_page": { "type": "integer" }
         }
       },
-      "ExportManifest": {
-        "type": "object",
-        "properties": {
-          "data": { "type": ["string", "null"] },
-          "righe": { "type": "object", "properties": { "offerte": { "type": ["integer", "null"] }, "aziende": { "type": ["integer", "null"] }, "flusso": { "type": ["integer", "null"] } } },
-          "file": { "type": "object", "properties": { "offerte": { "type": ["string", "null"] }, "aziende": { "type": ["string", "null"] } } }
-        },
-        "additionalProperties": true
-      },
       "Coverage": {
         "type": "object",
-        "properties": { "aziende": { "type": "object", "additionalProperties": { "type": "number" } } },
-        "additionalProperties": { "type": "number" }
+        "properties": {
+          "companies": {
+            "type": "object",
+            "description": "Company field fill rates nested under companies",
+            "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          "third_party_attributions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["source", "url", "license"],
+              "properties": {
+                "source": { "type": "string" },
+                "url": { "type": "string" },
+                "license": { "type": "string" },
+                "license_url": { "type": "string" },
+                "changes": { "type": "string" },
+                "disclaimer": { "type": "string" },
+                "dataset": { "type": "object" }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 }
       },
       "ErrorResponse": { "type": "object", "required": ["detail"], "properties": { "detail": { "type": "string" } } },
       "ValidationErrorResponse": { "type": "object", "required": ["detail"], "properties": { "detail": { "type": "array", "items": { "type": "object" } } } },
