@@ -15,6 +15,7 @@ from nivult.ats.company_names import (
     e_qid,
     nome_da_html,
     nome_unico,
+    nome_uscita,
     nome_valido,
     pulisci,
     sql_nome_valido,
@@ -245,33 +246,45 @@ def _row_fast(*, clean=True):
     return values
 
 
+def _cr(*a):
+    return export_fast._complete_row(*a)
+
+
+def _u(row):
+    """Il candidato lo sceglie come COMPANY_SQL (senza contesto), il giudizio
+    con l'account lo da' nome_uscita (nomi7): stessa regola dell'export classico."""
+    return nome_uscita(row[4], row[2], row[3])
+
+
 def test_parita_export_fast_rifiuta_qid_e_segnaposto_come_sql():
     companies = {("smartrecruiters", "boschgroup"): ("Q129567265", "direct", None)}
     misses = {"job": ("Bosch Group", None, "d" * 100, None, None)}
-    row, _ = export_fast._complete_row(_row_fast(clean=False), misses, companies, {}, {})
-    assert row[4] == "Bosch Group"
+    row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
+    assert _u(row) == "Bosch Group"
 
     companies[("smartrecruiters", "boschgroup")] = ("iCIMS Careers Portal", "direct", None)
-    row, _ = export_fast._complete_row(_row_fast(clean=False), misses, companies, {}, {})
-    assert row[4] == "Bosch Group"
+    row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
+    # nomi7: come COMPANY_SQL il candidato e' il primo non vuoto senza contesto;
+    # «iCIMS Careers Portal» su un account altrui esce vuoto, non «Bosch Group».
+    assert _u(row) is None
 
     misses["job"] = ("Q2649115", "iCIMS Careers Portal", "d" * 100, None, None)
-    row, _ = export_fast._complete_row(_row_fast(clean=False), misses, companies, {}, {})
-    assert row[4] is None
+    row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
+    assert _u(row) is None
 
     companies[("smartrecruiters", "boschgroup")] = ("Ashby", "direct", None)
-    row, _ = export_fast._complete_row(_row_fast(clean=False), misses, companies, {}, {})
-    assert row[4] is None
+    row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
+    assert _u(row) is None
 
     companies[("ashby", "ashby")] = ("Ashby", "direct", None)
     row_fast_ashby = _row_fast(clean=False)
     row_fast_ashby[2], row_fast_ashby[3] = "ashby", "ashby"
-    row, _ = export_fast._complete_row(row_fast_ashby, misses, companies, {}, {})
-    assert row[4] == "Ashby"
+    row, _ = _cr(row_fast_ashby, misses, companies, {}, {})
+    assert _u(row) == "Ashby"
 
     companies[("smartrecruiters", "boschgroup")] = ("Q42", "direct", None)
-    row, _ = export_fast._complete_row(_row_fast(clean=False), misses, companies, {}, {})
-    assert row[4] == "Q42"
+    row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
+    assert _u(row) == "Q42"
 
 
 def test_company_sql_e_leggero_e_usa_il_guardiano_su_ogni_candidato():
@@ -289,7 +302,10 @@ def test_sql_e_sempre_piu_permissivo_di_python_nei_rami_di_testo():
     assert "icims careers portal" in sql
     # Ogni voce della lista breve SQL e' anche un generico Python.
     from nivult.ats import company_names as cn
-    assert set(cn._GENERICI_SQL) <= cn._GENERICI
+    # «home» e' in _GENERICI_AMBIGUI (segnaposto solo con piattaforma), non piu'
+    # in _GENERICI: il SQL senza contesto resta comunque il piu' severo ma mai
+    # piu' del Python con contesto.
+    assert set(cn._GENERICI_SQL) <= cn._GENERICI | cn._GENERICI_AMBIGUI
 
 
 def test_qid_forma_decisa_q_cifre_4_o_piu():
@@ -322,7 +338,8 @@ def test_qid_forma_decisa_q_cifre_4_o_piu():
     ("Careers Portal", "icims", None, True),
     # parole nude che sono anche marchi
     ("Praca", "jsonld", "praca.pl", True),
-    ("Kariera", "personio", "kariera", False),
+    # nomi7: una parola sola contenuta nello slug dell'account e' il datore stesso
+    ("Kariera", "personio", "kariera", True),
     ("Hiring", "greenhouse", "acme", False),
     ("Application", "smartrecruiters", "acme", False),
     ("Application", "jsonld", "application.com", True),

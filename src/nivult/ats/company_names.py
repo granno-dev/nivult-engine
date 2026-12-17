@@ -128,6 +128,10 @@ _FORNITORI_COMPACT = {
     for nome, (domini, basi) in _FORNITORI_ATS.items()
 }
 
+_DOMINI_OSPITANTI = tuple(sorted(
+    {d for ds, _b in _FORNITORI_ATS.values() for d in ds} | {"myworkdayjobs.com", "myworkdaysite.com"},
+    key=len, reverse=True))
+
 _PIATT_CHIAVE: dict[str, str] = {}
 for _k, (_dom, _basi) in _FORNITORI_COMPACT.items():
     _PIATT_CHIAVE[re.sub(r"[^a-z0-9]", "", _k)] = _k
@@ -280,7 +284,8 @@ def nome_valido(valore, platform_id: str | None = None, slug: str | None = None)
     # Una parola sola (titolo di portale o nome di fornitore) contenuta nello
     # slug dell'account e' il datore stesso: «Portal» su greenhouse/portalbiotech,
     # «Pinpoint» su lever/pinpointpharma.
-    if _nello_slug(low, slug):
+    # Non per i titoli UKG/iCIMS («Career» sta in ogni «careers-acme»).
+    if low not in _TITOLI_UKG_ICIMS and _nello_slug(low, slug):
         return True
     if platform_id in _PIATTAFORME_UKG_ICIMS and low in _TITOLI_UKG_ICIMS:
         return False
@@ -293,7 +298,12 @@ def _nello_slug(low: str, slug: str | None) -> bool:
     if _senza_slug(slug) or " " in low:
         return False
     k = re.sub(r"[^a-z0-9]", "", low)
-    return len(k) >= 3 and k in re.sub(r"[^a-z0-9]", "", slug.lower())
+    # Il dominio che ospita l'account (myworkdayjobs.com, greenhouse.io, ...)
+    # non e' il datore: «Workday» non e' nello slug di acme.wd1.myworkdayjobs.com.
+    s = slug.lower()
+    for d in _DOMINI_OSPITANTI:
+        s = s.replace(d, "")
+    return len(k) >= 3 and k in re.sub(r"[^a-z0-9]", "", s)
 
 
 def nome_sql_permissivo(valore) -> bool:
@@ -354,7 +364,9 @@ def sql_nome_valido(expr: str, platform_expr: str | None = None,
     b = f"btrim({expr})"
     low = f"lower({b})"
     cond = [f"{expr} IS NOT NULL", f"{b} <> ''", f"{b} !~ '{_QID_POSIX}'",
-            f"{low} NOT IN ({_sql_lista(_GENERICI_SQL)})",
+            # Con contesto «Home»/«Internal»/«NA» li decide il ramo ambiguo sotto
+            # (NULL = valido): mai NULL e mai piu' severo di Python.
+            f"{low} NOT IN ({_sql_lista(_GENERICI_SQL if platform_expr is None else tuple(g for g in _GENERICI_SQL if g not in _GENERICI_AMBIGUI))})",
             f"position('http://' in {low}) = 0", f"position('https://' in {low}) = 0",
             f"position('jobboard' in {low}) = 0"]
     if platform_expr is not None:

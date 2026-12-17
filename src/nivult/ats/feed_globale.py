@@ -141,8 +141,7 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                     rd = j.get("releasedDate")
                     if rd:
                         try:
-                            dt = datetime.fromisoformat(
-                                rd.replace("Z", "+00:00"))
+                            dt = datetime.fromisoformat(rd)
                         except ValueError:
                             dt = None
                     url = (f"https://jobs.smartrecruiters.com/"

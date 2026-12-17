@@ -25,9 +25,11 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "src"))
 from nivult.ats.company_names import nome_valido
@@ -68,7 +70,7 @@ def carica_verificato(percorso: str, sha: str, attese: int) -> list[dict]:
     with open(percorso, encoding="utf-8") as f:
         righe = [json.loads(x) for x in f if x.strip()]
     meta_p = percorso + ".meta.json"
-    meta = json.load(open(meta_p, encoding="utf-8")) if os.path.isfile(meta_p) else {}
+    meta = json.loads(Path(meta_p).read_text(encoding="utf-8")) if os.path.isfile(meta_p) else {}
     if len(righe) != attese or meta.get("righe") != attese or meta.get("sha256") != sha:
         raise SystemExit(f"STOP: conteggio {len(righe)}/meta {meta.get('righe')} "
                          f"diverso dalle {attese} attese")
@@ -78,12 +80,12 @@ def carica_verificato(percorso: str, sha: str, attese: int) -> list[dict]:
 # ---------------------------------------------------------------- 1. piano
 def genera_piano(azioni_csv: str, stato_jsonl: str) -> tuple[list[dict], dict]:
     stato = {}
-    for linea in open(stato_jsonl, encoding="utf-8"):
+    for linea in Path(stato_jsonl).read_text(encoding="utf-8").split("\n"):
         if linea.strip():
             s = json.loads(linea)
             stato[s["account"]] = s
     piano, scarti = [], {}
-    for r in csv.DictReader(open(azioni_csv, encoding="utf-8", newline="")):
+    for r in csv.DictReader(io.StringIO(Path(azioni_csv).read_text(encoding="utf-8"), newline="")):
         acc = r["account"].strip()
         pid, slug = acc.split("/", 1)
         s = stato.get(acc)

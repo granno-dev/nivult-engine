@@ -169,9 +169,28 @@ def _meta_nome_azienda(az: dict, jobs, client) -> dict | None:
     return None
 
 
+_FONTI_NOME_CHIUSE = ("unresolved", "board")
+
+
+def _ukg_da_leggere(az: dict, sporco: bool) -> bool:
+    """La bacheca UKG si legge una volta sola: dopo un tentativo (anche senza
+    nome, anche in errore) il marcatore `company_name_source` ferma la richiesta,
+    come nel percorso generico. Una riparazione rivista ('ripara:') non si rimette."""
+    fonte = az.get("company_name_source") or ""
+    if fonte.startswith("ripara:") or fonte in _FONTI_NOME_CHIUSE:
+        return False
+    return bool(sporco or not az.get("site_domain"))
+
+
 def _leggi_meta_ukg(adapter, slug: str) -> dict:
     from .ukg_nomi import leggi_board
-    return leggi_board(adapter.client, slug)
+    try:
+        meta = dict(leggi_board(adapter.client, slug))
+    except Exception as exc:  # noqa: BLE001 - mai perdere le offerte gia' lette
+        log.debug("bacheca UKG non letta %s: %s", slug, exc)
+        meta = {"company_name": None, "site_domain": None, "board_name": None}
+    meta["company_name_source"] = "board" if meta.get("company_name") else "unresolved"
+    return meta
 
 
 def _paese_all_ingresso(j) -> str | None:
@@ -594,7 +613,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         jobs = adapter.jobs(az["slug"])
                         sporco = (nome_sporco(az.get("company_name"), az["slug"])
                                   if nome_sporco else not (az.get("company_name") or "").strip())
-                        if sporco or not az.get("site_domain"):
+                        if _ukg_da_leggere(az, sporco):
                             az["_ukg_meta"] = _leggi_meta_ukg(adapter, az["slug"])
                     else:
                         jobs = adapter.jobs(az["slug"])
@@ -654,10 +673,12 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         cur.execute(
                             "UPDATE ats_companies SET "
                             "company_name=COALESCE(%s, company_name), "
-                            "site_domain=COALESCE(site_domain,%s) "
+                            "site_domain=COALESCE(site_domain,%s), "
+                            "company_name_source=%s "
                             "WHERE platform_id=%s AND slug=%s",
                             (meta["company_name"],
                              normalize_company_domain(meta["site_domain"]),
+                             meta.get("company_name_source") or "unresolved",
                              az["platform_id"], az["slug"]))
                     conn.commit()
                 if az.get("_company_meta"):

@@ -140,7 +140,7 @@ def test_rowcount_zero_salta_tutta_la_riga(conn, tmp_path):
     p, meta, ids, cl = _semina(conn, tmp_path)
     righe = rip.carica_verificato(p, meta["sha256"], 4)
     conn.execute("UPDATE company_domains SET company_name='Altro' WHERE domain='nuovo.com'")
-    fatte, st = rip.esegui(conn, righe[:1], verso="applica", scrivi=True)
+    _, st = rip.esegui(conn, righe[:1], verso="applica", scrivi=True)
     assert st["fatte"] == 0 and st["saltate"] == {"company_domains": 1}
     assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[0],)).fetchone()[0] == "Q12345"
     assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[0],)).fetchone()[0] == "active"

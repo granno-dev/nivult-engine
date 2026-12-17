@@ -32,7 +32,7 @@ CREATE TABLE ats_platforms (
 CREATE TABLE ats_companies (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     platform_id TEXT NOT NULL REFERENCES ats_platforms(id),
-    slug TEXT NOT NULL, company_name TEXT, country TEXT,
+    slug TEXT NOT NULL, company_name TEXT, company_name_source TEXT, country TEXT,
     discovered_from TEXT NOT NULL DEFAULT 'manual',
     UNIQUE (platform_id, slug)
 );
