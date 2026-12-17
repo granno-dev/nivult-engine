@@ -1,8 +1,9 @@
 """Svuotamento chirurgico delle schede UK/FR SMENTITA_FORTE (17/12/2026, v4).
 
 Accetta SOLO la lista esplicita `registri-ukfr-dati/svuota_ukfr4_lista.tsv`
-(195 golden_id = SMENTITA_FORTE meno i 19 campione tenuti dalla lettura del
-capocantiere: 19 F... v4 e 18 S... v3, questi ultimi gia' SMENTITA_DEBOLE in v4).
+(191 golden_id = SMENTITA_FORTE meno i 19 campione v4 e i 4 golden tenuti
+dopo lettura del capocantiere: Legami France, Nardello & Co., C.E.I HOLDING,
+OTELZ UK LTD; i 18 S... v3 sono gia' SMENTITA_DEBOLE in v4).
 
 Regole:
 - NIENTE ipotesi B: SENZA_FONDAMENTO, SOLO_ANNO, SMENTITA_DEBOLE, PLAUSIBILE,
@@ -23,8 +24,8 @@ un backup compresso 0600 su /mnt/HC_Volume_106941692/ delle righe toccate.
 `--annulla <backup.jsonl.gz>` ripristina lo stato precedente.
 
 Uso:
-  python scripts/svuota_registri_ukfr.py --attese 184
-  python scripts/svuota_registri_ukfr.py --attese 184 --esegui
+  python scripts/svuota_registri_ukfr.py --attese 180
+  python scripts/svuota_registri_ukfr.py --attese 180 --esegui
   python scripts/svuota_registri_ukfr.py --annulla /mnt/HC_Volume_106941692/backups/registri-ukfr/svuota-....jsonl.gz
 """
 from __future__ import annotations

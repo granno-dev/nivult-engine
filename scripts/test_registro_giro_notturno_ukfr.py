@@ -228,13 +228,13 @@ def test_produzione_oggi_riabbinerebbe_gli_svuotati_quindi_rilascio_precede():
 
 
 def test_lista_svuota_e_risolti_non_lasciano_casij_aperti_nel_banco():
-    """Coerenza dati: i 181 effettivi non hanno prove B1/B2 non circolari in SQL."""
+    """Coerenza dati: i 177 effettivi non hanno prove B1/B2 non circolari in SQL."""
     dati = Path(__file__).resolve().parents[1] / "registri-ukfr-dati" / "svuota_ukfr4_lista.tsv"
     if not dati.is_file():
         pytest.skip("lista dati non presente")
     import csv
     with open(dati, encoding="utf-8") as f:
         righe = list(csv.DictReader(f, delimiter="\t"))
-    assert len(righe) == 195
+    assert len(righe) == 191
     assert {r["fonte"] for r in righe} == {"companies_house", "sirene"}
     assert json.dumps([r["registro_id"] for r in righe])

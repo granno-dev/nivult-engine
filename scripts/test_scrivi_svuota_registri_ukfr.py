@@ -163,11 +163,18 @@ def test_lista_svuota_rifiuta_v1_v3_e_ipotesi_b(tmp_path):
         svuota.carica_lista(b)
 
 
-def test_lista_svuota_reale_195_righe():
+def test_lista_svuota_reale_191_righe():
     lista = svuota.carica_lista(ROOT / "registri-ukfr-dati" / "svuota_ukfr4_lista.tsv")
-    assert len(lista) == 195
-    assert sum(1 for r in lista if r["fonte"] == "sirene") == 55
-    assert sum(1 for r in lista if r["fonte"] == "companies_house") == 140
+    assert len(lista) == 191
+    assert sum(1 for r in lista if r["fonte"] == "sirene") == 52
+    assert sum(1 for r in lista if r["fonte"] == "companies_house") == 139
+    tenuti = {
+        "4b08f2f8-9b6d-5ae1-9184-a6855b220636",
+        "6642be42-6315-5387-9801-59d77802cea3",
+        "89109bad-c28a-53f1-9e77-6d1d4a42105a",
+        "a18d04a0-3d9e-53d2-8dfa-001a4c2f664a",
+    }
+    assert not tenuti & {r["golden_id"] for r in lista}
 
 
 def test_backup_compressi_e_lettura_0600(tmp_path):
