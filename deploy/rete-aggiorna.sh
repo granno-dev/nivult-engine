@@ -39,6 +39,27 @@ if pausa_catena_attiva; then
   exit 0
 fi
 
+# SALTO EXPORT (17/12/2026): negli giorni elencati in export-salta la catena
+# delle 05:45 non gira e non c'e' niente da costruire — uscire SUBITO evita
+# l'attesa a vuoto di aggiorna.py («export di oggi» che non arriveranno mai)
+# e la ricostruzione da 50 GB sugli export di ieri. Vedi deploy/export-salta.sh.
+. "${NIVULT_EXPORT_SALTA_LIB:-$ENGINE/deploy/export-salta.sh}"
+verdetto=$(export_salta_verdetto); esito_salta=$?
+case $esito_salta in
+  0)
+    printf '%s EXPORT SALTA: %s: salto il giro della rete\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdetto" >> "$LOG_API_CLIENTI"
+    exit 0
+    ;;
+  2)
+    # oggi elencato ma il tetto impone l'export: la catena gira (o e' gia'
+    # girata) — si prosegue, il pgrep sotto copre il caso in cui sia ancora
+    # in corso e la guardia «gia' aggiornato» copre il resto
+    printf '%s EXPORT SALTA: %s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdetto" >> "$LOG_API_CLIENTI"
+    ;;
+esac
+
 # pgrep -f sullo script della catena copre OGNI anello di questa (attendi
 # tech-sync, esporta, aggiorna della catena): finche' uno solo di questi
 # vive, la rete non costruisce. Il secondo pgrep copre l'export lanciato

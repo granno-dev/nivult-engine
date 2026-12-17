@@ -20,6 +20,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "export-giornaliero.sh"
 CRON_SH = Path(__file__).resolve().parent.parent / "deploy" / "cron.sh"
 RETE_SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "rete-aggiorna.sh"
+SALTA_LIB = Path(__file__).resolve().parent.parent / "deploy" / "export-salta.sh"
 VENV_PY = "/opt/nivult/engine/.venv/bin/python"
 ENV_FILE = "/opt/nivult/.env"
 
@@ -97,6 +98,9 @@ def _sandbox(tmp_path):
         p.write_text("#!/usr/bin/env bash\n" + corpo
                      if not corpo.startswith("#!") else corpo)
         p.chmod(0o755)
+    # la libreria del salto export vive in deploy/ come in produzione
+    (engine / "deploy").mkdir(parents=True, exist_ok=True)
+    (engine / "deploy" / "export-salta.sh").write_text(SALTA_LIB.read_text())
     percorso_log_exporta.parent.mkdir(parents=True, exist_ok=True)
     percorso_log_exporta.touch()
     percorso_log_clienti.touch()
@@ -109,6 +113,11 @@ def _lancia(tmp_path):
                NIVULT_ENGINE=str(engine),
                NIVULT_LOG_EXPORTA=str(log_exporta),
                NIVULT_LOG_API_CLIENTI=str(log_clienti),
+               # il salto export NON e' l'oggetto di questo banco: si punta
+               # il file a un percorso inesistente (scripts/test_export_salta.py
+               # copre il salto vero e proprio)
+               NIVULT_EXPORT_SALTA_FILE=str(tmp_path / "export-salta-assente"),
+               NIVULT_EXPORT_DIR=str(tmp_path / "exports-assente"),
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
     proc = subprocess.run(["bash", str(SCRIPT)], check=False, env=env,
                           capture_output=True, text=True, timeout=60)
@@ -123,6 +132,8 @@ def _lancia_rete(tmp_path, catena_in_corso: bool):
     env = dict(os.environ,
                NIVULT_ENGINE=str(engine),
                NIVULT_LOG_API_CLIENTI=str(log_clienti),
+               NIVULT_EXPORT_SALTA_FILE=str(tmp_path / "export-salta-assente"),
+               NIVULT_EXPORT_DIR=str(tmp_path / "exports-assente"),
                STUB_PGREP_CATENA="1" if catena_in_corso else "0",
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
     proc = subprocess.run(["bash", str(RETE_SCRIPT)], check=False, env=env,

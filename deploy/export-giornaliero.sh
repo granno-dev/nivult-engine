@@ -25,6 +25,11 @@
 #   NIVULT_LOG_API_CLIENTI  log del builder (default /var/log/nivult-api-clienti.log)
 #
 # La guardia di banco e' scripts/test_export_giornaliero.py.
+#
+# SALTO EXPORT (17/12/2026): oltre alla pausa catena (che ferma anche la
+# raccolta notturna), /opt/nivult/export-salta elenca i giorni UTC in cui
+# saltare SOLO l'export, decidendo quel mattino — massimo 2 di fila, tetto
+# sull'ultimo manifest pubblicato. Vedi deploy/export-salta.sh.
 set -uo pipefail
 
 ENGINE="${NIVULT_ENGINE:-/opt/nivult/engine}"
@@ -40,6 +45,25 @@ if pausa_catena_attiva; then
     "$(pausa_catena_iso "$(cat "$PAUSA_CATENA_FILE")")" >> "$LOG_EXPORTA"
   exit 0
 fi
+
+# SALTO EXPORT: oggi e' elencato in export-salta (e il tetto dei 2 giorni
+# consente il salto) — si esce subito 0, prima di attendi-tech-sync, senza
+# toccare la raccolta notturna ne' il campione delle 05:46.
+. "${NIVULT_EXPORT_SALTA_LIB:-$ENGINE/deploy/export-salta.sh}"
+verdetto=$(export_salta_verdetto); esito_salta=$?
+case $esito_salta in
+  0)
+    printf '%s EXPORT SALTA: %s: salto la catena export\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdetto" >> "$LOG_EXPORTA"
+    exit 0
+    ;;
+  2)
+    # oggi elencato ma manifest troppo vecchio (o non valutabile): il tetto
+    # impone l'export — si prosegue, ma il motivo resta nel log
+    printf '%s EXPORT SALTA: %s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdetto" >> "$LOG_EXPORTA"
+    ;;
+esac
 
 cd "$ENGINE"
 
