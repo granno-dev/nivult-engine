@@ -34,26 +34,51 @@ COLONNE_ATTESE = (
 )
 COLONNE_OPZIONALI = ("esito", "esito_mio")
 CLASSI = frozenset({"A", "B", "C", "D", "E", "A/B", "A/C", "A/D", "A/E",
-                    "B/C", "B/D", "B/E", "C/D", "C/E", "D/E"})
+                    "B/C", "B/D", "B/E", "C/D", "C/E", "D/E", "anomalia"})
 ESITI_VALIDI = frozenset({"", "proposta", "invariato", "lasciato_da_parte"})
+ESITI_MANUALI = frozenset({"needs_manual_decision", "da_parte"})
+_ALIAS_COLONNE = {"prova": "prova con fonte"}
 
 
-def carica_proposte(percorso: str) -> list[dict]:
+def _normalizza_riga(riga: dict) -> dict:
+    """Intestazioni con `_` o spazi (TSV storico e CSV rivisto) -> chiavi canoniche."""
+    out = {}
+    for k, v in riga.items():
+        chiave = (k or "").strip().replace("_", " ").lower()
+        chiave = _ALIAS_COLONNE.get(chiave, chiave)
+        out[chiave] = v
+    return out
+
+
+def carica_proposte(percorso: str, saltate: list | None = None) -> list[dict]:
+    """Legge TSV (storico) o CSV con virgole (elenco rivisto). Le righe con
+    `needs_manual_decision` valorizzato o esito manuale NON entrano mai: se
+    `saltate` e' una lista, ci finiscono (tenant, piattaforma) per il report."""
     with open(percorso, encoding="utf-8", newline="") as f:
-        righe = list(csv.DictReader(f, delimiter="\t"))
+        testo = f.read()
+    primo = testo.split("\n", 1)[0]
+    delim = "\t" if "\t" in primo else ","
+    righe = [_normalizza_riga(r) for r in csv.DictReader(testo.splitlines(), delimiter=delim)]
     if righe:
         chiavi = tuple(righe[0].keys())
-        if chiavi[:len(COLONNE_ATTESE)] != COLONNE_ATTESE or any(
-                k not in COLONNE_ATTESE + COLONNE_OPZIONALI for k in chiavi):
-            raise SystemExit(f"intestazione TSV non valida: {chiavi}")
+        if chiavi[:len(COLONNE_ATTESE)] != COLONNE_ATTESE and not all(
+                c in chiavi for c in COLONNE_ATTESE):
+            raise SystemExit(f"intestazione non valida: {chiavi}")
     valide = []
     for n, r in enumerate(righe, 2):
+        esito_tsv = (r.get("esito") or "").strip()
+        manuale = (r.get("needs manual decision") or "").strip().lower()
+        if manuale in ("si", "sì", "yes", "true", "1") or esito_tsv in ESITI_MANUALI:
+            if saltate is not None:
+                saltate.append((r["tenant"].strip(), r["piattaforma"].strip()))
+            continue
         classe = (r["classe"] or "").strip()
-        if classe not in CLASSI:
+        if esito_tsv in ("invariato", "lasciato_da_parte") and classe not in CLASSI:
+            classe = "-"   # righe senza classe di riparazione: nessun nome da scrivere
+        if classe != "-" and classe not in CLASSI:
             raise SystemExit(f"riga {n}: classe sconosciuta {classe!r}")
         pid = r["piattaforma"].strip()
         slug = r["tenant"].strip()
-        esito_tsv = (r.get("esito") or "").strip()
         if esito_tsv not in ESITI_VALIDI:
             raise SystemExit(f"riga {n}: esito sconosciuto {esito_tsv!r}")
         nome_att = (r["nome attuale"] or "").strip() or None
@@ -155,7 +180,7 @@ def pianifica(conn, proposte: list[dict]) -> list[dict]:
 
 
 def classe_solo_nome(classe: str) -> bool:
-    return classe in {"A", "B", "D"}
+    return classe in {"A", "B", "D", "anomalia"}
 
 
 def _scrivi_backup(fp, voce: dict) -> None:
@@ -258,7 +283,7 @@ def riepilogo(piano: list[dict]) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--proposte", help="TSV delle proposte (max 400 righe)")
+    ap.add_argument("--proposte", help="TSV/CSV delle proposte (max 400 righe attive)")
     ap.add_argument("--dry-run", action="store_true", help="default: sola lettura")
     ap.add_argument("--applica", action="store_true")
     ap.add_argument("--annulla", action="store_true")
@@ -290,7 +315,8 @@ def main(argv=None) -> int:
         print("STOP: --backup-file esiste gia': non lo sovrascrivo", file=sys.stderr)
         return 2
     t0 = time.time()
-    proposte = carica_proposte(args.proposte)
+    saltate: list = []
+    proposte = carica_proposte(args.proposte, saltate)
     with _connetti(dsn, scrittura=args.applica) as conn:
         piano = pianifica(conn, proposte)
         if args.applica:
@@ -299,6 +325,7 @@ def main(argv=None) -> int:
             conn.rollback()
             res = {"dry_run": True, "scritture_db": 0}
     print(json.dumps({"riepilogo": riepilogo(piano), "risultato": res,
+                      "saltate_needs_manual_decision": len(saltate),
                       "secondi": round(time.time() - t0, 1)}, ensure_ascii=False, indent=1))
     return 0
 

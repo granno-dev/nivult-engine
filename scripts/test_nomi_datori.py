@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 from types import SimpleNamespace
 
 import duckdb
@@ -213,9 +214,10 @@ def test_nomi_veri_non_rifiutati(nome, atteso):
 
 
 def test_classe_b_html_salta_titolo_segnaposto_e_prende_azienda():
-    assert nome_da_html("<html><title>iCIMS Careers Portal</title></html>") is None
-    assert nome_da_html("<title>Careers Portal | Peraton</title>") == "Peraton"
-    assert nome_da_html("<title>Peraton - Careers Portal</title>") == "Peraton"
+    ctx = ("icims", "careers-peraton")
+    assert nome_da_html("<html><title>iCIMS Careers Portal</title></html>", *ctx) is None
+    assert nome_da_html("<title>Careers Portal | Peraton</title>", *ctx) == "Peraton"
+    assert nome_da_html("<title>Peraton - Careers Portal</title>", *ctx) == "Peraton"
     assert nome_da_html("<title>hallokarriere! recruiting ohne bla bla.</title>") is None
     assert nome_da_html(
         '<meta property="og:site_name" content="Career">'
@@ -272,62 +274,97 @@ def test_parita_export_fast_rifiuta_qid_e_segnaposto_come_sql():
     assert row[4] == "Q42"
 
 
-def test_company_sql_usa_il_guardiano_su_ogni_candidato():
-    assert COMPANY_SQL.count("SELECT btrim(") == 10
-    assert COMPANY_SQL.count("!~ '^Q[1-9][0-9]{4,}$'") == 10
+def test_company_sql_e_leggero_e_usa_il_guardiano_su_ogni_candidato():
+    assert COMPANY_SQL.count("!~ '^Q[0-9]{4,}$'") == 10
     assert COMPANY_SQL.count("jobboard") >= 10
-    assert "icims careers portal" in COMPANY_SQL
-    assert "internationale einstiegsmöglichkeiten" in COMPANY_SQL
-    assert "j.platform_id" in COMPANY_SQL and "j.slug" in COMPANY_SQL
+    assert "replace(" not in COMPANY_SQL and "translate(" not in COMPANY_SQL
+    assert "EXISTS" not in COMPANY_SQL and "regexp_replace" not in COMPANY_SQL
+    assert len(COMPANY_SQL) < 20_000, len(COMPANY_SQL)
 
 
-def test_predicato_sql_parita_duckdb_su_casi_reali():
-    casi = [
-        ("Bosch Group", "smartrecruiters", "boschgroup", True),
-        ("Q129567265", "smartrecruiters", "boschgroup", False),
-        ("Q42", "workday", "q42", True),
-        ("iCIMS Careers Portal", "icims", "careers-peraton", False),
-        ("Career", "ukg", "stu1002stoa/jobboard/x", False),
-        ("Career", "greenhouse", "acme", True),
-        ("Career", None, "x", True),
-        ("Current", None, "current.com", True),
-        ("Teamtailor", None, "career", False),
-        ("Teamtailor", "teamtailor", "career", True),
-        ("Current", "greenhouse", "current81", True),
-        ("Current", "ukg", "par1042park/jobboard/x", False),
-        ("Ashby", "ashby", "ashby", True),
-        ("Ashby", "greenhouse", "acme", False),
-        ("BambooHR", "greenhouse", "bamboohr17", True),
-        ("Workable", "workable", "27partners-1", False),
-        ("UKG", "eightfold", "apply.ukg.com", True),
-        ("Life360", "greenhouse", "life360", True),
-        ("bet365", "smartrecruiters", "bet3651", True),
-        ("Real1884", "workable", "real1884", True),
-        ("Avajobboard", "niceboard", "avajobboard", False),
-        ("Tbd040918Iac", "smartrecruiters", "tbd040918iac", False),
-        ("&#67;areer&nbsp;", "icims", "careers-x", False),
-        ("&#67;areer&nbsp;", "greenhouse", "career", True),
-        ("&amp;#67;areer", "icims", "careers-x", True),
-        ("  Bosch   Group | ", "smartrecruiters", "boschgroup", True),
-        ("Täglich aktuelle Stellenangebote für die Jobsuche", "successfactors", "www.jobzueri.ch", False),
-        ("Internationale Einstiegsmöglichkeiten", "successfactors", "jobs.kaufland.com", False),
-        ("hallokarriere! recruiting ohne bla bla.", "jsonld", "hallokarriere.de", False),
-        ("Turner & Townsend", "workday", "turner", True),
-        ("Adeeba e Services Pvt. Ltd.", "icims", "adeeba", True),
-        ("H&M Group", "workday", "hm", True), ("METRO/MAKRO", "smartrecruiters", "metro", True),
-        ("أي وظيفة", "jsonld", "sullamjobs.com", False),
-        ("", "icims", "x", False), (None, "icims", "x", False),
-    ]
-    con = duckdb.connect()
-    con.execute("CREATE TABLE t (v VARCHAR, p VARCHAR, s VARCHAR)")
-    con.executemany("INSERT INTO t VALUES (?, ?, ?)", [(v, p, s) for v, p, s, _ in casi])
-    righe = con.execute(
-        f"SELECT v, p, s, {sql_nome_valido('v', 'p', 's').replace('btrim(', 'trim(')} AS ok FROM t").fetchall()
-    con.close()
-    ottenuto = {(v, p, s): bool(ok) for v, p, s, ok in righe}
-    for valore, pid, slug, atteso in casi:
-        assert ottenuto[(valore, pid, slug)] is atteso, (valore, pid, slug)
-        assert nome_valido(valore, pid, slug) is atteso, (valore, pid, slug)
+def test_sql_e_sempre_piu_permissivo_di_python_nei_rami_di_testo():
+    # SQL con contesto: solo i rami rari portano il controllo vendor.
+    sql = sql_nome_valido("v", "p", "s")
+    assert "'^Q[0-9]{4,}$'" in sql and "translate(" not in sql
+    assert "icims careers portal" in sql
+    # Ogni voce della lista breve SQL e' anche un generico Python.
+    from nivult.ats import company_names as cn
+    assert set(cn._GENERICI_SQL) <= cn._GENERICI
+
+
+def test_qid_forma_decisa_q_cifre_4_o_piu():
+    for qid in ("Q1234", "Q0000", "Q12345"):
+        assert e_qid(qid) and not nome_valido(qid), qid
+    for nome in ("Q42", "Q123", "Q8"):
+        assert not e_qid(nome) and nome_valido(nome), nome
+
+
+@pytest.mark.parametrize("nome,piattaforma,slug,atteso", [
+    # vendor sul proprio account: mai segnaposto, ne' il nome ne' il titolo
+    ("Workday", "cornerstone", "workday", True),
+    ("Rippling", "lever", "rippling", True),
+    ("Rippling", "rippling", "rippling", True),
+    ("Rippling", "rippling", "rippling-inc", True),
+    ("Rippling", "rippling", "WWW.Rippling.com/jobs", True),
+    ("Workday", "workday", "workday", True),
+    ("Greenhouse", "greenhouse", "greenhouse", True),
+    ("iCIMS", "icims", "careers-icims", True),
+    ("iCIMS Careers Portal", "icims", "careers-icims", True),
+    ("iCIMS Careers Portal", "icims", "careers-peraton", False),
+    ("Jobs Portal", "greenhouse", "acme", False),
+    ("Candidate Experience Site", "workday", "acme.wd1.myworkdayjobs.com", False),
+    ("Candidate Experience Site", "workday", "workday.wd1.myworkdayjobs.com", True),
+    ("Careers Portal", "rippling", "acme", False),
+    ("Careers Portal", "rippling", "rippling", True),
+    # su domini propri dei datori o senza contesto: non si svuota
+    ("iCIMS Careers Portal", "jsonld", "acme.com", True),
+    ("Careers Portal", None, None, True),
+    ("Careers Portal", "icims", None, True),
+    # parole nude che sono anche marchi
+    ("Praca", "jsonld", "praca.pl", True),
+    ("Kariera", "personio", "kariera", False),
+    ("Hiring", "greenhouse", "acme", False),
+    ("Application", "smartrecruiters", "acme", False),
+    ("Application", "jsonld", "application.com", True),
+    ("Carriere", "icims", "careers-acme", False),
+    ("Trabajo", "lever", "acme", False),
+    # «apply» non e' piu' un fornitore
+    ("Apply", "lever", "acme", True),
+    ("Apply", None, None, True),
+])
+def test_contesto_vendor_e_portali(nome, piattaforma, slug, atteso):
+    assert nome_valido(nome, piattaforma, slug) is atteso, (nome, piattaforma, slug)
+    if not atteso:
+        assert pulisci(nome, piattaforma, slug) is None
+
+
+def test_portale_nelle_pagine_generate_dal_runner_non_scrive_nulla_sopra_un_nome():
+    from nivult.ats import runner
+
+    class Client:
+        richieste = 0
+
+        def get(self, url):
+            Client.richieste += 1
+            return SimpleNamespace(status_code=200, text="<title>Careers Portal</title>")
+
+    az = {"platform_id": "icims", "slug": "careers-acme", "company_name": "Acme Spa",
+          "company_name_source": None}
+    # nome valido esistente: nessuna richiesta, nessun marcatore
+    assert runner._meta_nome_azienda(az, [], Client()) is None
+    assert Client.richieste == 0
+    # nome sporco, bacheca muta: UNA richiesta, marcatore «unresolved», nome NULL = non toccare
+    az2 = {"platform_id": "icims", "slug": "careers-acme", "company_name": "Careers Portal",
+           "company_name_source": None}
+    meta = runner._meta_nome_azienda(az2, [], Client())
+    assert meta == {"company_name": None, "company_name_source": "unresolved"}
+    assert Client.richieste == 1
+    # secondo giro, marcatore presente: nessuna seconda richiesta, niente da scrivere
+    az2["company_name_source"] = "unresolved"
+    assert runner._meta_nome_azienda(az2, [], Client()) is None
+    assert Client.richieste == 1
+    src = inspect.getsource(runner.scrape)
+    assert src.count("company_name=COALESCE(%s, company_name)") == 2
 
 
 def test_golden_rifiuta_qid_e_segnaposto_senza_cambiare_golden_id():
@@ -352,7 +389,7 @@ def test_golden_rifiuta_qid_e_segnaposto_senza_cambiare_golden_id():
         con.execute("CREATE TABLE map (entity_key VARCHAR, golden_id UUID)")
         con.executemany("INSERT INTO map VALUES (?, ?)", [
             (k, golden_atteso) for e in risoluzione.entities for k in e.entity_keys])
-        for brutto in ("Q129567265", "iCIMS Careers Portal"):
+        for brutto in ("Q129567265", "https://x.example/jobboard/1"):
             with pytest.raises(ValueError):
                 claim(brutto, "ats", "ats-bosch")
         with pytest.raises(ValueError):
@@ -421,7 +458,7 @@ def test_company_claims_riga_cattiva_non_ferma_il_giro_golden(tmp_path):
     assert sorted(nomi_emessi(ats)) == ["Current", "Life360", "Workday"]
 
     pdl = claims_from_pdl([
-        {"id": "p1", "dominio": "bad.com", "nome": "iCIMS Careers Portal"},
+        {"id": "p1", "dominio": "bad.com", "nome": "Q129567265"},
         {"id": "p2", "dominio": "workday.com", "nome": "workday"},
         {"id": "p3", "dominio": "life360.com", "nome": "Life360"},
     ])
@@ -440,7 +477,7 @@ def test_company_claims_riga_cattiva_non_ferma_il_giro_golden(tmp_path):
     assert nomi_emessi(gleif) == ["LRE4762 ApS"]
 
     reg = claims_from_registry([
-        {"registro_id": "1", "country": "DK", "website": "bad.dk", "legal_name": "Careers Portal"},
+        {"registro_id": "1", "country": "DK", "website": "bad.dk", "legal_name": "Q129567265"},
         {"registro_id": "2", "country": "PL", "website": "f.pl",
          "legal_name": "DK2015&SK2018 FUNDACJA RODZINNA"},
     ])
@@ -461,7 +498,7 @@ def test_company_claims_riga_cattiva_non_ferma_il_giro_golden(tmp_path):
     assert nomi_emessi(wd_merge) == ["Bosch Group"]
 
     _, dom_claims = _company_domain_inputs([
-        {"domain_id": "d1", "domain": "bad.com", "company_name": "iCIMS Careers Portal"},
+        {"domain_id": "d1", "domain": "bad.com", "company_name": "Q129567265"},
         {"domain_id": "d2", "domain": "workday.com", "company_name": "Workday"},
     ])
     assert nomi_emessi(dom_claims) == ["Workday"]
@@ -478,7 +515,7 @@ def test_company_claims_riga_cattiva_non_ferma_il_giro_golden(tmp_path):
         assert con.execute(
             "SELECT count(*) FROM claims_parquet WHERE attribute='trade_name'").fetchone()[0] == 2
         n_stream = stream_claims_to_duckdb(
-            con, [{"id": "s1", "dominio": "bad.com", "nome": "My Job Search"},
+            con, [{"id": "s1", "dominio": "bad.com", "nome": "Q129567265"},
                   {"id": "s2", "dominio": "beamery.com", "nome": "Beamery"}],
             lambda batch: claims_from_pdl(batch), "claims_stream")
         assert n_stream == 3

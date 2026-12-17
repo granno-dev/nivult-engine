@@ -5,10 +5,10 @@ import html.entities as _html_entities
 import re
 from urllib.parse import urlsplit
 
-# Wikidata QID (5+ cifre: tutti i QID aziendali del censimento; «Q42» e' un
-# datore olandese vero e resta ammesso).
-QID_RX = re.compile(r"^Q[1-9][0-9]{4,}$")
-_QID_POSIX = "^Q[1-9][0-9]{4,}$"
+# Wikidata QID: forma decisa da Giuseppe `^Q[0-9]{4,}$` (Q42 e Q123 sono datori
+# veri e restano ammessi; Q1234 no).
+QID_RX = re.compile(r"^Q[0-9]{4,}$")
+_QID_POSIX = "^Q[0-9]{4,}$"
 
 # Solo titoli di portale, etichette UI e segnaposto che non sono MAI il nome
 # di un datore. I fornitori ATS (Workday, Greenhouse, Ashby, UKG, ...) e i nomi
@@ -17,16 +17,14 @@ _GENERICI = frozenset({
     "retail stores opportunities", "external careers", "current openings",
     "job opportunities", "careers", "employment opportunities", "opportunities",
     "jobs", "job board", "career site", "work with us", "join us", "home",
-    "portal", "careers portal", "career portal", "job portal",
-    "jobs portal", "icims careers portal", "candidate experience site",
-    "candidate experience", "my job search", "job search", "search jobs",
+    "job search", "search jobs",
     "job openings", "open positions", "current positions", "apply now",
-    "application", "welcome, employees", "welcome employees",
+    "welcome, employees", "welcome employees",
     "confidential", "confidential company", "confidential employer",
     "confidential careers", "confidential wisintl", "undisclosed", "n/a", "na",
     "none", "null", "unknown",
     "internal", "external", "internal careers", "recruiting", "recruitment",
-    "hiring", "careers home", "jobs home", "job listings", "job list",
+    "careers home", "jobs home", "job listings", "job list",
     "all jobs", "view jobs", "see jobs", "browse jobs", "find jobs", "find a job",
     "career opportunities", "oracle careers", "oracle recruiting",
     "karriere", "stellenangebote", "aktuelle stellenangebote", "offene stellen",
@@ -36,14 +34,25 @@ _GENERICI = frozenset({
     "jetzt bewerben", "emploi", "emplois", "offres d'emploi", "offres d’emploi",
     "nos offres", "nos offres d'emploi", "recrutement", "carrières",
     "espace carrière", "portail carrière", "postuler", "lavora con noi",
-    "carriere", "posizioni aperte", "offerte di lavoro",
+    "posizioni aperte", "offerte di lavoro",
     "annunci di lavoro", "candidati", "candidatura", "portale carriere",
     "opportunità di lavoro", "empleo", "empleos", "ofertas de empleo",
-    "ofertas de trabajo", "trabaja con nosotros", "trabajo", "carreras",
+    "ofertas de trabajo", "trabaja con nosotros", "carreras",
     "portal de empleo", "vacatures", "vacature", "carrière", "banen",
-    "solliciteren", "praca", "oferty pracy", "kariera", "práce", "jobb",
+    "solliciteren", "oferty pracy", "práce", "jobb",
     "lediga jobb", "stillinger", "ledige stillinger", "työpaikat",
     "avoimet työpaikat", "أي وظيفة",
+})
+
+# Titoli di portale e parole nude che possono essere un marchio vero: sono
+# segnaposto SOLO se l'account sta su un dominio ATS condiviso (icims, ukg,
+# greenhouse, smartrecruiters, rippling, ...) e non e' l'account del vendor
+# stesso. Su domini propri dei datori non si svuota nulla.
+_CONTESTUALI = frozenset({
+    "portal", "careers portal", "career portal", "job portal", "jobs portal",
+    "icims careers portal", "candidate experience site", "candidate experience",
+    "my job search", "praca", "kariera", "carriere", "trabajo", "hiring",
+    "application",
 })
 
 # Titoli delle bacheche UltiPro/UKG e iCIMS: su altre piattaforme (es.
@@ -106,7 +115,6 @@ _FORNITORI_ATS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "vidcruiter": (frozenset({"vidcruiter.com"}), frozenset({"vidcruiter"})),
     "hirevue": (frozenset({"hirevue.com"}), frozenset({"hirevue"})),
     "icims": (frozenset({"icims.com"}), frozenset({"icims"})),
-    "apply": (frozenset({"applydigital.com"}), frozenset({"applydigital"})),
 }
 _FORNITORI_COMPACT = {
     nome: (
@@ -115,6 +123,13 @@ _FORNITORI_COMPACT = {
     )
     for nome, (domini, basi) in _FORNITORI_ATS.items()
 }
+
+_PIATT_CHIAVE: dict[str, str] = {}
+for _k, (_dom, _basi) in _FORNITORI_COMPACT.items():
+    _PIATT_CHIAVE[re.sub(r"[^a-z0-9]", "", _k)] = _k
+    for _b in _basi:
+        _PIATT_CHIAVE.setdefault(_b, _k)
+_PIATTAFORME_CONDIVISE = frozenset(_PIATT_CHIAVE)
 
 _PREFIX = re.compile(
     r"^(?:opportunities with|careers at|jobs at|careers with|"
@@ -133,11 +148,6 @@ _SPORCO = re.compile(
     r"https?://|/jobboard/|jobboard|"
     r"^tbd[0-9]{4,}|^(?:test|xyz|none)[0-9]|"
     r"(?<![0-9a-zA-Z_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-zA-Z_])")
-_SPORCO_POSIX = (
-    ".*(https?://|/jobboard/|jobboard).*|"
-    "^tbd[0-9]{4,}.*|^(test|xyz|none)[0-9].*|"
-    ".*(^|[^0-9a-zA-Z_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}([^0-9a-zA-Z_]|$).*"
-)
 # Frasi/slogan da <title> che non sono mai il nome di un datore. Lo spazio e'
 # gia' stato normalizzato a ' ': niente \b o \s+ (diversi fra Python e POSIX).
 _TITOLO = re.compile(
@@ -146,11 +156,6 @@ _TITOLO = re.compile(
     r"c [0-9]{3,4} [0-9]{6,8} staffpostings(?: |$)|"
     r"welcome,? employees(?: |$)|"
     r"job listings$)")
-_TITOLO_POSIX = (
-    "^(täglich aktuelle stellenangebote|hallokarriere! recruiting|"
-    "c [0-9]{3,4} [0-9]{6,8} staffpostings|welcome,? employees)( |$).*|"
-    "^job listings$"
-)
 _TRIM_CHARS = " \t\r\n\f\v-|–—"
 _PATHS = (
     ("company", "name"), ("hiringOrganization", "name"),
@@ -161,6 +166,7 @@ _PATHS = (
 
 def _caratteri_rilevanti() -> frozenset[str]:
     letterali = ("".join(_GENERICI) + "".join(_TITOLI_UKG_ICIMS)
+                 + "".join(_CONTESTUALI) + "".join(_FORNITORI_ATS)
                  + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789täglichaktuelleStellenangebote/f-:jobboardhtps")
     spazi = {c for c in map(chr, range(0x110000)) if c.isspace()}
     return frozenset(letterali) | spazi | frozenset(_TRIM_CHARS)
@@ -191,15 +197,7 @@ _RX_ENTITA = re.compile(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|&[A-Za-z][A-Za-z0-9]+;"
 # Tutti gli spazi Unicode (c.isspace()) diventano ' ': in Postgres \s non
 # include gli spazi Unicode, quindi translate() li mappa uno a uno.
 _SPAZI_UNICODE = tuple(sorted({c for c in map(chr, range(0x110000)) if c.isspace()}))
-# Differenze misurate fra lower() di Postgres (glibc en_US.utf8) e Python 3.12
-# sull'intero piano BMP: le allineiamo prima di lower() cosi' coincidono sempre.
-_ALIGNA_LOWER = {
-    "İ": "i", "Ᲊ": "ᲊ", "\ua7cb": "ɤ", "Ꟍ": "ꟍ", "Ꟛ": "ꟛ", "Ƛ": "ƛ",
-}
-_TRADUZIONE_SPAZI = str.maketrans({c: " " for c in _SPAZI_UNICODE} | _ALIGNA_LOWER)
-_SPAZI_PG = "".join(c for c in _SPAZI_UNICODE if ord(c) > 127)
-_DA_LOWER_PG = "".join(_ALIGNA_LOWER)
-_A_LOWER_PG = "".join(_ALIGNA_LOWER.values())
+_TRADUZIONE_SPAZI = str.maketrans({c: " " for c in _SPAZI_UNICODE})
 
 
 def _normalizza(valore) -> str:
@@ -211,49 +209,47 @@ def _normalizza(valore) -> str:
     return re.sub(r" +", " ", t).strip(_TRIM_CHARS)
 
 
-def sql_normalizza_nome(expr: str) -> str:
-    """Stessa normalizzazione di `_normalizza` in SQL Postgres puro (nessuna
-    funzione custom richiesta sul DB)."""
-    unesc = expr
-    for tok, val in sorted(_ENTITA_VALIDITA.items(), key=lambda kv: (-len(kv[0]), kv[0])):
-        t_sql = tok.replace("'", "''")
-        v_sql = " " if val.isspace() else val.replace("'", "''")
-        unesc = f"replace({unesc}, '{t_sql}', '{v_sql}')"
-    unesc = f"(CASE WHEN strpos({expr}, '&') > 0 THEN {unesc} ELSE {expr} END)"
-    if _SPAZI_PG:
-        unesc = f"translate({unesc}, '{_SPAZI_PG}', '{' ' * len(_SPAZI_PG)}')"
-    unesc = f"translate({unesc}, '{_DA_LOWER_PG}', '{_A_LOWER_PG}')"
-    unesc = f"regexp_replace({unesc}, ' +', ' ', 'g')"
-    return f"btrim({unesc}, '{_TRIM_CHARS}')"
-
-
 def e_qid(valore) -> bool:
     return isinstance(valore, str) and bool(QID_RX.fullmatch(valore.strip()))
 
 
-def _slug_compatto(slug: str | None) -> tuple[str, str, str]:
-    if not slug:
-        return "", "", ""
-    host = slug.split("/", 1)[0].strip().lower().removeprefix("www.")
-    primo = re.split(r"[^a-z0-9]+", host, maxsplit=1)[0] if host else ""
-    compatto = re.sub(r"[^a-z0-9]", "", slug.lower())
-    return host, primo, compatto
+def _senza_slug(slug: str | None) -> bool:
+    return not slug or not slug.strip(" ")
+
+
+def _host_slug(slug: str) -> str:
+    # lower PRIMA di togliere «www.»: come `lower(btrim(...))` in SQL.
+    return slug.split("/", 1)[0].strip(" ").lower().removeprefix("www.")
+
+
+def _slug_di_vendor(chiave: str, slug: str) -> bool:
+    """True se lo slug e' un account del vendor `chiave` (dominio suo o un
+    token dell'host uguale a una sua base, con cifre finali ammesse)."""
+    domini, basi = _FORNITORI_COMPACT[chiave]
+    host = _host_slug(slug)
+    if any(host == d or host.endswith("." + d) for d in domini):
+        return True
+    token = [t for t in re.split(r"[^a-z0-9]+", host) if t]
+    if "".join(token) in basi:
+        return True
+    return any(re.fullmatch(re.escape(b) + r"[0-9]*", t) for t in token for b in basi)
 
 
 def _e_tenant_fornitore(low: str, platform_id: str | None, slug: str | None) -> bool:
-    if not slug:
-        return True
-    info = _FORNITORI_COMPACT.get(low)
-    if info is None:
+    if _senza_slug(slug) or low not in _FORNITORI_COMPACT:
         return True
     if platform_id == "teamtailor" and low == "teamtailor" and slug.lower() == "career":
         return True
-    domini, basi = info
-    host, primo, compatto = _slug_compatto(slug)
-    if any(host == d or host.endswith("." + d) for d in domini):
-        return True
-    return any(primo == b or compatto == b or re.fullmatch(re.escape(b) + r"[0-9]+", primo)
-               for b in basi)
+    return _slug_di_vendor(low, slug)
+
+
+def _e_portale_segnaposto(low: str, platform_id: str | None, slug: str | None) -> bool:
+    """Titolo di portale/parola nuda su un dominio ATS condiviso che non e'
+    l'account del vendor: segnaposto. Altrove resta valido."""
+    if low not in _CONTESTUALI or not platform_id or _senza_slug(slug):
+        return False
+    chiave = _PIATT_CHIAVE.get(re.sub(r"[^a-z0-9]", "", platform_id.lower()))
+    return chiave is not None and not _slug_di_vendor(chiave, slug)
 
 
 def nome_valido(valore, platform_id: str | None = None, slug: str | None = None) -> bool:
@@ -267,50 +263,71 @@ def nome_valido(valore, platform_id: str | None = None, slug: str | None = None)
         return False
     if platform_id in _PIATTAFORME_UKG_ICIMS and low in _TITOLI_UKG_ICIMS:
         return False
+    if _e_portale_segnaposto(low, platform_id, slug):
+        return False
     return _e_tenant_fornitore(low, platform_id, slug)
 
 
-def _sql_e_tenant_fornitore(low: str, platform_expr: str | None, slug_expr: str | None) -> str:
-    if slug_expr is None:
-        return "TRUE"
-    no_slug = f"({slug_expr} IS NULL OR btrim({slug_expr}) = '')"
-    rami = []
-    host = f"lower(regexp_replace(split_part({slug_expr}, '/', 1), '^www\\.', ''))"
-    primo = f"split_part({host}, '.', 1)"
-    compatto = f"regexp_replace(lower({slug_expr}), '[^a-z0-9]', '', 'g')"
-    for nome, (domini, basi) in sorted(_FORNITORI_COMPACT.items()):
-        cond_dom = " OR ".join(
-            f"({host} = '{d}' OR right({host}, {len(d) + 1}) = '.{d}')" for d in domini)
-        cond_slug = " OR ".join(
-            f"({primo} = '{b}' OR {compatto} = '{b}' OR {primo} ~ '^{b}[0-9]+$')"
-            for b in basi if b)
-        extra = ""
-        if nome == "teamtailor" and platform_expr:
-            extra = (f" OR ({platform_expr} IS NOT DISTINCT FROM 'teamtailor'"
-                     f" AND lower({slug_expr}) = 'career')")
-        rami.append(f"WHEN {low} = '{nome}' THEN ({cond_dom} OR {cond_slug}{extra})")
-    return f"({no_slug} OR (CASE {' '.join(rami)} ELSE TRUE END))"
+# Sottoinsieme breve dei generici globali per il SQL: ogni voce e' anche in
+# `_GENERICI` (Python piu' severo, SQL piu' permissivo: il SQL non nasconde mai
+# un nome che Python accetta). La normalizzazione pesante vive solo in Python.
+_GENERICI_SQL = (
+    "careers", "jobs", "job board", "career site", "home", "external careers",
+    "current openings", "job opportunities", "employment opportunities",
+    "opportunities", "undisclosed", "n/a", "na", "none", "null", "unknown",
+    "confidential", "confidential company", "confidential employer",
+    "confidential careers", "internal", "external",
+)
+for _g in _GENERICI_SQL:
+    assert _g in _GENERICI, _g
+
+
+def _sql_lista(valori) -> str:
+    return ", ".join("'" + v.replace("'", "''") + "'" for v in sorted(valori))
+
+
+def _sql_e_vendor(slug_expr: str) -> str:
+    """Slug con un token/dominio/base di QUALUNQUE vendor (piu' largo del
+    controllo Python, che guarda il vendor specifico). Solo nei rami rari."""
+    host = f"regexp_replace(lower(btrim(split_part({slug_expr}, '/', 1))), '^www\\.', '')"
+    basi = sorted({b for _, (_d, bs) in _FORNITORI_COMPACT.items() for b in bs})
+    domini = sorted({d for _, (ds, _b) in _FORNITORI_COMPACT.items() for d in ds})
+    rx_basi = "|".join(basi)
+    rx_dom = "|".join(re.escape(d) for d in domini)
+    return (f"({host} ~ '(^|[^a-z0-9])({rx_basi})[0-9]*([^a-z0-9]|$)'"
+            f" OR {host} ~ '(^|\\.)({rx_dom})$'"
+            f" OR regexp_replace({host}, '[^a-z0-9]', '', 'g') IN ({_sql_lista(basi)}))")
 
 
 def sql_nome_valido(expr: str, platform_expr: str | None = None,
                     slug_expr: str | None = None) -> str:
-    """Predicato SQL Postgres equivalente a `nome_valido(expr, platform_id, slug)`
-    per la parita' fra scrittura, export SQL e percorso Python.
-    `_norm` valuta la normalizzazione una sola volta per candidato."""
-    norm = sql_normalizza_nome(expr)
-    generici = ", ".join("'" + g.replace("'", "''") + "'" for g in sorted(_GENERICI))
-    cond = (f"({expr} IS NOT NULL AND _n.n <> '' "
-            f"AND _n.n !~ '{_QID_POSIX}' "
-            f"AND lower(_n.n) NOT IN ({generici}) "
-            f"AND lower(_n.n) !~ '{_TITOLO_POSIX}' "
-            f"AND lower(_n.n) !~ '{_SPORCO_POSIX}'")
+    """Predicato SQL leggero: QID + lista breve su `lower(btrim(...))`, piu'
+    (con contesto) i soli rami rari dei titoli di portale e dei nomi di
+    fornitore. SQL e' sempre PIU' PERMISSIVO di `nome_valido`: la validazione
+    completa (entita', spazi Unicode, UUID, titoli) sta solo in Python."""
+    b = f"btrim({expr})"
+    low = f"lower({b})"
+    cond = [f"{expr} IS NOT NULL", f"{b} <> ''", f"{b} !~ '{_QID_POSIX}'",
+            f"{low} NOT IN ({_sql_lista(_GENERICI_SQL)})",
+            f"position('http://' in {low}) = 0", f"position('https://' in {low}) = 0",
+            f"position('jobboard' in {low}) = 0"]
     if platform_expr is not None:
-        titoli = ", ".join(f"'{t}'" for t in sorted(_TITOLI_UKG_ICIMS))
-        piattaforme = ", ".join(f"'{p}'" for p in sorted(_PIATTAFORME_UKG_ICIMS))
-        cond += (f" AND ({platform_expr} IS NULL OR {platform_expr} NOT IN ({piattaforme})"
-                 f" OR lower(_n.n) NOT IN ({titoli}))")
-    cond += f" AND {_sql_e_tenant_fornitore('lower(_n.n)', platform_expr, slug_expr)})"
-    return f"(EXISTS (SELECT 1 FROM (SELECT {norm} AS n OFFSET 0) AS _n WHERE {cond}))"
+        titoli = _sql_lista(_TITOLI_UKG_ICIMS)
+        piattaforme = _sql_lista(_PIATTAFORME_UKG_ICIMS)
+        cond.append(f"({platform_expr} IS NULL OR {platform_expr} NOT IN ({piattaforme})"
+                    f" OR {low} NOT IN ({titoli}))")
+    if platform_expr is not None and slug_expr is not None:
+        no_slug = f"({slug_expr} IS NULL OR btrim({slug_expr}) = '')"
+        vendor = _sql_e_vendor(slug_expr)
+        cond.append(
+            f"(CASE WHEN {low} IN ({_sql_lista(_CONTESTUALI)})"
+            f" AND lower(btrim({platform_expr})) IN ({_sql_lista(_PIATTAFORME_CONDIVISE)})"
+            f" THEN ({no_slug} OR {vendor}) ELSE TRUE END)")
+        cond.append(
+            f"(CASE WHEN {low} IN ({_sql_lista(_FORNITORI_COMPACT)})"
+            f" THEN ({no_slug} OR {vendor} OR lower(btrim({slug_expr})) = 'career')"
+            f" ELSE TRUE END)")
+    return "(" + " AND ".join(cond) + ")"
 
 
 def pulisci(nome, platform_id: str | None = None, slug: str | None = None) -> str | None:
