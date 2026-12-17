@@ -267,6 +267,32 @@ VALUES (%(job_id)s, %(new_state)s, %(new_postal_code)s, %(new_latitude)s,
 ON CONFLICT (job_id) DO NOTHING
 """
 
+# Annullamento (giro 6): tutto o niente per riga. Prima si scelgono le righe
+# in cui job E dettaglio scritto sono ancora esattamente new_* (righe bloccate
+# FOR UPDATE), poi UPDATE/DELETE e marcatura SOLO su quelle. Il dettaglio e'
+# stato scritto dalla riparazione se esisteva (UPDATE) o se e' stato inserito
+# (prev_detail_exists = false e geo risolta): l'inserito si cancella.
+_DETTAGLIO_SCRITTO = "(a.prev_detail_exists OR a.new_geo_status = 'resolved')"
+SQL_ROLLBACK_IDONEE = f"""
+SELECT a.job_id, {_DETTAGLIO_SCRITTO}
+  FROM {TABELLA_AUDIT} a
+  JOIN ats_jobs j ON j.id = a.job_id
+  LEFT JOIN offerte_dettagli d ON d.job_id = a.job_id
+ WHERE a.job_id = ANY(%s::uuid[])
+   AND a.rolled_back_at IS NULL
+   AND j.country IS NOT DISTINCT FROM a.new_country
+   AND j.city IS NOT DISTINCT FROM a.new_city
+   AND j.geoname_id IS NOT DISTINCT FROM a.new_geoname_id
+   AND j.geo_status IS NOT DISTINCT FROM a.new_geo_status
+   AND (NOT {_DETTAGLIO_SCRITTO} OR (
+        d.job_id IS NOT NULL
+        AND d.state IS NOT DISTINCT FROM a.new_state
+        AND d.postal_code IS NOT DISTINCT FROM a.new_postal_code
+        AND d.latitude IS NOT DISTINCT FROM a.new_latitude
+        AND d.longitude IS NOT DISTINCT FROM a.new_longitude
+        AND d.geo_da IS NOT DISTINCT FROM a.new_geo_da))
+"""
+
 SQL_ROLLBACK_JOB = f"""
 UPDATE ats_jobs j
    SET country = a.prev_country,
@@ -280,12 +306,7 @@ UPDATE ats_jobs j
   FROM {TABELLA_AUDIT} a
  WHERE a.job_id = j.id
    AND a.rolled_back_at IS NULL
-   AND j.country IS NOT DISTINCT FROM a.new_country
-   AND j.city IS NOT DISTINCT FROM a.new_city
-   AND j.geoname_id IS NOT DISTINCT FROM a.new_geoname_id
-   AND j.geo_status IS NOT DISTINCT FROM a.new_geo_status
    AND j.id = ANY(%s::uuid[])
-RETURNING j.id
 """
 
 SQL_ROLLBACK_DETTAGLIO = f"""
@@ -299,13 +320,51 @@ UPDATE offerte_dettagli d
  WHERE a.job_id = d.job_id
    AND a.prev_detail_exists
    AND a.rolled_back_at IS NULL
-   AND d.state IS NOT DISTINCT FROM a.new_state
-   AND d.latitude IS NOT DISTINCT FROM a.new_latitude
-   AND d.longitude IS NOT DISTINCT FROM a.new_longitude
-   AND d.geo_da IS NOT DISTINCT FROM a.new_geo_da
    AND a.job_id = ANY(%s::uuid[])
-RETURNING d.job_id
 """
+
+SQL_ROLLBACK_DETTAGLIO_INSERITO = f"""
+DELETE FROM offerte_dettagli d
+ USING {TABELLA_AUDIT} a
+ WHERE a.job_id = d.job_id
+   AND NOT a.prev_detail_exists
+   AND a.new_geo_status = 'resolved'
+   AND a.rolled_back_at IS NULL
+   AND a.job_id = ANY(%s::uuid[])
+"""
+
+
+class _RigaSaltata(Exception):
+    """Annulla il SAVEPOINT della riga: niente job, dettaglio o audit."""
+
+
+def scrivi_riga(conn, p: dict, st: Counter, *, ripristina_marcatori: bool = False) -> bool:
+    """Scrive UNA riga tutta o per niente (SAVEPOINT): job, dettaglio, audit,
+    marcatori. Il dettaglio si scrive se esisteva (UPDATE condizionato ai
+    valori letti) o se la geo e' risolta (INSERT di una riga nuova): se
+    l'altro scrittore lo ha cambiato/inserito nel frattempo, la riga intera
+    si salta e l'audit non registra un valore mai scritto."""
+    try:
+        with conn.transaction():
+            if conn.execute(SQL_UPDATE_JOB, p).rowcount != 1:
+                st["saltate_concorrenza"] += 1
+                raise _RigaSaltata
+            if p["prev_detail_exists"]:
+                if conn.execute(SQL_UPDATE_DETTAGLIO, p).rowcount != 1:
+                    st["saltate_concorrenza_dettaglio"] += 1
+                    raise _RigaSaltata
+            elif (p["new_geo_status"] == "resolved"
+                  and conn.execute(SQL_INSERT_DETTAGLIO, p).rowcount != 1):
+                st["saltate_concorrenza_dettaglio"] += 1
+                raise _RigaSaltata
+            conn.execute(SQL_INSERT_AUDIT, p)
+            if ripristina_marcatori:
+                st["marcatori_ripristinati"] += conn.execute(
+                    SQL_RIPRISTINA_MARCATORI, p).rowcount
+    except _RigaSaltata:
+        return False
+    return True
+
 
 
 def processi_bloccanti(proc_root: Path = Path("/proc"), escludi_pid: int | None = None) -> list[str]:
@@ -345,8 +404,29 @@ _VALORI_GEO_NON_VALIDI = frozenset({
     "region", "province", "non specificato", "non precise", "nicht angegeben",
     "no especificado", "all regions", "national", "nazionale", "n d", "nd",
     "sconosciuto", "inconnu", "unbekannt", "desconocido", "palazzo",
-    "building", "house", "tower", "center", "centre", "plaza", "complex",
+    "building", "house", "tower", "center", "plaza", "complex",
 })
+# Province vere che GeoNames non ha (admin2): in BE e ES l'admin1 e' la
+# regione/comunita', ma i feed scrivono la provincia (giro 6, punto B7).
+_PROVINCE_NON_ADMIN1 = {
+    "FR": ("Centre",),
+    "BE": ("Antwerpen", "Anvers", "Antwerp", "Limburg", "Limbourg", "Luxembourg",
+           "Luxemburg", "Namur", "Namen", "Liege", "Luik", "Luttich", "Hainaut",
+           "Henegouwen", "Brabant wallon", "Waals-Brabant", "Vlaams-Brabant",
+           "Brabant flamand", "Oost-Vlaanderen", "Flandre-Orientale",
+           "West-Vlaanderen", "Flandre-Occidentale"),
+    "ES": ("A Coruna", "La Coruna", "Alava", "Araba", "Albacete", "Alicante",
+           "Alacant", "Almeria", "Avila", "Badajoz", "Barcelona", "Burgos",
+           "Caceres", "Cadiz", "Castellon", "Castello", "Ciudad Real", "Cordoba",
+           "Cuenca", "Girona", "Gerona", "Granada", "Guadalajara", "Gipuzkoa",
+           "Guipuzcoa", "Huelva", "Huesca", "Jaen", "Leon", "Lleida", "Lerida",
+           "Lugo", "Malaga", "Ourense", "Orense", "Palencia", "Pontevedra",
+           "Salamanca", "Santa Cruz de Tenerife", "Las Palmas", "Segovia",
+           "Sevilla", "Soria", "Tarragona", "Teruel", "Toledo", "Valencia",
+           "Valladolid", "Bizkaia", "Vizcaya", "Zamora", "Zaragoza"),
+}
+_PROVINCE_CHIAVI = frozenset(
+    (paese, _chiave(n)) for paese, nomi in _PROVINCE_NON_ADMIN1.items() for n in nomi)
 _VIA_EXTRA = frozenset({
     "via", "rue", "strasse", "str", "calle", "carrer", "corso", "piazza",
     "weg", "gasse", "ring", "allee", "avenida", "dr", "ct", "sq", "pkwy",
@@ -376,12 +456,14 @@ _RE_CODA_SIGLA = re.compile(r"^(.*?)[\s,]+([A-Z]{2})$")
 
 
 def _sembra_indirizzo(testo: str) -> bool:
+    """Indirizzo = numero civico o CAP PIU' una parola di via (giro 6): senza
+    cifre «CT», «Hartford, CT», «Ste-Julie», «Ter Apel» sono luoghi."""
+    if not re.search(r"\d", testo):
+        return False
     tok = set(_chiave(testo).split())
     if tok & (_VIA_INDICATORI | _VIA_EXTRA):
         return True
-    if re.search(r",\s*\d{4,5}(?:\s|$)", testo):
-        return True
-    return bool(re.search(r"\d", testo) and re.search(
+    return bool(re.search(
         r"(?i)(strasse|str\.|weg|gasse|allee|ring|platz|anlage|straat|laan|"
         r"street|road|avenue|boulevard|blvd|drive|lane|via|rue|calle)\b", testo))
 
@@ -459,14 +541,16 @@ def classifica_valore_geo(resolver: GeoNamesResolver, nuovo: str | None,
                 and resolver._suddivisioni_da_codice(grezzo.upper(), nuovo))):
         return (ESITO_DUBBIO, "sigla di suddivisione nel campo citta'")
     if (not chiave or chiave in _VALORI_GEO_NON_VALIDI or chiave in _PAROLE_NO_STATO
-            or _sembra_indirizzo(grezzo) or len(grezzo) > 60 or chiave.isdigit()):
+            or _sembra_indirizzo(grezzo) or len(grezzo) > 60):
         return (ESITO_SPAZZATURA, "segnaposto/indirizzo/edificio/troppo lungo")
+    if chiave.replace(" ", "").isdigit():
+        return (ESITO_DUBBIO, "solo cifre (dipartimento? CAP?)")
     cands = _candidati_geo(grezzo, nuovo)
     omonimo = False
     for c in cands:
         k = _chiave(c)
-        if (nuovo, k) in _ALIAS_REGIONI_EXTRA:
-            return (ESITO_COERENTE, "alias noto")
+        if (nuovo, k) in _ALIAS_REGIONI_EXTRA or (nuovo, k) in _PROVINCE_CHIAVI:
+            return (ESITO_COERENTE, "alias/provincia nota")
         if nuovo == "GB" and k in (_CONTEE_GB | _CONTEE_GB_EXTRA):
             return (ESITO_COERENTE, "contea GB")
         p = resolver._paese(c, strutturato=True)
@@ -474,40 +558,47 @@ def classifica_valore_geo(resolver: GeoNamesResolver, nuovo: str | None,
             return (ESITO_COERENTE, "nome del paese nuovo")
         if campo == "state":
             if resolver._stati(c, nuovo) or resolver._suddivisioni_da_codice(c, nuovo):
-                altri = {r["country"] for r in resolver._stati(c, None)} - {nuovo}
-                if not altri:
+                # giro 6: omonimo conta solo se e' una regione del VECCHIO
+                # («La Rioja» AR->ES, «Punjab» PK->IN); un terzo paese
+                # («Maryland» LR) non e' prova contro il nuovo
+                if not (vecchio and vecchio != nuovo and (
+                        resolver._stati(c, vecchio)
+                        or resolver._suddivisioni_da_codice(c, vecchio))):
                     return (ESITO_COERENTE, "suddivisione del paese nuovo")
                 omonimo = True
         elif resolver._citta(c, nuovo, st_row) is not None:
             return (ESITO_COERENTE, "citta' del paese nuovo")
     if omonimo:
         return (ESITO_DUBBIO, "suddivisione omonima in piu' paesi")
+
+    def del_vecchio(c: str) -> bool:
+        return bool(vecchio and vecchio != nuovo and (
+            resolver._stati(c, vecchio) or resolver._suddivisioni_da_codice(c, vecchio)))
+
+    # Giro 6 (B7/B8): «altro paese» SOLO se il valore e' una suddivisione del
+    # paese VECCHIO che nel nuovo non esiste; un omonimo in un terzo paese non
+    # e' prova. Una citta' del paese nuovo usata come regione («Manchester»,
+    # «Southampton» in GB) si conserva, salvo che sia una regione del vecchio
+    # («Victoria» AU->CA, «Limburg» NL->DE): allora e' dubbia.
     if campo == "state":
         for c in cands:
             if resolver._citta(c, nuovo, None) is not None:
-                altri = {r["country"] for r in resolver._stati(c, None)} - {nuovo}
-                if vecchio and vecchio != nuovo and resolver._stati(c, vecchio):
-                    altri.add(vecchio)
-                if altri:
-                    return (ESITO_ALTRO_PAESE,
-                            "suddivisione di altro paese; nel nuovo solo citta' omonima")
-                return (ESITO_COERENTE, "citta' del paese nuovo, nessuna prova contraria")
+                if del_vecchio(c):
+                    return (ESITO_DUBBIO, "regione del paese vecchio, citta' omonima nel nuovo")
+                return (ESITO_COERENTE, "citta' del paese nuovo usata come regione")
     for c in cands:
-        if campo == "state":
-            for r in resolver._stati(c, None):
-                if r["country"] != nuovo:
-                    return (ESITO_ALTRO_PAESE, f"suddivisione di {r['country']}")
         p = resolver._paese(c, strutturato=True)
         if p is not None and p["country"] != nuovo:
             return (ESITO_ALTRO_PAESE, f"paese {p['country']}")
+        if campo == "state" and del_vecchio(c):
+            return (ESITO_ALTRO_PAESE, f"suddivisione di {vecchio}, assente nel nuovo")
         if campo == "city":
-            tutte = resolver._citta_righe(c, None, None)
-            paesi = {r["country"] for r in tutte}
-            if tutte and nuovo not in paesi:
-                return (ESITO_ALTRO_PAESE, "citta' di altro paese")
-            if (st_row is not None and nuovo in paesi
-                    and not resolver._citta_righe(c, nuovo, st_row)):
+            nel_nuovo = resolver._citta_righe(c, nuovo, None)
+            if st_row is not None and nel_nuovo and not resolver._citta_righe(c, nuovo, st_row):
                 return (ESITO_ALTRO_PAESE, "citta' omonima in un'altra regione")
+            if (not nel_nuovo and vecchio and vecchio != nuovo
+                    and (resolver._citta_righe(c, vecchio, None) or del_vecchio(c))):
+                return (ESITO_ALTRO_PAESE, f"citta' di {vecchio}, assente nel nuovo")
     return (ESITO_DUBBIO, "non riconosciuto")
 
 
@@ -516,6 +607,25 @@ def _valore_geo_coerente(resolver: GeoNamesResolver, country: str | None,
                          vecchio: str | None = None, st_row=None) -> bool:
     return classifica_valore_geo(resolver, country, vecchio, valore, campo=campo,
                                  st_row=st_row)[0] == ESITO_COERENTE
+
+
+def nome_solo_del_vecchio(resolver, location: str | None, vecchio: str | None) -> str | None:
+    """Giro 6 (C): la localita' e' UN nome solo (un segmento, niente sigla di
+    stato) che esiste come citta' o suddivisione anche nel paese VECCHIO.
+    Senza paese nel feed non e' prova: «Columbia» US->CO, «Odessa» US->UA,
+    «Freiburg» DE->CH, «Normandie» FR->NC. Ritorna il nome o None."""
+    if resolver is None or not location or not vecchio:
+        return None
+    segmenti = GeoNamesResolver._segmenti(str(location))
+    if len(segmenti) != 1:
+        return None
+    nome = segmenti[0].strip()
+    if (not nome or _RE_PAREN_SIGLA.match(nome) or _RE_CODA_SIGLA.match(nome)
+            or re.search(r"\d|,| - ", nome)):
+        return None
+    if resolver._citta(nome, vecchio, None) is not None or resolver._stati(nome, vecchio):
+        return nome
+    return None
 
 
 def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
@@ -577,6 +687,14 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
             esplicito, _motivo_esplicito = resolver.prova_esplicita(loc)
         if esplicito:
             regola = "R1_R2_R3_R4_localita_esplicita"
+            nome_solo = nome_solo_del_vecchio(resolver, loc, vecchio_db)
+            if nome_solo is not None:
+                if contatori is not None:
+                    contatori["saltate_nome_solo_vecchio"] += 1
+                if _registro is not None:
+                    _registro.setdefault("nome_solo", Counter())[
+                        (nome_solo, vecchio_db, nuovo_c, "location", "nome solo del vecchio")] += 1
+                return None
     if regola is None:
         if (contatori is not None and vecchio_db in _RESIDUO_MICRO
                 and len(segmenti) <= 1):
@@ -607,7 +725,10 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
         lat, lon, geo_da = prev_lat, prev_lon, prev_geo_da
 
     nuovo_city = geo["city"] or (riga.get("city") if len(segmenti) <= 1 else None)
-    nuovo_stato = geo["state"] if geo_status == "resolved" else riga.get("state")
+    # Giro 6 (A5): la regione storica non si conserva senza giudizio quando la
+    # localita' non e' risolta («Jalisco» con paese nuovo US): passa dalla
+    # classificazione qui sotto come ogni altro valore non sostituito.
+    nuovo_stato = geo["state"] if geo_status == "resolved" else None
     # Il valore finale si calcola UNA volta e lo stesso valore va in UPDATE,
     # audit e contatori. Regione/citta' storiche che il nuovo valore non
     # sostituisce sono giudicate: coerente -> conservata; altro paese o
@@ -998,6 +1119,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            solo_chiavi: set[str] | None = None) -> dict:
     if not 1000 <= lotto <= 2000:
         raise ValueError("lotto deve essere fra 1000 e 2000")
+    if conferma and not conserva_coerenti:
+        raise SystemExit("--no-conserva-coerenti salta la classificazione: vietato con --conferma")
     if salva_righe and conferma:
         raise ValueError("--salva-righe e' pensato per il dry-run: in "
                          "--conferma l'audit e' la fonte dei campioni")
@@ -1190,29 +1313,16 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                                 SQL_LOCK_LOTTO, (ids,)).fetchall()}
                             scrivibili = [p for p in preparati if p["job_id"] in sbloccate]
                             st["saltate_lock"] += len(preparati) - len(scrivibili)
-                            for p in scrivibili:
-                                # Concorrenza per campo (giro 4b): l'UPDATE
-                                # vale solo se country/city/location sono
-                                # ancora quelli letti; una riga toccata da
-                                # un altro scrittore dopo la lettura non e'
-                                # sovrascritta e non entra nell'audit.
-                                aggiornate = conn.execute(SQL_UPDATE_JOB, p).rowcount
-                                if aggiornate == 0:
-                                    st["saltate_concorrenza"] += 1
-                                    continue
-                                conn.execute(SQL_INSERT_AUDIT, p)
-                                if ripristina_marcatori:
-                                    st["marcatori_ripristinati"] += conn.execute(
-                                        SQL_RIPRISTINA_MARCATORI, p).rowcount
-                                if p["prev_detail_exists"] or p["new_geo_status"] == "resolved":
-                                    toccate = conn.execute(SQL_UPDATE_DETTAGLIO, p).rowcount
-                                    if toccate == 0:
-                                        conn.execute(SQL_INSERT_DETTAGLIO, p)
+                            scritte = [p for p in scrivibili if scrivi_riga(
+                                conn, p, st, ripristina_marcatori=ripristina_marcatori)]
                         break
                     except psycopg.errors.DeadlockDetected:
                         time.sleep(1 + 2 * tentativo)
                 else:
                     raise RuntimeError("deadlock persistente sul lotto")
+            if conferma:
+                # contatori solo sulle righe davvero scritte (giro 6)
+                preparati = scritte if preparati else []
             st["riparate" if conferma else "da_riparare"] += len(preparati)
             job_ids_cambiati.extend(p["job_id"] for p in preparati)
             if conferma:
@@ -1315,36 +1425,39 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
         last_id = ids[-1]
         if conferma:
             with conn.transaction():
-                job_ok = {str(r[0]) for r in conn.execute(SQL_ROLLBACK_JOB, (ids,)).fetchall()}
-                det_ok = {str(r[0]) for r in conn.execute(SQL_ROLLBACK_DETTAGLIO, (ids,)).fetchall()}
-                con_det = {str(r[0]) for r in conn.execute(
-                    f"SELECT job_id FROM {TABELLA_AUDIT} WHERE prev_detail_exists "
-                    "AND job_id = ANY(%s::uuid[])", (ids,)).fetchall()}
-                # una riga e' «annullata» solo se e' stata davvero ripristinata
-                # (job e, se esisteva, dettaglio): altrimenti resta aperta e si segnala
-                ripristinate = [j for j in ids if j in job_ok and (j not in con_det or j in det_ok)]
-                n_job = len(job_ok)
-                if ripristinate:
+                conn.execute("SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[]) "
+                             "ORDER BY id FOR UPDATE", (ids,))
+                conn.execute("SELECT job_id FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) "
+                             "ORDER BY job_id FOR UPDATE", (ids,))
+                idonee = conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall()
+                ok = [str(r[0]) for r in idonee]
+                n_det = sum(1 for r in idonee if r[1])
+                n_job = n_det_fatti = 0
+                if ok:
+                    n_job = conn.execute(SQL_ROLLBACK_JOB, (ok,)).rowcount
+                    n_det_fatti = (conn.execute(SQL_ROLLBACK_DETTAGLIO, (ok,)).rowcount
+                                   + conn.execute(SQL_ROLLBACK_DETTAGLIO_INSERITO, (ok,)).rowcount)
+                    if n_job != len(ok) or n_det_fatti != n_det:
+                        # righe bloccate: non deve succedere; il lotto intero
+                        # torna indietro e lo si dice
+                        raise RuntimeError(
+                            f"annullamento incoerente: job {n_job}/{len(ok)}, "
+                            f"dettagli {n_det_fatti}/{n_det}: lotto NON annullato")
                     conn.execute(f"""
                         UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
                          WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
-                    """, (ripristinate,))
-            if len(ripristinate) < len(ids):
-                st["rollback_non_ripristinati"] += len(ids) - len(ripristinate)
+                    """, (ok,))
+            if len(ok) < len(ids):
+                st["rollback_non_ripristinati"] += len(ids) - len(ok)
                 log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
-                            "nell'audit, riga cambiata dopo la riparazione)",
-                            len(ids) - len(ripristinate))
+                            "nell'audit: job o dettaglio cambiati dopo la riparazione)",
+                            len(ids) - len(ok))
             st["rollback_eseguiti"] += n_job
+            st["rollback_dettagli"] += n_det_fatti
             if pausa_ms:
                 time.sleep(pausa_ms / 1000)
         else:
-            n_job = conn.execute(f"""
-                SELECT count(*) FROM ats_jobs j JOIN {TABELLA_AUDIT} a ON a.job_id = j.id
-                 WHERE a.rolled_back_at IS NULL AND a.job_id = ANY(%s::uuid[])
-                   AND j.country IS NOT DISTINCT FROM a.new_country
-                   AND j.city IS NOT DISTINCT FROM a.new_city
-            """, (ids,)).fetchone()[0]
-            st["rollback_possibili"] += n_job
+            st["rollback_possibili"] += len(conn.execute(SQL_ROLLBACK_IDONEE, (ids,)).fetchall())
         st["audit_esaminati"] += len(ids)
     return {"modalita": "annulla_conferma" if conferma else "annulla_dry_run",
             "secondi": round(time.time() - t0, 1), "conteggi": dict(st)}

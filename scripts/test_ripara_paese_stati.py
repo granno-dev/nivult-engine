@@ -34,6 +34,8 @@ def _riga(**kw):
         "latitude": 16.97, "longitude": -99.44, "geo_da": "geonames",
     }
     base.update(kw)
+    if base["country"] != "MX" and "state" not in kw:
+        base["state"] = None  # «Guerrero» e' del default MX, non degli altri paesi
     return base
 
 
@@ -161,8 +163,9 @@ def test_sql_lotti_audit_e_rollback_condizionato():
     assert "FOR UPDATE SKIP LOCKED" in ripara_mod.SQL_LOCK_LOTTO
     assert "ORDER BY j.id" in ripara_mod.SQL_LOCK_LOTTO
     assert "ON CONFLICT (job_id) DO NOTHING" in ripara_mod.SQL_INSERT_AUDIT
-    assert "j.country IS NOT DISTINCT FROM a.new_country" in ripara_mod.SQL_ROLLBACK_JOB
-    assert "d.state IS NOT DISTINCT FROM a.new_state" in ripara_mod.SQL_ROLLBACK_DETTAGLIO
+    assert "j.country IS NOT DISTINCT FROM a.new_country" in ripara_mod.SQL_ROLLBACK_IDONEE
+    assert "d.state IS NOT DISTINCT FROM a.new_state" in ripara_mod.SQL_ROLLBACK_IDONEE
+    assert "DELETE FROM offerte_dettagli" in ripara_mod.SQL_ROLLBACK_DETTAGLIO_INSERITO
     assert "a.prev_detail_exists" in ripara_mod.SQL_ROLLBACK_DETTAGLIO
     with pytest.raises(ValueError):
         ripara_mod.ripara("postgresql://finto", lotto=500)
@@ -782,16 +785,12 @@ def test_g8_non_conserva_citta_in_regione_diversa():
 
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
 @pytest.mark.parametrize("stato,paese", [
-    ("Koshi", "CH"),
-    ("Madhesh", "IE"),
-    ("Niger State", "NE"),
     ("Not specified", "US"),
     ("Other / Non-US", "US"),
     ("Anywhere", "HK"),
     ("Remote", "US"),
     ("UNAVAILABLE", "US"),
     ("Freiburgstrasse 20, 3010 Bern BE", "CH"),
-    ("Kantonsspital 37, 6004 Luzern LU", "CH"),
 ])
 def test_g8_non_conserva_regione_incoerente_o_spazzatura(stato, paese):
     configura_snapshot(SNAPSHOT_REALE)
@@ -845,10 +844,10 @@ def test_g8_sigla_nel_campo_citta_e_dubbia_esce_offerta(citta, loc, paese, raw, 
 
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
 @pytest.mark.parametrize("campo,valore,vecchio,nuovo,atteso", [
-    ("state", "Victoria", "AU", "CA", "altro_paese"),
-    ("state", "Ontario", "CA", "US", "altro_paese"),
+    ("state", "Victoria", "AU", "CA", "dubbio"),
+    ("state", "Ontario", "CA", "US", "dubbio"),
     ("state", "Limburg", "NL", "DE", "altro_paese"),
-    ("state", "Córdoba", "AR", "ES", "altro_paese"),
+    ("state", "Córdoba", "AR", "ES", "coerente"),
     ("state", "Ohio", "US", "FR", "altro_paese"),
     ("state", "La Rioja", "AR", "ES", "dubbio"),
     ("state", "Punjab", "PK", "IN", "dubbio"),
@@ -1009,3 +1008,176 @@ def test_g8_annulla_non_marca_se_non_ripristina(monkeypatch):
                             st=st, t0=0)
         assert st["rollback_non_ripristinati"] == 1
         assert c.execute("SELECT rolled_back_at IS NULL FROM ats_jobs_geo_repair_audit").fetchone()[0]
+
+
+# --- Giro 6 ------------------------------------------------------------------
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("campo,valore,vecchio,nuovo,attesi", [
+    ("state", "CT", "IT", "US", {"coerente"}),
+    ("state", "Catania (CT)", "US", "IT", {"coerente", "dubbio"}),
+    ("state", "Hartford, CT", None, "US", {"coerente", "dubbio"}),
+    ("city", "Ste-Julie", "US", "CA", {"coerente", "dubbio"}),
+    ("city", "Ter Apel", "DE", "NL", {"coerente", "dubbio"}),
+    ("state", "Centre", None, "FR", {"coerente"}),
+    ("state", "84", None, "FR", {"dubbio"}),
+    ("state", "Manchester", "US", "GB", {"coerente"}),
+    ("state", "Southampton", "US", "GB", {"coerente"}),
+    ("state", "Limburg", "NL", "BE", {"coerente"}),
+    ("state", "Luxembourg", "LU", "BE", {"coerente"}),
+    ("state", "Córdoba", None, "ES", {"coerente"}),
+    ("state", "Ohio", "US", "FR", {"altro_paese"}),
+    ("state", "Ohio", None, "FR", {"dubbio"}),
+    ("state", "12 Main Street", None, "US", {"spazzatura"}),
+    ("state", "Maryland", None, "US", {"coerente"}),
+    ("state", "Maryland", "GB", "US", {"coerente"}),
+])
+def test_giro6_classifica_nel_dubbio_mai_tolto(campo, valore, vecchio, nuovo, attesi):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        esito, motivo = ripara_mod.classifica_valore_geo(
+            resolver_globale(), nuovo, vecchio, valore, campo=campo)
+        assert esito in attesi, (valore, esito, motivo)
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("loc,vecchio,atteso", [
+    ("Columbia", "US", "Columbia"), ("Odessa", "US", "Odessa"),
+    ("Freiburg", "DE", "Freiburg"), ("Normandie", "FR", "Normandie"),
+    ("Castel san giovanni", "GG", None), ("Atlanta GA", "GA", None),
+    ("Pfäffikon SZ", "SZ", None), ("La Châtre", "LA", None),
+    ("Columbia, SC", "US", None),
+    ("29 - Brest", "BY", None), ("SG, 048583", "CH", None),
+])
+def test_giro6_nome_solo_del_vecchio(loc, vecchio, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        assert ripara_mod.nome_solo_del_vecchio(resolver_globale(), loc, vecchio) == atteso
+    finally:
+        configura_snapshot(None)
+
+
+def test_giro6_no_conserva_coerenti_vietato_con_conferma():
+    with pytest.raises(SystemExit):
+        ripara_mod.ripara("dbname=mai_usato", conferma=True, conserva_coerenti=False)
+
+
+def _schema_usa_e_getta(c):
+    c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
+    c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
+              " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
+              " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
+              " tec_v1_at timestamptz, expired_at timestamptz)")
+    c.execute("CREATE TABLE offerte_dettagli (job_id uuid PRIMARY KEY, state text, postal_code text,"
+              " latitude float8, longitude float8, geo_da text, calcolato_at timestamptz)")
+    migr = Path(__file__).resolve().parent.parent / "migrations" / "0137_ats_jobs_geo_repair_audit.sql"
+    c.execute(migr.read_text())
+
+
+_Q_JOB = "SELECT country, city, geoname_id, geo_status, dq_version FROM ats_jobs"
+_Q_DET = "SELECT state, postal_code, latitude, longitude, geo_da FROM offerte_dettagli"
+
+
+def _prepara_toledo(c, con_dettaglio: bool):
+    jid = "00000000-0000-0000-0000-0000000000b1"
+    kw = {"location": "Toledo, Michigan", "city": "Toledo", "country": "MX", "state": None,
+          "raw": {"countryCode": "US"}}
+    c.execute("INSERT INTO ats_jobs (id, country, city, location) VALUES (%s,%s,%s,%s)",
+              (jid, kw["country"], kw["city"], kw["location"]))
+    if con_dettaglio:
+        kw["state"] = "Michigan"
+        c.execute("INSERT INTO offerte_dettagli (job_id, state) VALUES (%s,%s)", (jid, "Michigan"))
+    riga = _riga_g8(id=jid, detail_job_id=jid if con_dettaglio else None, **kw)
+    p = ripara_mod.valuta_fascia_a(riga, None)
+    assert p is not None and p["new_country"] == "US"
+    return jid, {**p, "batch_id": str(__import__("uuid").uuid4())}
+
+
+_PG = pytest.mark.skipif(not os.environ.get("NIVULT_TEST_PG_DSN"), reason="serve un Postgres usa-e-getta")
+
+
+@_PG
+def test_giro6_caso3_dettaglio_riscritto_fra_lettura_e_scrittura(monkeypatch):
+    import psycopg
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        with psycopg.connect(_dsn_usa_e_getta(), autocommit=True) as c:
+            _schema_usa_e_getta(c)
+            _jid, p = _prepara_toledo(c, con_dettaglio=True)
+            prima = (c.execute(_Q_JOB).fetchone(), c.execute(_Q_DET).fetchone())
+            c.execute("UPDATE offerte_dettagli SET state = 'Ohio'")  # il cron dettagli
+            st = Counter()
+            assert ripara_mod.scrivi_riga(c, p, st) is False
+            assert st["saltate_concorrenza_dettaglio"] == 1
+            assert c.execute(_Q_JOB).fetchone() == prima[0]  # job NON aggiornato
+            assert c.execute("SELECT count(*) FROM ats_jobs_geo_repair_audit").fetchone()[0] == 0
+    finally:
+        configura_snapshot(None)
+
+
+@_PG
+def test_giro6_caso2_dettaglio_inserito_si_cancella(monkeypatch):
+    import psycopg
+    configura_snapshot(SNAPSHOT_REALE)
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    try:
+        with psycopg.connect(_dsn_usa_e_getta(), autocommit=True) as c:
+            _schema_usa_e_getta(c)
+            _jid, p = _prepara_toledo(c, con_dettaglio=False)
+            assert p["new_geo_status"] == "resolved"
+            prima = c.execute(_Q_JOB).fetchone()
+            assert ripara_mod.scrivi_riga(c, p, Counter()) is True
+            assert c.execute("SELECT count(*) FROM offerte_dettagli").fetchone()[0] == 1
+            st = Counter()
+            ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0,
+                                finestra="00:00-23:59", st=st, t0=0)
+            assert st["rollback_non_ripristinati"] == 0 and st["rollback_dettagli"] == 1
+            assert c.execute(_Q_JOB).fetchone() == prima
+            assert c.execute("SELECT count(*) FROM offerte_dettagli").fetchone()[0] == 0
+            assert c.execute("SELECT rolled_back_at IS NOT NULL FROM ats_jobs_geo_repair_audit"
+                             ).fetchone()[0]
+    finally:
+        configura_snapshot(None)
+
+
+@_PG
+def test_giro6_caso1_dettaglio_cambiato_prima_dell_annullamento(monkeypatch):
+    import psycopg
+    configura_snapshot(SNAPSHOT_REALE)
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    try:
+        with psycopg.connect(_dsn_usa_e_getta(), autocommit=True) as c:
+            _schema_usa_e_getta(c)
+            _jid, p = _prepara_toledo(c, con_dettaglio=True)
+            assert ripara_mod.scrivi_riga(c, p, Counter()) is True
+            dopo_scrittura = c.execute(_Q_JOB).fetchone()
+            c.execute("UPDATE offerte_dettagli SET state = 'Ohio'")  # il cron dettagli
+            st = Counter()
+            ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0,
+                                finestra="00:00-23:59", st=st, t0=0)
+            assert st["rollback_non_ripristinati"] == 1 and st["rollback_eseguiti"] == 0
+            assert c.execute(_Q_JOB).fetchone() == dopo_scrittura  # job NON toccato
+            assert c.execute("SELECT state FROM offerte_dettagli").fetchone()[0] == "Ohio"
+            assert c.execute("SELECT rolled_back_at IS NULL FROM ats_jobs_geo_repair_audit"
+                             ).fetchone()[0]
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("stato,paese", [
+    ("Koshi", "CH"), ("Madhesh", "IE"), ("Niger State", "NE"),
+    ("Kantonsspital 37, 6004 Luzern LU", "CH"),
+])
+def test_giro6_regione_di_terzo_paese_o_non_indirizzo_e_dubbia(stato, paese):
+    """Regione di un paese che non e' il vecchio, o cifre senza parola di via:
+    nel dubbio l'offerta esce (giro 6, B6/B7), il valore non si toglie."""
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        cont = Counter()
+        out = ripara_mod.valuta_fascia_a(
+            _riga_g8(location=None, state=stato, raw={"countryCode": paese}), None, cont)
+        assert out is None and cont["saltate_dubbie_geo"] == 1
+    finally:
+        configura_snapshot(None)
