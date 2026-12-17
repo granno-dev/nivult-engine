@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # export-giornaliero.sh — la catena cron delle 05:45 UTC:
 #   attendi tech-sync -> export (attive+aziende+scadute) -> rebuild del
-#   DuckDB clienti -> ping di prova su /v1/demo/stats.
+#   DuckDB clienti -> riscaldamento API in background (deploy/riscalda-api.sh).
 #
 # NASCE DAL GUASTO DEL 9/12/2026: con la catena scritta in riga cron,
 #   PW=... ATS_DATABASE_URL=... attendi-tech-sync.sh ... && esporta && ...
@@ -102,4 +102,4 @@ esac
 "$ENGINE/deploy/attendi-tech-sync.sh" 5400 >> "$LOG_EXPORTA" 2>&1 &&
 "$ENGINE/deploy/sotto-limite.sh" 8G 400% "$ENGINE/.venv/bin/python" -m nivult.ats.esporta --attive --aziende --scadute --giorni 7 >> "$LOG_EXPORTA" 2>&1 &&
 flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock "$ENGINE/.venv/bin/python" -m nivult.api_clienti.aggiorna >> "$LOG_API_CLIENTI" 2>&1 &&
-curl -fsS http://127.0.0.1:8000/v1/demo/stats > /dev/null
+{ "$ENGINE/deploy/riscalda-api.sh" --background || true; }

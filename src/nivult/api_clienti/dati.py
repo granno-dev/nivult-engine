@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import datetime as dt
 import gzip
 import json
@@ -272,6 +273,8 @@ def apri(percorso: str | None = None) -> None:
             _con = None
         _con_mtime = None
         _percorso = percorso or os.environ.get("API_CLIENTI_DB") or PERCORSO
+    with _copertura_cache_lock:
+        _copertura_cache.clear()
 
 
 def _iso(v):
@@ -1720,7 +1723,42 @@ def _copertura(tabella: str = "copertura", cursor=None) -> dict:
     return out
 
 
+_copertura_cache: dict[tuple[str, float | None, str], dict] = {}
+_copertura_cache_lock = threading.Lock()
+_copertura_fetch_lock = threading.Lock()
+
+
 def copertura() -> dict:
+    """I fill-rate dichiarati dal manifest dell'export, con cache in RAM.
+
+    La copertura cambia solo quando il builder sostituisce il file DuckDB
+    (o cambia la modalita' di lettura aziende): la chiave e' (file, mtime,
+    mode), come per demo.technologies(). Una copia difensiva evita che un
+    chiamante muti il payload condiviso.
+    """
+    try:
+        mtime = os.path.getmtime(_percorso)
+    except OSError:
+        mtime = None
+    mode = company_source()
+    key = (_percorso, mtime, mode)
+    with _copertura_cache_lock:
+        cached = _copertura_cache.get(key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+    with _copertura_fetch_lock:
+        with _copertura_cache_lock:
+            cached = _copertura_cache.get(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+        calcolata = _copertura_calcola(mode)
+        with _copertura_cache_lock:
+            _copertura_cache.clear()
+            _copertura_cache[key] = calcolata
+        return copy.deepcopy(calcolata)
+
+
+def _copertura_calcola(mode: str) -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
     Forma: {campo: pct} per le offerte, piu' la chiave "companies" col
@@ -1734,7 +1772,6 @@ def copertura() -> dict:
     rimozione. Chiave "third_party_attributions": licenze delle fonti aperte
     di terzi presenti nell'export (voce PDL solo se l'export dichiara campi
     di provenienza PDL, licenza CC BY 4.0)."""
-    mode = company_source()
     out = _copertura()
     if mode == "shadow":
         shadow = _copertura(_shadow_table("copertura_shadow"))
