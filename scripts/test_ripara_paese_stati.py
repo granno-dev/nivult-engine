@@ -1795,21 +1795,25 @@ def test_giro13_riscrittura_dopo_annullamento_rifiutata_salvo_opzione(ats_vero, 
                         lambda *a, **k: {"problemi": [], "slot": []})
     monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
     voci = _molte(ats_vero, 12, base=0xc000)
-    o, piano = _lotti(ats_vero, tmp_path, voci, "d1")
+    o, piano = _lotti(ats_vero, tmp_path, voci, "x.piano")
+    # prova vera del piano (X.piano.prova), poi annullamento con il cursore X
+    _prova(ats_vero, tmp_path, voci, nome="x.piano", piano=piano)
+    prova = tmp_path / "x.piano.prova"
+    assert prova.exists()
     out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
                             finestra="00:00-23:00", cursore=str(tmp_path / "x"), batch=o["batch_id"])
-    assert out["completo"] is True
+    assert out["completo"] is True and not prova.exists()
     ids = [v["job_id"] for v in voci]
     def us():
         return _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
                   ids)[0][0]
     assert us() == 0
     with pytest.raises(SystemExit) as e:
-        _lotti(ats_vero, tmp_path, voci, "d1", piano)
+        _lotti(ats_vero, tmp_path, voci, "x.piano", piano)
     assert "ANNULLATE" in str(e.value) and us() == 0
     assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 0
     p, sha = piano
-    w = ripara_mod.applica_piano(ats_vero, p, sha, conferma=True, cursore=str(tmp_path / "d1"),
+    w = ripara_mod.applica_piano(ats_vero, p, sha, conferma=True, cursore=str(tmp_path / "x.piano"),
                                  lotto=10, pausa_ms=0, controlla_ambiente=False,
                                  riapplica_dopo_annullamento=True)
     assert w["batch_id"] != o["batch_id"] and w["conteggi"]["scritta"] == 12, w
@@ -1827,28 +1831,107 @@ def test_giro13_prova_cancellata_all_inizio_di_conferma(ats_vero, tmp_path, monk
                         lambda *a, **k: {"problemi": [], "slot": []})
     monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
     voci = _molte(ats_vero, 12, base=0xd000)
-    piano = _scrivi_piano(tmp_path, voci, nome="e.gz")
-    _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
-    pr = tmp_path / "e.prova"
+    piano = _scrivi_piano(tmp_path, voci, nome="e.piano.gz")
+    _prova(ats_vero, tmp_path, voci, nome="e.piano", piano=piano)
+    pr = tmp_path / "e.piano.prova"
     assert pr.exists()
     def boom(*a, **k):
         raise RuntimeError("interrotta")
     vera = ripara_mod.applica_riga_piano
     monkeypatch.setattr(ripara_mod, "applica_riga_piano", boom)
     with pytest.raises(RuntimeError):
-        _lotti(ats_vero, tmp_path, voci, "e", piano)
+        _lotti(ats_vero, tmp_path, voci, "e.piano", piano)
     assert not pr.exists()                      # scrittura interrotta: prova da rifare
-    o = _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
+    o = _prova(ats_vero, tmp_path, voci, nome="e.piano", piano=piano)
     assert o["conteggi"] == {"da_scrivere": 12}, o
     monkeypatch.setattr(ripara_mod, "applica_riga_piano", vera)
-    w, _ = _lotti(ats_vero, tmp_path, voci, "e", piano)
+    w, _ = _lotti(ats_vero, tmp_path, voci, "e.piano", piano)
     assert w["batch_id"]
     # annullamento interrotto: la prova e' stata cancellata all'inizio
-    _prova(ats_vero, tmp_path, voci, nome="e", piano=piano)
-    pa = tmp_path / "x.piano.prova"
-    pa.write_text("{}")
+    _prova(ats_vero, tmp_path, voci, nome="e.piano", piano=piano)
+    pa = tmp_path / "e.piano.prova"
+    assert pa.exists()                          # prova vera, non un file finto
     monkeypatch.setattr(ripara_mod, "_annulla", boom)
     with pytest.raises(RuntimeError):
         ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
-                          finestra="00:00-23:00", cursore=str(tmp_path / "x"), batch=w["batch_id"])
+                          finestra="00:00-23:00", cursore=str(tmp_path / "e"), batch=w["batch_id"])
     assert not pa.exists()
+
+
+def _interrompi_dopo(monkeypatch, n):
+    vera = ripara_mod.applica_riga_piano
+    k = {"n": 0}
+
+    def f(*a, **kw):
+        k["n"] += 1
+        if k["n"] > n:
+            raise RuntimeError("interrotta")
+        return vera(*a, **kw)
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", f)
+    return vera
+
+
+def _ambiente(monkeypatch):
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+
+
+def test_giro14_scrittura_interrotta_annullata_si_rifiuta_salvo_opzione(ats_vero, tmp_path, monkeypatch):
+    _ambiente(monkeypatch)
+    voci = _molte(ats_vero, 25, base=0xe000)
+    piano = _scrivi_piano(tmp_path, voci, nome="i.piano.gz")
+    vera = _interrompi_dopo(monkeypatch, 12)          # un lotto da 10 committato, il secondo no
+    with pytest.raises(RuntimeError):
+        _lotti(ats_vero, tmp_path, voci, "i.piano", piano)
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", vera)
+    cur = ripara_mod._leggi_cursore_piano(str(tmp_path / "i.piano"), piano[1])
+    assert 0 < cur["indice"] < 25 and cur["batch_id"]       # cursore NON a fine piano
+    ids = [v["job_id"] for v in voci]
+
+    def us():
+        return _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
+                  ids)[0][0]
+    assert us() == 10
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0, finestra="00:00-23:00",
+                            cursore=str(tmp_path / "i"), batch=cur["batch_id"])
+    assert out["completo"] is True and us() == 0
+    with pytest.raises(SystemExit) as e:
+        _lotti(ats_vero, tmp_path, voci, "i.piano", piano)
+    assert "ANNULLATE" in str(e.value) and us() == 0           # zero righe toccate
+    w = ripara_mod.applica_piano(ats_vero, piano[0], piano[1], conferma=True,
+                                 cursore=str(tmp_path / "i.piano"), lotto=10, pausa_ms=0,
+                                 controlla_ambiente=False, riapplica_dopo_annullamento=True)
+    assert w["batch_id"] != cur["batch_id"] and w["conteggi"]["scritta"] == 25, w
+    assert us() == 25
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0, finestra="00:00-23:00",
+                            cursore=str(tmp_path / "i"), batch=w["batch_id"])
+    assert out["completo"] is True and us() == 0
+
+
+def test_giro14_saltate_cumulate_fra_i_giri_e_atteso_solo_a_giro_completo(ats_vero, tmp_path, monkeypatch):
+    _ambiente(monkeypatch)
+    voci = _molte(ats_vero, 25, base=0xf000)
+    # due righe del primo lotto: il vivo non e' piu' quello del piano
+    _q(ats_vero, "UPDATE ats_jobs SET country = 'FR' WHERE id = ANY(%s::uuid[]) RETURNING id",
+       [voci[1]["job_id"], voci[2]["job_id"]])
+    piano = _scrivi_piano(tmp_path, voci, nome="g.piano.gz")
+    vera = _interrompi_dopo(monkeypatch, 12)
+    with pytest.raises(RuntimeError):
+        _lotti(ats_vero, tmp_path, voci, "g.piano", piano)
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", vera)
+    cur = ripara_mod._leggi_cursore_piano(str(tmp_path / "g.piano"), piano[1])
+    assert cur["saltate"] == 2
+    # giro ripreso ma interrotto dalla finestra: niente atteso gia_applicata
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: False)
+    o, _ = _lotti(ats_vero, tmp_path, voci, "g.piano", piano)
+    assert o["completo"] is False and "NON COMPLETO" in o["prossimo_passo"]
+    assert "gia_applicata =" not in o["prossimo_passo"], o
+    # giro ripreso e completo: atteso = 25 - 2 saltate del primo giro
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    o, _ = _lotti(ats_vero, tmp_path, voci, "g.piano", piano)
+    assert o["completo"] is True and "gia_applicata = 23" in o["prossimo_passo"], o
+    pr = _prova(ats_vero, tmp_path, voci, nome="g.piano", piano=piano)
+    assert pr["conteggi"].get("gia_applicata") == 23 and "da_scrivere" not in pr["conteggi"], pr
+

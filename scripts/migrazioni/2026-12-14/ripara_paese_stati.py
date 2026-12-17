@@ -1628,7 +1628,11 @@ def _annulla_lotto(conn, ids: list[str], st: Counter, batch: str | None) -> list
                    AND (%s::uuid IS NULL OR batch_id = %s::uuid)
             """, (ok, batch, batch))
         if assenti:
-            # job spariti da ats_jobs: nulla da ripristinare, l'audit si chiude
+            # job spariti da ats_jobs: nulla da ripristinare, l'audit si chiude.
+            # Anche il dettaglio e' sparito con loro: offerte_dettagli.job_id e'
+            # PRIMARY KEY REFERENCES ats_jobs(id) ON DELETE CASCADE
+            # (migrations/0117_ats_runtime_consolidation.sql:1440), quindi non
+            # resta un dettaglio orfano da ripristinare dai prev_*.
             conn.execute(f"""
                 UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
                  WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
@@ -1962,9 +1966,7 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
         # la prova di prima non vale piu' appena si scrive (anche se si interrompe)
         Path(str(cursore) + ".prova").unlink(missing_ok=True)
     cur = _leggi_cursore_piano(cursore, sha) if conferma else {"indice": 0, "ritenta": []}
-    rilettura = False
     if conferma and cur.get("indice", 0) >= len(voci) and voci:
-        rilettura = True
         # cursore a fine piano: dopo un crash di Postgres (synchronous_commit off)
         # puo' esserci scritto meno di quanto dica il cursore. Si riscorre tutto:
         # le gia' applicate si contano `gia_applicata` senza toccarle.
@@ -1972,6 +1974,7 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                     "(le gia' applicate non si toccano)")
         cur["indice"] = 0
         cur["ritenta"] = []
+        cur["saltate"] = 0
     per_id = {v["job_id"]: v for v in voci}
     if controlla_ambiente and conferma and processi_bloccanti():
         raise SystemExit(f"Job in corso, riparazione rifiutata: {processi_bloccanti()}")
@@ -1996,7 +1999,9 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
             return _prova_piano(conn, voci, sha, resolver.version, cursore, lotto, t0,
                                 ricomincia=ricomincia_prova)
 
-        if rilettura and cur.get("batch_id"):
+        if cur.get("batch_id"):
+            # SEMPRE, non solo a cursore completo: una scrittura interrotta e poi
+            # annullata lascia nel cursore un batch con righe annullate
             annullate = conn.execute(
                 f"SELECT count(*) FROM {TABELLA_AUDIT} WHERE batch_id = %s::uuid "
                 "AND rolled_back_at IS NOT NULL", (cur["batch_id"],)).fetchone()[0]
@@ -2007,7 +2012,11 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                         "ANNULLATE: il piano non si riapplica per sbaglio. Per riscriverlo "
                         "apposta usare --riapplica-dopo-annullamento (nuovo batch).")
                 batch_id = str(uuid.uuid4())
-                log.warning("Riapplico dopo annullamento: nuovo batch %s", batch_id)
+                cur["indice"] = 0
+                cur["ritenta"] = []
+                cur["saltate"] = 0
+                log.warning("Riapplico dopo annullamento: nuovo batch %s, piano da capo",
+                            batch_id)
         cur["batch_id"] = batch_id
         file_storico = str(cursore) + ".storico-audit.jsonl"
         _scrivi_cursore_piano(cursore, cur)      # il batch e' nel cursore da subito
@@ -2044,6 +2053,8 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                         st_t[esito] += 1
                     _scrivi_storico_durevole(file_storico, sto_t)   # prima del commit
                 st.update(st_t)          # solo dopo il commit
+                cur["saltate"] = cur.get("saltate", 0) + sum(
+                    n for k, n in st_t.items() if k.startswith("saltata"))
                 rinviate.extend(ritardate)
                 if prima_passata:
                     # l'indice avanza solo per le righe di `voci`, non per quelle
@@ -2072,12 +2083,19 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
              batch_id, batch_id)
     # la prova di prima non vale piu': il vivo e' cambiato (e se ne parte una nuova)
     Path(str(cursore) + ".prova").unlink(missing_ok=True)
-    saltate = sum(n for k, n in st.items() if k.startswith("saltata"))
-    attesa = len(voci) - saltate
-    prossimo = ("PROSSIMO PASSO: ripetere il comando SENZA --conferma (prova in sola lettura) "
-                f"e verificare che da_scrivere = 0 e gia_applicata = {attesa} "
-                f"(righe del piano {len(voci)} meno {saltate} saltate contate; "
-                f"scritte in questo giro: {st['scritta']}); se da_scrivere > 0 ripartire.")
+    completo_giro = bool(completo and not rinviate)
+    if completo_giro:
+        saltate = cur.get("saltate", 0)       # cumulate fra i giri ripresi
+        attesa = len(voci) - saltate
+        prossimo = ("PROSSIMO PASSO: ripetere il comando SENZA --conferma (prova in sola lettura) "
+                    f"e verificare che da_scrivere = 0 e gia_applicata = {attesa} "
+                    f"(righe del piano {len(voci)} meno {saltate} saltate contate "
+                    f"in tutti i giri; scritte in questo giro: {st['scritta']}); "
+                    "se da_scrivere > 0 ripartire.")
+    else:
+        prossimo = ("GIRO NON COMPLETO (finestra chiusa o righe rinviate): nessun atteso "
+                    "gia_applicata da verificare. Riprendere ripetendo lo stesso comando "
+                    "--conferma con lo stesso --cursore; la prova si fa solo a giro completo.")
     log.info(prossimo)
     return {"modalita": "piano_conferma", "batch_id": batch_id, "conteggi": dict(st),
             "righe": len(voci), "passate_ritenta": passate,
