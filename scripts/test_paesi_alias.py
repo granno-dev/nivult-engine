@@ -1,4 +1,6 @@
 """Alias dei nomi di paese: stringa intera, mai prefissi (nessun DB)."""
+from pathlib import Path
+
 import pytest
 
 from nivult.ats import geonames
@@ -16,6 +18,15 @@ POSITIVI = {
     "ZA": ["South Africa"], "NZ": ["New Zealand"], "CH": ["Schweiz", "Suisse", "Svizzera"],
     "AT": ["Österreich"], "ES": ["España"], "PL": ["Polska"], "SE": ["Sverige"],
 }
+richiede_snapshot = pytest.mark.skipif(
+    not Path(SNAPSHOT).exists(), reason="snapshot GeoNames assente")
+
+
+def _controllo_positivo():
+    # uno skip silenzioso non deve sembrare un verde: lo snapshot risolve davvero
+    assert paese_da_localita("Munich, DE") == "DE"
+
+
 CASI = [(n, iso) for iso, nomi in POSITIVI.items() for n in nomi]
 
 
@@ -116,29 +127,48 @@ SIGLE = {
     "Charlotte, NC": "US", "Barcelona, ES": "ES", "Vitória, ES, BR": "BR",
     "Toronto, ON, CA": "CA", "Chennai, TN, IN 600113": "IN", "Riyadh, SA": "SA",
     "Malmö, SE": "SE", "Saint Helier Jersey": "JE", "Vatican City": "VA",
+    # giro 3: sedi multiple con un altro paese, CAP/CEP non USA, sigla+CAP ISO
+    "Tel Aviv, IL / New York, NY": "IL", "Bengaluru, IN / San Jose, CA": "IN",
+    "Munich, DE / Boston, MA": "DE",
+    "Florianópolis, SC 88010-000": "BR", "Florianópolis, SC 88010-000, BR": "BR",
+    "Milano, MI 20121": "IT", "Modena MO 41121": "IT", "Varese VA 21100": "IT",
+    "Cagliari CA 09124": "IT",
+    "2301 Windsor Ct. Addison, IL 60101": "US", "Sacramento, CA 95825": "US",
+    "CA 92395, CA": "US", "Boston, Ma 01801": "US", "Paris TX 75460": "US",
+    "Walldorf, DE 69190": "DE", "Berlin, DE 10115": "DE",
+    "Zion, IL": "US", "München, DE": "DE", "Ontario, CA": "US",
+    "Vancouver, CA": "CA", "Victoria, CA": "CA", "Hamilton, CA": "CA", "Waterloo, CA": "CA",
+    "Chennai, TN, IN": "IN", "IN, TN, Chennai": "IN", "TN, Chennai, IN": "IN",
 }
+# sigla + CAP non USA senza prova del paese: vuoto, mai US
+VUOTI = ["Como CO 22100", "Trento TN 38122", "Belém, PA 66000-000"]
 # caso davvero ambiguo: citta' omonima di una USA molto piu' grande, resta vuoto
 AMBIGUI = ["Brooks, CA", "Montrose, CA", "Bridgeport, CA"]
 
 
 @pytest.mark.parametrize("localita,iso", list(SIGLE.items()))
+@richiede_snapshot
 def test_sigle_snapshot(localita, iso):
     geonames.configura_snapshot(SNAPSHOT)
     try:
+        _controllo_positivo()
         assert paese_da_localita(localita) == iso
     finally:
         geonames.configura_snapshot(None)
 
 
-@pytest.mark.parametrize("localita", AMBIGUI)
+@pytest.mark.parametrize("localita", AMBIGUI + VUOTI)
+@richiede_snapshot
 def test_sigla_ambigua_non_diventa_paese_piccolo(localita):
     geonames.configura_snapshot(SNAPSHOT)
     try:
+        _controllo_positivo()
         assert paese_da_localita(localita) is None
     finally:
         geonames.configura_snapshot(None)
 
 
+@richiede_snapshot
 def test_indirizzo_senza_paese_non_diventa_isola():
     geonames.configura_snapshot(SNAPSHOT)
     try:
@@ -158,3 +188,27 @@ def test_fail_closed_snapshot_mancante(tmp_path):
         assert iso_da_nome_paese("Nederland") is None
     finally:
         geonames.configura_snapshot(None)
+
+
+@richiede_snapshot
+def test_paese_fonte_blocca_correzione_us():
+    from nivult.ats.normalizzazione import geografia_pubblica
+    geonames.configura_snapshot(SNAPSHOT)
+    try:
+        _controllo_positivo()
+        loc = "Walldorf DE 69190"
+        assert geografia_pubblica(loc, "DE", None, None)["country"] == "DE"
+        assert geografia_pubblica(loc, "DE", None, "Walldorf")["country"] == "DE"
+        # paese dichiarato US o assente: la correzione vale, con o senza city
+        us = "Bensenville IL 60106"
+        assert geografia_pubblica(us, None, None, None)["country"] == "US"
+        assert geografia_pubblica(us, None, None, "Bensenville")["country"] == "US"
+        assert geografia_pubblica(us, "US", None, None)["country"] == "US"
+    finally:
+        geonames.configura_snapshot(None)
+
+
+@pytest.mark.parametrize("nome,atteso", [("Franca", None), ("San Marino", None),
+                                         ("Montenegro", None), ("França", "FR")])
+def test_alias_citta_omonime(nome, atteso):
+    assert iso_da_nome_intero(nome) == atteso

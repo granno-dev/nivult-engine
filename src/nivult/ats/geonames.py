@@ -320,9 +320,46 @@ _CARD_DOPO_STRADA = re.compile(rf"\b({_STRADA})\.?\s+{_CARD}\b\.?", re.IGNORECAS
 _CARD_INIZIO = re.compile(rf"^\s*{_CARD}\s+(?=\S*[^\W\d_])", re.IGNORECASE)
 # indirizzo stradale (numero civico ... tipo di strada [punto cardinale]): non e' una localita'
 _INDIRIZZO = re.compile(rf"^\s*\d\S*\s.*\b{_STRADA}\.?(?:\s+{_CARD}\.?)?\s*$", re.IGNORECASE)
-_CAP_FINALE = re.compile(r"\s+\d{5}(?:-\d{4})?\s*$")
+_CAP_FINALE = re.compile(r"\s+\d{5}(?:-\d{3,4})?\s*$")  # ZIP USA o CEP brasiliano
 # la citta' deve battere l'altra lettura di almeno questo fattore
 SOGLIA_POPOLAZIONE_SIGLA = 10
+# «Vancouver, CA»: la citta' manca nello stato nominato, ma lo snapshot non ha
+# i piccoli centri USA (Brooks, Montrose CA): l'assenza prova solo per una
+# citta' grande e piu' grande di ogni omonima USA
+POP_MINIMA_SIGLA = 50_000
+# prime tre cifre dello ZIP per stato (USPS): un CAP italiano o un CEP
+# brasiliano dopo una sigla omonima («Como CO 22100») non e' di quello stato
+_ZIP3 = {
+    "AL": "350-369", "AK": "995-999", "AZ": "850-865", "AR": "716-729,755", "CA": "900-961",
+    "CO": "800-816", "CT": "060-069", "DE": "197-199", "DC": "200-205,569",
+    "FL": "320-349", "GA": "300-319,398-399", "HI": "967-968", "ID": "832-838",
+    "IL": "600-629", "IN": "460-479", "IA": "500-528", "KS": "660-679", "KY": "400-427",
+    "LA": "700-714", "ME": "039-049", "MD": "206-219", "MA": "010-027,055", "MI": "480-499",
+    "MN": "550-567", "MS": "386-397", "MO": "630-658", "MT": "590-599", "NE": "680-693",
+    "NV": "889-898", "NH": "030-038", "NJ": "070-089", "NM": "870-884", "NY": "005,100-149",
+    "NC": "270-289", "ND": "580-588", "OH": "430-459", "OK": "730-749", "OR": "970-979",
+    "PA": "150-196", "RI": "028-029", "SC": "290-299", "SD": "570-577", "TN": "370-385",
+    "TX": "750-799,885", "UT": "840-847", "VT": "050-059", "VA": "201,220-246",
+    "WA": "980-994", "WV": "247-268", "WI": "530-549", "WY": "820-831",
+}
+
+
+def _zip_dello_stato(stato: str, cap: str) -> bool:
+    """True se le prime tre cifre del CAP cadono negli intervalli dello stato
+    (stati fuori tabella: nessun controllo)."""
+    intervalli = _ZIP3.get(stato)
+    if intervalli is None:
+        return True
+    tre = int(cap[:3])
+    for pezzo in intervalli.split(","):
+        a, _, b = pezzo.partition("-")
+        if int(a) <= tre <= int(b or a):
+            return True
+    return False
+
+
+# senza cifre, «columbia», «/» o «|» nessuna correzione USA puo' scattare
+_FILTRO_US = re.compile(r"[\d/|]|columbia", re.IGNORECASE)
 _SPECIALI_PAESI = {
     "uk": "GB", "u k": "GB", "el": "GR", "usa": "US", "u s": "US",
     "u s a": "US", "uae": "AE", "u a e": "AE",
@@ -337,6 +374,8 @@ class GeoNamesResolver:
         self._conn: sqlite3.Connection | None = None
         self._errore = False
         self._us_cache: tuple[dict, re.Pattern] | None = None
+        self._principale: dict[tuple, bool] = {}
+        self._cache: dict[tuple, GeoResult | None] = {}
 
     @property
     def version(self) -> str:
@@ -509,14 +548,23 @@ class GeoNamesResolver:
         chiave = _chiave(_PREFISSO.sub("", testo).strip())
         if not chiave:
             return None
-        sql = """SELECT MAX(l.popolazione) FROM nomi n JOIN luoghi l USING (geonameid)
+        sql = """SELECT l.popolazione, l.nome FROM nomi n JOIN luoghi l USING (geonameid)
                  WHERE n.nome_chiave=? AND l.tipo='city' AND l.country=?"""
         args: list[object] = [chiave, country]
         if admin1 is not None:
             sql += " AND l.admin1=?"
             args.append(admin1)
-        riga = self._connection().execute(sql, args).fetchone()
-        return None if riga is None or riga[0] is None else int(riga[0])
+        righe = self._connection().execute(sql, args).fetchall()
+        if not righe:
+            return None
+        self._principale[(chiave, country, admin1)] = any(
+            _chiave(r[1]) == chiave for r in righe)
+        return max(int(r[0] or 0) for r in righe)
+
+    def _e_principale(self, testo: str, country: str, admin1: str | None = None) -> bool:
+        """Dopo _pop_citta: la parte combacia col nome principale, non con un alias."""
+        return self._principale.get(
+            (_chiave(_PREFISSO.sub("", testo).strip()), country, admin1), False)
 
     def _sigla_e_paese(self, parte: str, paese: str, parti: list[str]
                        ) -> tuple[bool | None, sqlite3.Row | None]:
@@ -531,7 +579,8 @@ class GeoNamesResolver:
                 continue
             # «Vitória, ES, BR»: un'altra parte e' il paese della suddivisione
             esplicito = self._paese(altra)
-            if esplicito is not None:
+            # un'altra sigla a sua volta ambigua («Chennai, TN, IN») non e' prova
+            if esplicito is not None and not (len(altra) == 2 and self._stati(altra)):
                 della_sigla = [st for st in stati if st["country"] == esplicito["country"]]
                 if len(della_sigla) == 1:
                     return False, della_sigla[0]
@@ -541,28 +590,37 @@ class GeoNamesResolver:
             if altra is parte:
                 continue
             pc = self._pop_citta(altra, paese)
-            ps, scelto, doppio = None, None, False
+            ps, scelto, doppio, princ_s = None, None, False, False
             for st in stati:
                 p = self._pop_citta(altra, st["country"], st["admin1"])
                 if p is None:
                     continue
                 if ps is None or p > ps:
                     ps, scelto, doppio = p, st, False
+                    princ_s = self._e_principale(altra, st["country"], st["admin1"])
                 elif p == ps:
                     doppio = True
             if pc is None and ps is None:
                 continue
             stato = None if doppio else scelto
-            # omonima di una citta' USA molto piu' grande (Brooks, CA): ambiguo
-            pus = (self._pop_citta(altra, "US")
-                   if pc is not None and any(st["country"] == "US" for st in stati) else None)
-            paese_ok = pus is None or pc >= SOGLIA_POPOLAZIONE_SIGLA * pus
-            if ps is None:
-                return (True, None) if paese_ok else (None, None)
             if pc is None:
                 return False, stato
+            pus = (self._pop_citta(altra, "US")
+                   if any(st["country"] == "US" for st in stati) else None)
+            if ps is None:
+                # la citta' non esiste nello stato nominato: «Vancouver, CA»
+                if pus is None or (pc >= POP_MINIMA_SIGLA and pc > pus):
+                    return True, None
+                return None, None
+            princ_c = self._e_principale(altra, paese)
+            if princ_c != princ_s:
+                # nome principale contro alias («Zion, IL»): vince il principale
+                return (True, None) if princ_c else (False, stato)
             if pc >= SOGLIA_POPOLAZIONE_SIGLA * max(ps, 1):
-                return (True, None) if paese_ok else (None, None)
+                # omonima di una citta' USA molto piu' grande (Bridgeport, CA)
+                if pus is None or pc >= SOGLIA_POPOLAZIONE_SIGLA * pus:
+                    return True, None
+                return None, None
             if ps >= SOGLIA_POPOLAZIONE_SIGLA * max(pc, 1):
                 return False, stato
             return None, None
@@ -591,14 +649,20 @@ class GeoNamesResolver:
             nomi = sorted((r["nome"] for r in righe), key=len, reverse=True)
             alt = "|".join([f"(?i:{'|'.join(re.escape(n) for n in nomi)})",
                             "|".join(sorted(codici, key=len, reverse=True))])
-            rx = re.compile(rf"(?<![A-Za-z])({alt})\s+(\d{{5}})(?:-\d{{4}})?(?!\d)")
+            rx = re.compile(rf"(?<![A-Za-z])({alt})\s+(\d{{5}}(?:-\d{{3,4}})?)(?![-\d])")
             self._us_cache = (codici, rx)
         return self._us_cache
 
     def _altro_paese_esteso(self, testo: str) -> bool:
         """True se una parte nomina per esteso un paese diverso dagli USA."""
+        codici = self._us()[0]
         for p in re.split(r"[,/|]+", testo):
             p = _CAP_FINALE.sub("", p).strip()
+            if len(p) == 2 and p.isupper() and p not in codici:
+                riga = self._paese(p)
+                if riga is not None and riga["country"] != "US":
+                    return True  # «..., SC 88010-000, BR»
+                continue
             if len(p) <= 3 or self._stati(p, "US"):
                 continue
             riga = self._paese(p)
@@ -607,27 +671,54 @@ class GeoNamesResolver:
         return False
 
     def _correzione_us(self, testo: str, base: GeoResult | None) -> GeoResult | None:
-        """Correzioni USA su un risultato non-USA: stato/nome + CAP a 5 cifre,
-        «District of Columbia», sedi multiple tutte USA. None = nessuna correzione."""
+        """Correzioni USA: stato/nome + CAP a 5 cifre, «District of Columbia»,
+        sedi multiple. None = nessuna correzione (resta `base`)."""
+        if not _FILTRO_US.search(testo):
+            return None
         codici, rx = self._us()
         if self._altro_paese_esteso(testo):
             return None
+        gia_us = base is not None and base.country == "US"
+        respinta: str | None = None
         for m in rx.finditer(testo):
             etichetta = m.group(1)
-            if etichetta in codici:
-                riga = codici[etichetta]
-            else:
-                riga = next((r for r in codici.values()
-                             if r["nome"].lower() == etichetta.lower()), None)
+            riga = codici.get(etichetta) or next(
+                (r for r in codici.values() if r["nome"].lower() == etichetta.lower()), None)
             if riga is None:
                 continue
-            if etichetta in codici and self._paese(etichetta) is not None:
-                # sigla anche paese ISO: se la citta' che precede e' del paese e non dello stato, resta
-                citta = re.split(r"[,/|]", testo[:m.start()])[-1].strip()
-                pc = self._pop_citta(citta, etichetta) if citta else None
-                if pc is not None and self._pop_citta(citta, "US", etichetta) is None:
-                    continue
-            return self._state_result(riga)
+            frammenti = [f.strip() for f in re.split(r"[,/|]", testo[:m.start()])]
+            citta = next((f for f in reversed(frammenti) if f), "")
+            # la citta' prima della sigla esiste in quello stato, oppure non
+            # esiste altrove; e il CAP e' davvero di quello stato
+            nello_stato = bool(citta) and self._pop_citta(citta, "US", riga["admin1"]) is not None
+            altrove = False
+            if citta and not nello_stato:
+                # pesa di piu' fuori dagli USA che in qualunque stato USA
+                fuori, dentro = self._connection().execute(
+                    """SELECT MAX(CASE WHEN l.country<>'US' THEN l.popolazione END),
+                              MAX(CASE WHEN l.country='US' THEN l.popolazione END)
+                       FROM nomi n JOIN luoghi l USING (geonameid)
+                       WHERE n.nome_chiave=? AND l.tipo='city'""", (_chiave(citta),)).fetchone()
+                altrove = fuori is not None and (dentro is None or fuori > dentro)
+            cap = m.group(2)
+            # «SC 88010-000» e' un CEP brasiliano, mai uno ZIP
+            zip_ok = not re.fullmatch(r"\d{5}-\d{3}", cap) and _zip_dello_stato(riga["admin1"], cap)
+            if zip_ok and not altrove:
+                return None if gia_us else self._state_result(riga)
+            if respinta is None:
+                respinta = (citta, etichetta)
+        if respinta is not None:
+            # «Milano, MI 20121», «Walldorf, DE 69190»: decide la citta' da sola,
+            # o la sigla letta come paese («Berlin, DE»); altrimenti vuoto
+            citta, etichetta = respinta
+            for prova in ([citta, f"{citta}, {etichetta}"] if citta else []):
+                sola = self._resolve_base(prova)
+                if (sola is not None and sola.status == "resolved" and sola.country != "US"
+                        and (sola.city or prova != citta)):
+                    return None if base == sola else sola
+            return self._unresolved()
+        if gia_us:
+            return None
         if any(re.sub(r"\s+", " ", p).strip().lower() == "district of columbia"
                for p in re.split(r"[,/|]+", testo)):
             return self._state_result(codici["DC"])
@@ -637,17 +728,39 @@ class GeoNamesResolver:
             for i, sede in enumerate(sedi):
                 altre = esiti[:i] + esiti[i + 1:]
                 m = re.search(r",\s*([A-Z]{2})\s*$", sede)
+                sola = esiti[i]
+                # la sede da sola gia' risolta in un altro paese da una citta'
+                # vera («Tel Aviv, IL») non diventa uno stato USA
+                if sola is not None and sola.status == "resolved" and sola.country != "US":
+                    continue
                 if (m and m.group(1) in codici and all(
                         e is not None and e.country == "US" for e in altre)):
                     return self._state_result(codici[m.group(1)])
         return None
 
     def resolve(self, location: str | None = None, *, country: str | None = None,
-                state: str | None = None, city: str | None = None) -> GeoResult | None:
+                state: str | None = None, city: str | None = None,
+                paese_fonte: str | None = None) -> GeoResult | None:
+        """`paese_fonte`: paese dichiarato dalla fonte, solo come prova; se e'
+        valido e non USA la correzione USA non si applica."""
+        chiave = (location, country, state, city, paese_fonte)
+        if chiave in self._cache:
+            return self._cache[chiave]
+        esito = self._resolve(location, country=country, state=state, city=city,
+                              paese_fonte=paese_fonte)
+        if not self._errore:
+            if len(self._cache) >= 200_000:
+                self._cache.clear()
+            self._cache[chiave] = esito
+        return esito
+
+    def _resolve(self, location, *, country, state, city, paese_fonte) -> GeoResult | None:
         base = self._resolve_base(location, country=country, state=state, city=city)
-        if (location and not (country or state or city)
-                and (base is None or base.country != "US")):
+        if location and not (country or state):
             try:
+                fonte = self._paese(paese_fonte) if paese_fonte else None
+                if fonte is not None and fonte["country"] != "US":
+                    return base
                 corretto = self._correzione_us(_REMOTE.sub(" ", str(location)), base)
             except (OSError, sqlite3.Error):
                 corretto = None
@@ -826,11 +939,13 @@ def resolver_globale() -> GeoNamesResolver | None:
 
 
 def risolvi(localita: str | None = None, *, country: str | None = None,
-            state: str | None = None, city: str | None = None) -> GeoResult | None:
+            state: str | None = None, city: str | None = None,
+            paese_fonte: str | None = None) -> GeoResult | None:
     resolver = resolver_globale()
     if resolver is None:
         return None
-    return resolver.resolve(localita, country=country, state=state, city=city)
+    return resolver.resolve(localita, country=country, state=state, city=city,
+                            paese_fonte=paese_fonte)
 
 
 def risolvi_paese(nome: str | None) -> GeoResult | None:

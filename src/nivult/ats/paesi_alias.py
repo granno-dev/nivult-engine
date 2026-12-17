@@ -119,6 +119,8 @@ ALIAS_PER_ISO: dict[str, tuple[str, ...]] = {
 _ESCLUSI = frozenset({
     "georgia", "jersey", "jordan", "lebanon", "peru", "panama", "panama city",
     "guinea", "congo", "dominica", "mexico", "macedonia",
+    # Franca (BR), San Marino (CA), Montenegro (BR/CO): citta' omonime
+    "franca", "san marino", "montenegro",
 })
 
 _PUNTEGGIATURA = re.compile(r"[^\w]+")
@@ -150,4 +152,7 @@ ALIAS: dict[str, str] = _costruisci()
 
 def iso_da_nome_intero(nome: str | None) -> str | None:
     """ISO2 se l'INTERA stringa e' il nome di un paese noto, altrimenti None."""
-    return ALIAS.get(normalizza(nome))
+    n = normalizza(nome)
+    if n == "franca" and "\u00e7" in str(nome).casefold():
+        return "FR"  # «França» con la cediglia e' la Francia, «Franca» la citta'
+    return ALIAS.get(n)
