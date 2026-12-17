@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import namedtuple
@@ -816,3 +817,364 @@ def test_script_parita_rollback_esattamente_una_volta_su_timeout(banco, monkeypa
     assert "limite massimo di durata superato" in capsys.readouterr().err
     assert eventi.count("ROLLBACK") == 1
     assert eventi.index("ROLLBACK") > eventi.index(">>> fine attive")
+
+
+def _invecchia(percorso: Path, ore: float = 25) -> None:
+    t = time.time() - ore * 3600
+    if percorso.is_dir() and not percorso.is_symlink():
+        for figlio in sorted(percorso.iterdir()):
+            _invecchia(figlio, ore)
+    os.utime(percorso, (t, t), follow_symlinks=False)
+
+
+def _owner_processo_morto() -> dict:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    avvio = esporta._avvio_processo(proc.pid)
+    proc.wait(timeout=10)
+    assert esporta._avvio_processo(proc.pid) is None
+    return {"pid": proc.pid, "avvio": avvio, "host": esporta.socket.gethostname()}
+
+
+def _owner_processo_vivo(pid: int | None = None) -> dict:
+    pid = os.getpid() if pid is None else pid
+    avvio = esporta._avvio_processo(pid)
+    assert avvio is not None and avvio > 0
+    return {"pid": pid, "avvio": avvio, "host": esporta.socket.gethostname()}
+
+
+def _scrivi_owner(staging: Path, owner: dict) -> None:
+    (staging / esporta.OWNER_STAGING).write_text(json.dumps(owner))
+
+
+def _lock_tmp(monkeypatch, tmp_path) -> int:
+    monkeypatch.setattr(esporta, "LOCK_PATH", str(tmp_path / "nivult-export.lock"))
+    fd = esporta._acquisisci_lock()
+    assert fd is not None
+    return fd
+
+
+def test_pulizia_resti_orfani_dopo_kill9(monkeypatch, tmp_path):
+    # kill -9 del padre: staging con owner di processo morto e nessun file
+    # modificato da >=24h, piu' .part-*.gz e .tmp vecchi di >=24h, a lock reale
+    # tenuto da noi, vengono rimossi; giovani, legittimi e flusso mai toccati.
+    cartella = tmp_path / "exports"
+    staging_orfana = cartella / ".staging-20261217-deadbeef"
+    staging_orfana.mkdir(parents=True)
+    _scrivi_owner(staging_orfana, _owner_processo_morto())
+    (staging_orfana / "offerte-attive-2026-12-17-x.jsonl.gz.part-000.gz").write_bytes(b"x")
+    _invecchia(staging_orfana)
+    parte_vecchia = cartella / "offerte-attive-2026-12-17-x.jsonl.gz.part-001.gz"
+    tmp_vecchio = cartella / "offerte-attive-ultimo.jsonl.gz.tmp"
+    parte_vecchia.write_bytes(b"x")
+    tmp_vecchio.write_bytes(b"x")
+    _invecchia(parte_vecchia)
+    _invecchia(tmp_vecchio)
+    parte_giovane = cartella / "offerte-attive-2026-12-17-y.jsonl.gz.part-002.gz"
+    tmp_giovane = cartella / "aziende-segnali-ultimo.jsonl.gz.tmp"
+    parte_giovane.write_bytes(b"x")
+    tmp_giovane.write_bytes(b"x")
+    legit = cartella / "offerte-attive-2026-12-17-vivo.jsonl.gz"
+    legit.write_bytes(b"vivo")
+    (cartella / "manifest-ultimo.json").write_text("{}")
+    flusso = cartella / "flusso"
+    flusso.mkdir()
+    tmp_flusso = flusso / "novita-20261217-051500.jsonl.gz.tmp"
+    tmp_flusso.write_bytes(b"x")
+    _invecchia(tmp_flusso)
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    fd = _lock_tmp(monkeypatch, tmp_path)
+    try:
+        esporta._pulisce_resti_orfani(fd)
+    finally:
+        os.close(fd)
+    assert not staging_orfana.exists()
+    assert not parte_vecchia.exists()
+    assert not tmp_vecchio.exists()
+    assert parte_giovane.exists() and tmp_giovane.exists()
+    assert legit.exists() and (cartella / "manifest-ultimo.json").exists()
+    assert tmp_flusso.exists()
+
+
+def test_pulizia_senza_lock_reale_tenuto_non_cancella_nulla(monkeypatch, tmp_path):
+    cartella = tmp_path / "exports"
+    staging = cartella / ".staging-morta"
+    staging.mkdir(parents=True)
+    _scrivi_owner(staging, _owner_processo_morto())
+    _invecchia(staging)
+    vecchio = cartella / "offerte-attive-ultimo.jsonl.gz.tmp"
+    vecchio.write_bytes(b"x")
+    _invecchia(vecchio)
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    monkeypatch.setattr(esporta, "LOCK_PATH", str(tmp_path / "nivult-export.lock"))
+
+    esporta._pulisce_resti_orfani()  # nessun fd
+    esporta._pulisce_resti_orfani(-1)
+    assert staging.exists() and vecchio.exists()
+
+    fd = esporta._acquisisci_lock()
+    os.close(fd)
+    esporta._pulisce_resti_orfani(fd)  # lock gia' rilasciato
+    assert staging.exists() and vecchio.exists()
+
+    fd = esporta._acquisisci_lock()
+    try:
+        os.remove(esporta.LOCK_PATH)
+        Path(esporta.LOCK_PATH).touch()  # inode sostituito sotto i piedi
+        esporta._pulisce_resti_orfani(fd)
+    finally:
+        os.close(fd)
+    assert staging.exists() and vecchio.exists()
+
+
+def test_incidente_staging_giovane_di_processo_vivo_non_cancellata(monkeypatch, tmp_path):
+    # Riproduce l'incidente delle 12:29:44: una staging giovane appartiene a
+    # un processo VIVO (qui il pytest stesso, oltre a un figlio sleep) e non
+    # deve essere cancellata nemmeno col lock reale acquisito.
+    cartella = tmp_path / "exports"
+    viva = cartella / ".staging-viva"
+    viva.mkdir(parents=True)
+    _scrivi_owner(viva, _owner_processo_vivo())
+    parte_viva = viva / "offerte-attive-2026-12-17-x.jsonl.gz.part-000.gz"
+    parte_viva.write_bytes(b"lavoro in corso")
+    figlio = subprocess.Popen(["sleep", "30"])
+    try:
+        altra_viva = cartella / ".staging-figlio-vivo"
+        altra_viva.mkdir()
+        _scrivi_owner(altra_viva, _owner_processo_vivo(figlio.pid))
+        (altra_viva / "dati.tmp").write_bytes(b"x")
+        _invecchia(altra_viva)  # vecchia ma processo ancora vivo: NON si tocca
+        tmp_giovane = cartella / "offerte-attive-ultimo.jsonl.gz.tmp"
+        tmp_giovane.write_bytes(b"x")
+        monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+        fd = _lock_tmp(monkeypatch, tmp_path)
+        try:
+            esporta._pulisce_resti_orfani(fd)
+        finally:
+            os.close(fd)
+        assert parte_viva.read_bytes() == b"lavoro in corso"
+        assert (viva / esporta.OWNER_STAGING).exists()
+        assert (altra_viva / "dati.tmp").exists()
+        assert tmp_giovane.exists()
+    finally:
+        figlio.terminate()
+        figlio.wait(timeout=10)
+
+
+def test_pulizia_staging_senza_owner_solo_log_mai_cancellata(monkeypatch, tmp_path, caplog):
+    cartella = tmp_path / "exports"
+    senza = cartella / ".staging-senza-owner"
+    senza.mkdir(parents=True)
+    (senza / "vecchio.tmp").write_bytes(b"x")
+    _invecchia(senza)
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    fd = _lock_tmp(monkeypatch, tmp_path)
+    try:
+        with caplog.at_level("INFO", logger="nivult.ats.esporta"):
+            esporta._pulisce_resti_orfani(fd)
+    finally:
+        os.close(fd)
+    assert senza.exists() and (senza / "vecchio.tmp").exists()
+    assert "manca staging-owner.json" in caplog.text
+    assert "NON rimossa" in caplog.text
+
+
+def test_pulizia_morta_ma_giovane_o_modificata_di_recente(monkeypatch, tmp_path):
+    cartella = tmp_path / "exports"
+    morto = _owner_processo_morto()
+
+    con_file_giovane = cartella / ".staging-file-giovane"
+    con_file_giovane.mkdir(parents=True)
+    _scrivi_owner(con_file_giovane, morto)
+    _invecchia(con_file_giovane)
+    (con_file_giovane / "appena-scritto.gz").write_bytes(b"x")  # mtime = adesso
+
+    dir_toccata = cartella / ".staging-dir-giovane"
+    dir_toccata.mkdir()
+    _scrivi_owner(dir_toccata, morto)
+    for figlio in dir_toccata.iterdir():
+        _invecchia(figlio)
+    # dir mtime = adesso (appena creata/modificata)
+
+    riciclato = cartella / ".staging-pid-riciclato"
+    riciclato.mkdir()
+    owner_vivo = _owner_processo_vivo()
+    _scrivi_owner(riciclato, {**owner_vivo, "avvio": owner_vivo["avvio"] + 10_000_000})
+    _invecchia(riciclato)
+
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    fd = _lock_tmp(monkeypatch, tmp_path)
+    try:
+        esporta._pulisce_resti_orfani(fd)
+    finally:
+        os.close(fd)
+    assert con_file_giovane.exists()
+    assert dir_toccata.exists()
+    assert not riciclato.exists(), "PID riciclato = processo originale morto: orfana"
+
+
+def test_pulizia_altro_host_owner_invalido_e_symlink_non_toccati(monkeypatch, tmp_path):
+    cartella = tmp_path / "exports"
+    morto = _owner_processo_morto()
+
+    altro_host = cartella / ".staging-altro-host"
+    altro_host.mkdir(parents=True)
+    _scrivi_owner(altro_host, {**morto, "host": "n5-operaio"})
+    _invecchia(altro_host)
+
+    invalido = cartella / ".staging-owner-invalido"
+    invalido.mkdir()
+    (invalido / esporta.OWNER_STAGING).write_text('{"pid": -1, "avvio": "boh"}')
+    _invecchia(invalido)
+
+    bersaglio = tmp_path / "bersaglio"
+    bersaglio.mkdir()
+    (bersaglio / "dati.txt").write_text("non toccare")
+    link = cartella / ".staging-symlink"
+    link.symlink_to(bersaglio, target_is_directory=True)
+
+    monkeypatch.setattr(esporta, "CARTELLA", str(cartella))
+    fd = _lock_tmp(monkeypatch, tmp_path)
+    try:
+        esporta._pulisce_resti_orfani(fd)
+    finally:
+        os.close(fd)
+    assert altro_host.exists()
+    assert invalido.exists()
+    assert link.is_symlink() and (bersaglio / "dati.txt").read_text() == "non toccare"
+
+
+def test_pulizia_resti_orfani_cartella_assente(monkeypatch, tmp_path):
+    monkeypatch.setattr(esporta, "CARTELLA", str(tmp_path / "mai-esistita"))
+    esporta._pulisce_resti_orfani()  # nessuna eccezione
+    fd = _lock_tmp(monkeypatch, tmp_path)
+    try:
+        esporta._pulisce_resti_orfani(fd)  # nessuna eccezione
+    finally:
+        os.close(fd)
+
+
+def test_apri_su_staging_sparita_errore_immediato_senza_ricrearla(monkeypatch, tmp_path):
+    staging = tmp_path / ".staging-sparita"
+    monkeypatch.setattr(esporta, "CARTELLA", str(staging))
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta._apri("offerte-attive")
+    assert not staging.exists(), "non deve ricreare silenziosamente una staging sparita"
+
+    staging.mkdir()  # ricreata vuota, senza staging-owner.json: non e' piu' la nostra
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta._apri("offerte-attive")
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta._vetrina_merge({"offerte": 1})
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta._pubblica_file(str(staging / "offerte-attive-x.jsonl.gz"), 0)
+
+
+def test_coppia_staging_rimossa_a_meta_errore_chiaro_immediato(banco, monkeypatch):
+    _db, radice = banco
+    attive_reale = esporta.attive
+    aziende_reale = esporta.aziende
+
+    def attive_poi_sparizione(*args, **kwargs):
+        risultato = attive_reale(*args, **kwargs)
+        shutil.rmtree(esporta.CARTELLA)
+        return risultato
+
+    monkeypatch.setattr(esporta, "attive", attive_poi_sparizione)
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta.esporta_coppia("dsn-finto")
+    assert esporta.CARTELLA == str(radice)
+    assert not (radice / "manifest-ultimo.json").exists()
+    assert not list(radice.glob(".staging-*"))
+
+    monkeypatch.setattr(esporta, "attive", attive_reale)
+
+    def aziende_poi_sparizione(*args, **kwargs):
+        risultato = aziende_reale(*args, **kwargs)
+        shutil.rmtree(esporta.CARTELLA)
+        return risultato
+
+    monkeypatch.setattr(esporta, "aziende", aziende_poi_sparizione)
+    with pytest.raises(esporta.StagingSparitaError, match="staging sparita"):
+        esporta.esporta_coppia("dsn-finto")
+    assert esporta.CARTELLA == str(radice)
+    assert not (radice / "manifest-ultimo.json").exists()
+    assert not list(radice.glob(".staging-*"))
+
+
+def test_worker_che_perde_la_propria_parte_fallisce_subito(banco, monkeypatch):
+    def worker_cancella_parte(task):
+        Path(task["part_path"]).write_bytes(b"parziale")
+        os.remove(task["part_path"])
+        esporta._verifica_parte(task["part_path"])
+        return {"n": 0}
+
+    monkeypatch.setattr(esporta, "_worker_attive", worker_cancella_parte)
+    with pytest.raises(WorkerError, match="StagingSparitaError"):
+        esporta.attive("dsn-finto", workers=2)
+
+
+def test_conftest_reindirizza_percorsi_e_blocca_scritture_reali(tmp_path):
+    import conftest as guardia
+
+    for chiave in ("NIVULT_EXPORT_DIR", "EXPORT_DIR", "NIVULT_EXPORT_LOCK",
+                   "API_CLIENTI_DB", "DUCKDB_TEMP_DIR", "PORTAL_EXPORT_DIR",
+                   "NIVULT_VETRINA_SEO_DIR", "NIVULT_TECH_SYNC_LOCK"):
+        assert Path(os.environ[chiave]).is_relative_to(tmp_path), chiave
+    assert Path(esporta.CARTELLA).is_relative_to(tmp_path)
+    assert Path(esporta.LOCK_PATH).is_relative_to(tmp_path)
+
+    def _scrivi_con_open(percorso) -> None:
+        with open(percorso, "w") as f:
+            f.write("x")
+
+    link = tmp_path / "scorciatoia-exports"
+    link.symlink_to("/opt/nivult/exports", target_is_directory=True)
+    operazioni = [
+        lambda: _scrivi_con_open("/opt/nivult/exports/guardia-test"),
+        lambda: Path("/opt/nivult/exports/guardia-test").write_text("x"),
+        lambda: Path("/mnt/HC_Volume_106941692/guardia-test").write_bytes(b"x"),
+        lambda: os.open("/opt/nivult/exports/guardia-test", os.O_WRONLY | os.O_CREAT),
+        lambda: os.remove("/opt/nivult/exports/guardia-test"),
+        lambda: shutil.rmtree("/opt/nivult/exports/.staging-viva"),
+        lambda: os.makedirs("/mnt/HC_Volume_106941692/duckdb-tmp"),
+        lambda: os.replace(tmp_path / "x", "/opt/nivult/exports/x"),
+        lambda: os.rename("/opt/nivult/exports/x", tmp_path / "x"),
+        lambda: os.symlink(tmp_path / "x", "/opt/nivult/exports/x"),
+        lambda: tempfile.mkdtemp(dir="/opt/nivult/exports"),
+        lambda: _scrivi_con_open(link / "guardia-test"),
+        lambda: subprocess.Popen(
+            ["true"], env={**os.environ, "NIVULT_EXPORT_DIR": "/opt/nivult/exports"}),
+    ]
+    for op in operazioni:
+        with pytest.raises(guardia.ScritturaProduzioneVietata):
+            op()
+
+    # La sola lettura sotto /opt/nivult resta consentita (nessun blocco della guardia).
+    with (pytest.raises((FileNotFoundError, IsADirectoryError)),
+          open("/opt/nivult/exports/file-inesistente-guardia", "r")):
+        pass
+
+
+def test_preflight_serile_invariato_e_parallelo_raddoppia(monkeypatch):
+    # il picco parallelo su root e' il DOPPIO del file attive: parti +
+    # .tmp per tutta la concatenazione (oltre a indice/aziende)
+    uso = shutil.disk_usage
+
+    def finto(percorso, *, libero_root, libero_vol):
+        if percorso == "/":
+            return uso(percorso)._replace(free=libero_root)
+        return uso(percorso)._replace(free=libero_vol)
+
+    for libero_root, workers, deve_failare in (
+            (12 << 30, 1, False), (8 << 30, 1, True),
+            (16 << 30, 4, False), (12 << 30, 4, True), (8 << 30, 4, True)):
+        monkeypatch.setattr(
+            shutil, "disk_usage",
+            lambda p, lr=libero_root, lv=100 << 30: finto(p, libero_root=lr, libero_vol=lv))
+        try:
+            esporta._preflight_spazio(workers)
+            fallito = False
+        except SystemExit:
+            fallito = True
+        assert fallito == deve_failare, (libero_root, workers)
+    monkeypatch.setattr(shutil, "disk_usage", uso)

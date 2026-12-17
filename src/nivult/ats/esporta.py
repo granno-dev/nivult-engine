@@ -29,6 +29,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import socket
+import stat
 import tempfile
 import time
 import uuid
@@ -91,8 +94,15 @@ log = logging.getLogger("nivult.ats.esporta")
 
 CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
+OWNER_STAGING = "staging-owner.json"
+ETA_MIN_ORFANO_S = 24 * 3600
 RUN_ID = uuid.uuid4().hex[:12]
 RUN_DATE = dt.date.today().isoformat()
+
+
+class StagingSparitaError(RuntimeError):
+    """La staging dell'export e' stata rimossa o sostituita durante la corsa."""
+
 
 # Attribuzioni delle fonti aperte di terzi, a livello di manifest (non di
 # riga): la licenza CC BY 4.0 di PDL richiede nome della fonte, link,
@@ -269,14 +279,88 @@ def _ultimo_file(cartella: str, prefisso: str) -> str | None:
     return max(candidati) if candidati else None
 
 
+def _e_staging(percorso: str) -> bool:
+    return os.path.basename(os.path.normpath(percorso)).startswith(".staging-")
+
+
+def _avvio_processo(pid: int) -> int | None:
+    """Starttime (campo 22 di /proc/<pid>/stat, tick dal boot) del processo.
+
+    Distingue un processo vivo da un PID riciclato. None = processo morto;
+    -1 = esiste ma starttime non verificabile (in dubbio si tratta da vivo)."""
+    if not os.path.isdir("/proc"):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            pass
+        return -1
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            dati = f.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return -1
+    chiusa = dati.rfind(")")
+    if chiusa < 0:
+        return -1
+    campi = dati[chiusa + 2:].split()
+    if len(campi) <= 19:
+        return -1
+    try:
+        return int(campi[19])
+    except ValueError:
+        return -1
+
+
+def _scrivi_owner_staging(staging: str) -> None:
+    owner = {
+        "pid": os.getpid(),
+        "avvio": _avvio_processo(os.getpid()),
+        "host": socket.gethostname(),
+        "creato": dt.datetime.now(dt.UTC).isoformat(),
+        "run_id": RUN_ID,
+    }
+    percorso = os.path.join(staging, OWNER_STAGING)
+    tmp = percorso + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(owner, f, indent=1)
+    os.replace(tmp, percorso)
+
+
+def _verifica_staging(staging: str) -> None:
+    if not os.path.isdir(staging) or not os.path.isfile(
+            os.path.join(staging, OWNER_STAGING)):
+        raise StagingSparitaError(
+            f"esporta: staging sparita o sostituita durante la corsa: {staging} "
+            f"(manca {OWNER_STAGING}); interrompo subito senza pubblicare")
+
+
+def _verifica_parte(part_path: str) -> None:
+    if not os.path.isfile(part_path):
+        raise StagingSparitaError(
+            f"esporta: file di parte sparito durante la scrittura: {part_path}")
+
+
 def _apri(nome: str, fast: bool = False):
-    os.makedirs(CARTELLA, exist_ok=True)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
+    else:
+        os.makedirs(CARTELLA, exist_ok=True)
     oggi = f"{RUN_DATE}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
-    if fast:
-        return percorso, PigzWriter(percorso + ".tmp")
-    return percorso, gzip.open(
-        percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
+    try:
+        if fast:
+            return percorso, PigzWriter(percorso + ".tmp")
+        return percorso, gzip.open(
+            percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita prima di aprire {percorso}") from exc
+        raise
 
 
 def _acquisisci_lock() -> int | None:
@@ -289,23 +373,191 @@ def _acquisisci_lock() -> int | None:
     return fd
 
 
+def _lock_tenuto_da_noi(lock_fd: int | None) -> bool:
+    """Prova che lock_fd sia il flock esclusivo vivo sull'inode di LOCK_PATH.
+
+    Un secondo open sullo stesso file e' un open file description distinto:
+    se il nostro flock e' ancora attivo, LOCK_EX|LOCK_NB sul secondo fd
+    fallisce con BlockingIOError. Se invece riesce, il lock e' libero (o e'
+    stato rilasciato/sostituito) e non si cancella nulla."""
+    if lock_fd is None:
+        return False
+    try:
+        nostro = os.fstat(lock_fd)
+        sul_disco = os.stat(LOCK_PATH)
+    except OSError:
+        return False
+    inode = (nostro.st_dev, nostro.st_ino)
+    if (sul_disco.st_dev, sul_disco.st_ino) != inode:
+        return False
+    try:
+        sonda = os.open(LOCK_PATH, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        sonda_stat = os.fstat(sonda)
+        if (sonda_stat.st_dev, sonda_stat.st_ino) != inode:
+            return False
+        try:
+            fcntl.flock(sonda, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(sonda, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(sonda)
+
+
+def _staging_da_cancellare(percorso: str, adesso: float) -> tuple[bool, str]:
+    """(True, motivo) solo con prova completa di orfano; altrimenti (False, perche')."""
+    try:
+        st_dir = os.lstat(percorso)
+    except OSError as exc:
+        return False, f"non leggibile ({exc})"
+    if not stat.S_ISDIR(st_dir.st_mode) or stat.S_ISLNK(st_dir.st_mode):
+        return False, "non e' una directory reale"
+    owner_path = os.path.join(percorso, OWNER_STAGING)
+    try:
+        with open(owner_path, encoding="utf-8") as f:
+            owner = json.load(f)
+    except FileNotFoundError:
+        return False, f"manca {OWNER_STAGING}: la lascio allo spazzino (>24h)"
+    except (OSError, ValueError) as exc:
+        return False, f"{OWNER_STAGING} illeggibile ({exc})"
+    if not isinstance(owner, dict):
+        return False, f"{OWNER_STAGING} non e' un oggetto JSON"
+    pid = owner.get("pid")
+    avvio = owner.get("avvio")
+    host = owner.get("host")
+    if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+            or not isinstance(avvio, int) or isinstance(avvio, bool) or avvio < 0
+            or not isinstance(host, str) or not host):
+        return False, f"{OWNER_STAGING} incompleto o non valido"
+    host_corrente = socket.gethostname()
+    if host != host_corrente:
+        return False, f"appartiene all'host {host!r} (qui {host_corrente!r})"
+    attuale = _avvio_processo(pid)
+    if attuale is not None:
+        if avvio < 0 or attuale == -1 or attuale == avvio:
+            return False, f"processo {pid} ancora vivo"
+        motivo_pid = f"pid {pid} riciclato (avvio {attuale} != {avvio})"
+    else:
+        motivo_pid = f"processo {pid} terminato"
+    limite = adesso - ETA_MIN_ORFANO_S
+
+    def _errore_walk(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for radice, dirs, files in os.walk(percorso, onerror=_errore_walk, followlinks=False):
+            for nome in [*dirs, *files]:
+                p = os.path.join(radice, nome)
+                st = os.lstat(p)
+                if st.st_dev != st_dir.st_dev:
+                    return False, f"mountpoint diverso dentro staging: {p}"
+                if st.st_mtime > limite:
+                    return False, f"file giovane (<24h): {os.path.relpath(p, percorso)}"
+    except OSError as exc:
+        return False, f"scansione incompleta ({exc})"
+    if st_dir.st_mtime > limite:
+        return False, "staging modificata da meno di 24h"
+    return True, f"{motivo_pid}, nessun file modificato da >=24h"
+
+
+def _pulisce_resti_orfani(lock_fd: int | None = None) -> None:
+    # Dopo un kill -9 restano staging, .part-*.gz e .tmp. Si tocca SOLO cio'
+    # che dimostra di essere orfano (incidente 17/12/2026: una pulizia basata
+    # sul solo lock cancellava una staging viva): lock reale su LOCK_PATH
+    # tenuto da noi, owner (pid + avvio processo + host) con processo morto
+    # e nessun file dentro modificato da almeno 24h. Staging senza owner:
+    # solo riga di log, ci pensa lo spazzino dopo 24h. Mai tmp/part giovani.
+    if not _lock_tenuto_da_noi(lock_fd):
+        log.info("pulizia resti saltata: lock esclusivo su %s non tenuto da noi", LOCK_PATH)
+        return
+    if not os.path.isdir(CARTELLA):
+        return
+    adesso = time.time()
+    limite = adesso - ETA_MIN_ORFANO_S
+    for nome in sorted(os.listdir(CARTELLA)):
+        percorso = os.path.join(CARTELLA, nome)
+        if nome.startswith(".staging-"):
+            if os.path.islink(percorso) or not os.path.isdir(percorso):
+                continue
+            cancellabile, motivo = _staging_da_cancellare(percorso, adesso)
+            if not cancellabile:
+                log.info("staging %s NON rimossa: %s", percorso, motivo)
+                continue
+            try:
+                shutil.rmtree(percorso)
+            except OSError as exc:
+                log.warning("rimozione staging orfana %s fallita: %s", percorso, exc)
+            else:
+                log.info("rimossa staging orfana (%s): %s", motivo, percorso)
+        elif (".part-" in nome and nome.endswith(".gz")) or nome.endswith(".tmp"):
+            try:
+                st = os.lstat(percorso)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_mtime > limite:
+                log.info("resto giovane (<24h) NON rimosso: %s", percorso)
+                continue
+            try:
+                os.remove(percorso)
+            except OSError as exc:
+                log.warning("rimozione resto orfano %s fallita: %s", percorso, exc)
+            else:
+                log.info("rimosso resto orfano (>=24h): %s", percorso)
+
+
+def _preflight_spazio(workers: int) -> None:
+    # 09/10/2026: l'export e' morto a META' per DiskFull — la query
+    # principale riversa diversi GB di temporanei in pgdata (volume) e il
+    # file da ~6 GB finisce in exports (root). Il preflight misura i due
+    # dischi PRIMA: se non c'e' spazio si fallisce subito e in chiaro,
+    # non dopo due ore a meta' file. La sentinella allarma per l'export
+    # mancante: il messaggio nel log dice il perche'.
+    # 17/12/2026, export parallelo: le parti .part-NNN.gz convivono col
+    # .tmp per tutta la concatenazione — il picco su root e' il DOPPIO
+    # del file attive (~6+6 GB oltre a indice/aziende), non il file solo.
+    vol = shutil.disk_usage("/mnt/HC_Volume_106941692").free / 2**30
+    rad = shutil.disk_usage("/").free / 2**30
+    rad_necessari = 9 if workers <= 1 else 15
+    if vol < 10 or rad < rad_necessari:
+        raise SystemExit(
+            f"esporta: spazio insufficiente — volume {vol:.0f} GB, "
+            f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
+            f"sul volume e ~{rad_necessari} GB su root con "
+            f"{max(workers, 1)} worker). Liberare spazio e rilanciare: "
+            f"l'export NON parte a meta'.")
+
+
 def _chiudi(percorso: str, f, righe: int) -> None:
     f.close()
     _pubblica_file(percorso, righe)
 
 
 def _pubblica_file(percorso: str, righe: int) -> None:
-    os.replace(percorso + ".tmp", percorso)
-    stabile = percorso.rsplit("-", 3)[0] + "-ultimo.jsonl.gz"
-    tmp = stabile + ".tmp"
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    os.symlink(os.path.basename(percorso), tmp)
-    os.replace(tmp, stabile)
-    log.info("%s: %d righe, %.1f MB", percorso, righe,
-             os.path.getsize(percorso) / 1e6)
+        os.replace(percorso + ".tmp", percorso)
+        stabile = percorso.rsplit("-", 3)[0] + "-ultimo.jsonl.gz"
+        tmp = stabile + ".tmp"
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        os.symlink(os.path.basename(percorso), tmp)
+        os.replace(tmp, stabile)
+        dimensione = os.path.getsize(percorso) / 1e6
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita prima di pubblicare {percorso}") from exc
+        raise
+    log.info("%s: %d righe, %.1f MB", percorso, righe, dimensione)
 
 
 _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", "pto", "benefits",
@@ -527,6 +779,8 @@ def _vetrina_merge(campi: dict) -> None:
     mattino, che si muove tutta insieme una volta al giorno. Il merge
     per-giorno evita che un giro parziale (solo --aziende, per dire)
     mescoli ieri e oggi."""
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome = f"{CARTELLA}/manifest-ultimo.json"
     try:
         with open(nome) as f:
@@ -538,9 +792,15 @@ def _vetrina_merge(campi: dict) -> None:
         vet = {"date": manifest["date"]}
     vet.update(campi)
     manifest["vetrina"] = vet
-    with open(nome + ".tmp", "w") as f:
-        json.dump(manifest, f, indent=1)
-    os.replace(nome + ".tmp", nome)
+    try:
+        with open(nome + ".tmp", "w") as f:
+            json.dump(manifest, f, indent=1)
+        os.replace(nome + ".tmp", nome)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura del manifest {nome}") from exc
+        raise
 
 
 def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
@@ -556,22 +816,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         workers = workers_da_env()
     if campione is not None or selection_ids is not None or fast:
         workers = 1
-    # 09/10/2026: l'export e' morto a META' per DiskFull — la query
-    # principale riversa diversi GB di temporanei in pgdata (volume) e il
-    # file da ~6 GB finisce in exports (root). Il preflight misura i due
-    # dischi PRIMA: se non c'e' spazio si fallisce subito e in chiaro,
-    # non dopo due ore a meta' file. La sentinella allarma per l'export
-    # mancante: il messaggio nel log dice il perche'.
-    import shutil as _sh
     if not campione and selection_ids is None:
-        vol = _sh.disk_usage("/mnt/HC_Volume_106941692").free / 2**30
-        rad = _sh.disk_usage("/").free / 2**30
-        if vol < 10 or rad < 9:
-            raise SystemExit(
-                f"esporta: spazio insufficiente — volume {vol:.0f} GB, "
-                f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
-                f"sul volume e ~9 GB di file su root). Liberare spazio e "
-                f"rilanciare: l'export NON parte a meta'.")
+        _preflight_spazio(workers)
     if workers > 1:
         return _attive_parallela(
             dsn, return_index=return_index, snapshot=snapshot, index_now=index_now,
@@ -602,6 +848,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             aggiorna_indice(indice, riga)
         n += 1
         if not campione and n % 2000 == 0:
+            if _e_staging(CARTELLA):
+                _verifica_staging(CARTELLA)
             adesso = time.monotonic()
             if adesso - ultimo_avanzamento >= 60:
                 secondi = adesso - inizio
@@ -694,11 +942,19 @@ def _scrivi_manifest_attive(percorso: str, n: int, sorgente: SorgenteTecnologie,
                              for k, v in copertura.items()}}
     if sorgente.job_technologies:
         manifest["_technology_catalog"] = sorted(sorgente.canonici_pubblicati)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome_manifest = "manifest-campione" if campione else "manifest-ultimo"
-    with open(f"{CARTELLA}/{nome_manifest}.json.tmp", "w") as mf:
-        json.dump(manifest, mf, indent=1)
-    os.replace(f"{CARTELLA}/{nome_manifest}.json.tmp",
-               f"{CARTELLA}/{nome_manifest}.json")
+    try:
+        with open(f"{CARTELLA}/{nome_manifest}.json.tmp", "w") as mf:
+            json.dump(manifest, mf, indent=1)
+        os.replace(f"{CARTELLA}/{nome_manifest}.json.tmp",
+                   f"{CARTELLA}/{nome_manifest}.json")
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura di {nome_manifest}") from exc
+        raise
     log.info("manifest: %s", manifest["coverage"])
 
 
@@ -736,6 +992,7 @@ def _worker_attive(task: dict) -> dict:
                     n += 1
                     _aggiorna_copertura_attiva(copertura, riga, source_type_n)
                     if n % 2000 == 0:
+                        _verifica_parte(part_path)
                         adesso = time.monotonic()
                         if adesso - ultimo_avanzamento >= 60:
                             log.info("attive worker %d avanzamento: %d righe, %.0f righe/s",
@@ -743,6 +1000,7 @@ def _worker_attive(task: dict) -> dict:
                             ultimo_avanzamento = adesso
         if task["snapshot"]:
             conn.execute("COMMIT")
+    _verifica_parte(part_path)
     return {"n": n, "copertura": copertura, "source_type_n": source_type_n,
             "vet_paesi": vet_paesi, "vet_piattaforme": vet_piattaforme,
             "vet_nuove": vet_nuove, "indice": indice,
@@ -808,10 +1066,18 @@ def _attive_parallela(dsn: str, *, return_index: bool, snapshot: str | None,
             vet_nuove += p["vet_nuove"]
             merge_indice(indice, p["indice"])
             log.info("attive worker %d concluso: %d righe in %.1fs", idx, p["n"], p["secondi"])
+        if _e_staging(CARTELLA):
+            _verifica_staging(CARTELLA)
         concatena_gzip(parti, percorso + ".tmp")
         rimuovi_file(parti)
         scrivi_indice(percorso + ".indice.json.gz", indice)
         _pubblica_file(percorso, n)
+    except FileNotFoundError as exc:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita o parti mancanti per {percorso}") from exc
+        raise
     except BaseException:
         rimuovi_file([*parti, percorso + ".tmp"])
         raise
@@ -1113,6 +1379,8 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         copertura["lei"] = copertura.get("lei", 0) + bool(riga["lei"])
         copertura["languages"] = copertura.get("languages", 0) + bool(riga["languages"])
     _chiudi(percorso, f, n)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome_manifest = f"{CARTELLA}/manifest-campione.json" if campione else f"{CARTELLA}/manifest-ultimo.json"
     try:
         with open(nome_manifest) as mf:
@@ -1127,9 +1395,15 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     # le attribuzioni delle fonti aperte di terzi presenti nell'export
     # (voce PDL solo se l'export dichiara davvero campi di provenienza PDL)
     manifest["third_party_attributions"] = attribuzioni_visibili(provenienze_tp)
-    with open(nome_manifest + ".tmp", "w") as mf:
-        json.dump(manifest, mf, indent=1, default=str)
-    os.replace(nome_manifest + ".tmp", nome_manifest)
+    try:
+        with open(nome_manifest + ".tmp", "w") as mf:
+            json.dump(manifest, mf, indent=1, default=str)
+        os.replace(nome_manifest + ".tmp", nome_manifest)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura di {nome_manifest}") from exc
+        raise
     if not campione:
         _vetrina_merge({"aziende": n})
     return n
@@ -1175,6 +1449,7 @@ def companies_only(dsn: str, rebaseline_coverage=(),
         raise ValueError("job_index non sicuro nel manifest")
     index_path = os.path.join(radice, index_name) if index_name else None
     staging = tempfile.mkdtemp(prefix=".staging-companies-", dir=radice)
+    _scrivi_owner_staging(staging)
     try:
         CARTELLA = staging
         with open(os.path.join(staging, "manifest-ultimo.json"), "w") as output:
@@ -1188,7 +1463,9 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             scrivi_indice(index_path, indice)
             del indice
         n_aziende = aziende(dsn, indice_path=index_path)
+        _verifica_staging(staging)
         extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn)
+        _verifica_staging(staging)
         extra_files["job_index"] = index_path
         with open(os.path.join(staging, "manifest-ultimo.json")) as source:
             manifest = json.load(source)
@@ -1197,28 +1474,39 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             manifest["coverage_shadow"] = coverage_shadow
             _provenienze_manifest(manifest, provenienze_shadow)
         companies_path = _ultimo_file(staging, "aziende-segnali")
-        pubblica_generazione(
-            staging, radice, manifest, jobs_name, os.path.basename(companies_path),
-            "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
-            rebaseline_coverage=rebaseline_coverage, rebaseline_reason=rebaseline_reason,
-        )
+        try:
+            pubblica_generazione(
+                staging, radice, manifest, jobs_name, os.path.basename(companies_path),
+                "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
+                rebaseline_coverage=rebaseline_coverage, rebaseline_reason=rebaseline_reason,
+            )
+        except FileNotFoundError:
+            _verifica_staging(staging)
+            raise
         return n_aziende
     finally:
         CARTELLA = radice
         if os.path.isdir(staging):
-            import shutil
             shutil.rmtree(staging)
 
 
 def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     global CARTELLA
     radice = CARTELLA
+    if _e_staging(radice):
+        _verifica_staging(radice)
+    else:
+        os.makedirs(radice, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".staging-", dir=radice)
+    _scrivi_owner_staging(staging)
     try:
         CARTELLA = staging
         n_jobs, indice_path = attive(dsn, campione, return_index=True)
+        _verifica_staging(staging)
         n_aziende = aziende(dsn, campione, indice_path=indice_path)
+        _verifica_staging(staging)
         extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn, campione)
+        _verifica_staging(staging)
         extra_files["job_index"] = os.path.basename(indice_path)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
@@ -1229,14 +1517,17 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
             _provenienze_manifest(manifest, provenienze_shadow)
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
-        pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
-                             os.path.basename(companies_path), nome_manifest,
-                             extra_files=extra_files)
+        try:
+            pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
+                                 os.path.basename(companies_path), nome_manifest,
+                                 extra_files=extra_files)
+        except FileNotFoundError:
+            _verifica_staging(staging)
+            raise
         return n_jobs, n_aziende
     finally:
         CARTELLA = radice
         if os.path.isdir(staging):
-            import shutil
             shutil.rmtree(staging)
 
 
@@ -1282,8 +1573,11 @@ def _worker_scadute(task: dict) -> dict:
                 for r in blocco:
                     f.write(_riga_scaduta(r))
                     n += 1
+                    if n % 2000 == 0:
+                        _verifica_parte(task["part_path"])
         if task["snapshot"]:
             conn.execute("COMMIT")
+    _verifica_parte(task["part_path"])
     return {"n": n}
 
 
@@ -1326,9 +1620,17 @@ def _scadute_parallela(dsn: str, giorni: int | None, *, workers: int,
     try:
         parziali = esegui_parallelo(_worker_scadute, tasks)
         n = sum(p["n"] for p in parziali)
+        if _e_staging(CARTELLA):
+            _verifica_staging(CARTELLA)
         concatena_gzip(parti, percorso + ".tmp")
         rimuovi_file(parti)
         _pubblica_file(percorso, n)
+    except FileNotFoundError as exc:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita o parti mancanti per {percorso}") from exc
+        raise
     except BaseException:
         rimuovi_file([*parti, percorso + ".tmp"])
         raise
@@ -1679,6 +1981,8 @@ def main(argv: list[str] | None = None) -> int:
         log.info("export già in corso: questo lancio si ferma (%s)", LOCK_PATH)
         return 0
     try:
+        if serve_lock:
+            _pulisce_resti_orfani(lock_fd)
         dsn = os.environ.get(
             "ATS_DATABASE_URL",
             "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
