@@ -202,6 +202,55 @@ def test_fork_con_thread_attivi_non_blocca(snap):
     assert bloccati == 0
 
 
+def test_fork_con_thread_su_percorso_globale(snap):
+    """Gli 8 thread passano da resolver_globale() (tiene _lock_globale e
+    _lock_log): il figlio deve poter risolvere comunque."""
+    import signal
+    import threading
+    import time
+    geonames.risolvi("Milan, Italy")
+    stop = threading.Event()
+
+    def ciclo():
+        while not stop.is_set():
+            geonames.risolvi("Berlin, Germany")
+            geonames.risolvi_paese("Germany")
+
+    ths = [threading.Thread(target=ciclo, daemon=True) for _ in range(8)]
+    for t in ths:
+        t.start()
+    bloccati = 0
+    try:
+        for _ in range(50):
+            pid = os.fork()
+            if pid == 0:
+                ok = False
+                try:
+                    r = geonames.risolvi("Milan, Italy")
+                    ok = r is not None and r.status == "resolved"
+                finally:
+                    os._exit(0 if ok else 3)
+            fine = time.monotonic() + 5
+            esito = None
+            while time.monotonic() < fine:
+                p, st = os.waitpid(pid, os.WNOHANG)
+                if p:
+                    esito = st
+                    break
+                time.sleep(0.005)
+            if esito is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                bloccati += 1
+            else:
+                assert os.WIFEXITED(esito) and os.WEXITSTATUS(esito) == 0
+    finally:
+        stop.set()
+        for t in ths:
+            t.join()
+    assert bloccati == 0
+
+
 def test_resolver_globale_32_thread_un_solo_oggetto(snap):
     import threading
     geonames.configura_snapshot(snap)

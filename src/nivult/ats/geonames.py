@@ -335,12 +335,19 @@ _bloccati: list = []
 
 
 def _prima_fork() -> None:
-    # Il fork parte solo quando nessun thread e' dentro una query sqlite: i
-    # mutex interni di sqlite non restano tenuti nel figlio.
+    # Il lock di ogni resolver vivo e' preso per tutta la durata di ogni sua
+    # chiamata (execute+fetch, close): il fork avviene quando nessun thread e'
+    # dentro sqlite attraverso un resolver di questo modulo.
     _fork_lock.acquire()
-    for r in list(_resolver_vivi):
-        r._lock.acquire()
-        _bloccati.append(r)
+    try:
+        for r in list(_resolver_vivi):
+            r._lock.acquire()
+            _bloccati.append(r)
+    except BaseException:
+        while _bloccati:
+            _bloccati.pop()._lock.release()
+        _fork_lock.release()
+        raise
 
 
 def _dopo_fork_padre() -> None:
@@ -352,6 +359,11 @@ def _dopo_fork_padre() -> None:
 def _dopo_fork_figlio() -> None:
     _bloccati.clear()
     _fork_lock._at_fork_reinit()
+    # _lock_globale e _lock_log non si prendono nel before (ciclo con
+    # resolver_globale -> close()): un thread del padre poteva tenerli, nel
+    # figlio quel thread non esiste e vanno rifatti.
+    _lock_globale._at_fork_reinit()
+    _lock_log._at_fork_reinit()
     # Un altro thread del padre poteva tenere il lock al momento del fork: nel
     # figlio quel thread non esiste piu', quindi lock e connessione si rifanno.
     for r in list(_resolver_vivi):
@@ -398,11 +410,14 @@ class GeoNamesResolver:
         with self._lock:
             conn, self._conn, self._pid = self._conn, None, None
             self._errore_ts = None
-        if conn is not None:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            if conn is not None:
+                # Sotto lock: il fork (che prende questo lock in _prima_fork)
+                # non puo' avvenire mentre la connessione si chiude. Non
+                # garantisce nulla su sqlite usato fuori da questo resolver.
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
     def __enter__(self) -> Self:
         return self
