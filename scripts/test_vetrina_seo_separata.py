@@ -53,10 +53,25 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def test_default_coerente_tra_generatore_e_audit(monkeypatch):
+    import ast
+
     import audit_ats_seo
 
-    assert ps.VETRINA_SEO_DEFAULT == VETRINA_SEO_ATTESA
-    assert audit_ats_seo.VETRINA_SEO_DEFAULT == VETRINA_SEO_ATTESA
+    # conftest.py imposta NIVULT_VETRINA_SEO_DIR su tmp per tutti i test:
+    # il default di produzione si verifica sul fallback dichiarato nei moduli.
+    for modulo in (ps, audit_ats_seo):
+        albero = ast.parse(Path(modulo.__file__).read_text(encoding="utf-8"))
+        assegnazione = next(
+            n for n in albero.body
+            if isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "VETRINA_SEO_DEFAULT"
+                for t in n.targets))
+        get_env = next(
+            n for n in ast.walk(assegnazione.value)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "get")
+        assert ast.literal_eval(get_env.args[1]) == str(VETRINA_SEO_ATTESA)
+    assert Path(os.environ["NIVULT_VETRINA_SEO_DIR"]).is_relative_to(Path("/tmp"))
     monkeypatch.setenv("NIVULT_VETRINA_SEO_DIR", "/tmp/altra-vetrina")
     assert Path(os.environ["NIVULT_VETRINA_SEO_DIR"]) == Path("/tmp/altra-vetrina")
     assert audit_ats_seo.main.__defaults__ is None  # main() legge argparse
