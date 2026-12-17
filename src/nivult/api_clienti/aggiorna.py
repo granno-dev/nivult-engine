@@ -401,10 +401,15 @@ def _carica_copertura(con: duckdb.DuckDBPyConnection, manifest: dict) -> dict:
     if copertura_az:
         con.executemany("INSERT INTO copertura VALUES (?, ?)",
                         [("az:" + k, float(v)) for k, v in copertura_az.items()])
-    copertura_shadow = manifest.get("coverage_shadow") or {}
-    if copertura_shadow:
-        con.executemany("INSERT INTO copertura_shadow VALUES (?, ?)",
-                        [("az:" + k, float(v)) for k, v in copertura_shadow.items()])
+    # Anche copertura_shadow porta i fill-rate delle offerte (stessi di
+    # `copertura`) accanto agli `az:*` golden: senza i campi offerta,
+    # leggerla in modalita' shadow lasciava /v1/coverage senza percentuali.
+    righe_shadow = [(k, float(v)) for k, v in copertura.items()]
+    copertura_shadow = (manifest.get("coverage_shadow")
+                        or manifest.get("coverage_aziende") or {})
+    righe_shadow += [("az:" + k, float(v)) for k, v in copertura_shadow.items()]
+    if righe_shadow:
+        con.executemany("INSERT INTO copertura_shadow VALUES (?, ?)", righe_shadow)
     return manifest
 
 

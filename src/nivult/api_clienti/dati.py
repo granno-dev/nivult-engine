@@ -1777,19 +1777,27 @@ def copertura() -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
     Forma: {campo: pct} per le offerte, piu' la chiave "companies" col
-    fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
-    nemmeno leggendo un DuckDB generato prima della loro rimozione. Chiave
-    nuova (Sprint 2): "third_party_attributions", le licenze delle fonti
-    aperte di terzi presenti nell'export (voce PDL solo se l'export dichiara
-    campi di provenienza PDL, licenza CC BY 4.0)."""
+    fill-rate dei campi azienda. Le percentuali delle offerte arrivano sempre
+    da `copertura` (in shadow/legacy `offerte` e' la stessa tabella); in
+    modalita' shadow `companies` arriva da `copertura_shadow`, con ripiego su
+    `copertura` se lo shadow non e' stato costruito. Prima leggeva tutto da
+    `copertura_shadow`, dove il builder scriveva solo chiavi `az:*`, e le
+    percentuali delle offerte sparivano da /v1/coverage. I campi PII recruiter
+    non sono esposti, nemmeno leggendo un DuckDB generato prima della loro
+    rimozione. Chiave "third_party_attributions": licenze delle fonti aperte
+    di terzi presenti nell'export (voce PDL solo se l'export dichiara campi
+    di provenienza PDL, licenza CC BY 4.0)."""
     mode = company_source()
+    out = _copertura()
     if mode == "shadow":
-        out = _copertura(_shadow_table("copertura_shadow"))
-    else:
-        out = _copertura()
-        if mode == "compare":
-            _compare_shadow("coverage", out, lambda cursor: _copertura(
-                _shadow_table("copertura_shadow", cursor), cursor))
+        shadow = _copertura(_shadow_table("copertura_shadow"))
+        if "companies" in shadow:
+            out["companies"] = shadow["companies"]
+    elif mode == "compare":
+        _compare_shadow(
+            "coverage_companies", out.get("companies"),
+            lambda cursor: _copertura(
+                _shadow_table("copertura_shadow", cursor), cursor).get("companies"))
     # le attribuzioni delle fonti aperte di terzi viaggiano nella tabella
     # meta (scritta da aggiorna.py dal manifest dell'export): CAMPO NUOVO
     # dell'endpoint — si aggiunge ai fill-rate, le chiavi esistenti restano
