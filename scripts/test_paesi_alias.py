@@ -130,18 +130,28 @@ SIGLE = {
     # giro 3: sedi multiple con un altro paese, CAP/CEP non USA, sigla+CAP ISO
     "Tel Aviv, IL / New York, NY": "IL", "Bengaluru, IN / San Jose, CA": "IN",
     "Munich, DE / Boston, MA": "DE",
-    "Florianópolis, SC 88010-000": "BR", "Florianópolis, SC 88010-000, BR": "BR",
-    "Milano, MI 20121": "IT", "Modena MO 41121": "IT", "Varese VA 21100": "IT",
-    "Cagliari CA 09124": "IT",
     "2301 Windsor Ct. Addison, IL 60101": "US", "Sacramento, CA 95825": "US",
     "CA 92395, CA": "US", "Boston, Ma 01801": "US", "Paris TX 75460": "US",
     "Walldorf, DE 69190": "DE", "Berlin, DE 10115": "DE",
     "Zion, IL": "US", "München, DE": "DE", "Ontario, CA": "US",
     "Vancouver, CA": "CA", "Victoria, CA": "CA", "Hamilton, CA": "CA", "Waterloo, CA": "CA",
     "Chennai, TN, IN": "IN", "IN, TN, Chennai": "IN", "TN, Chennai, IN": "IN",
+    # giro finale: sigla/nome di stato + CAP a 5 cifre -> US; sola eccezione DE.
+    # Tolti i CAP italiani/brasiliani dopo una sigla (Milano, MI 20121; Como CO
+    # 22100; Florianopolis, SC 88010-000...): inventati, zero nell'export intero.
+    "Cambridge, MA, US, MA 02139": "US",
+    "USA Overland Park KS 11880 College Blvd Suite 200": "US",
+    "Houston, Texas, US, TX 77073": "US", "Albuquerque, US, NM 87107": "US",
+    "Portland, US, OR 97214": "US", "Hamilton, NJ 08609 | 40.22 | -74.74": "US",
+    "Forest Hill, MD 21050 | 39.57 | -76.38": "US",
+    "Warminster, PA 18974 | 40.20 | -75.08": "US", "Fremont / East Bay, CA": "US",
+    "Cobb/Douglas County, GA": "US", "Astoria/Corona (in person), NY": "US",
+    "Bluffton/Hilton Head Island, SC": "US", "Dover, DE 19901": "US",
+    "Gotha, DE, 99867": "DE", "Bergen, DE, 29303": "DE",
+    "Borgholzhausen NW DE 33829": "DE", "Versmold NW DE 33775": "DE",
+    "Nürnberg BY DE 90429": "DE", "Krefeld North Rhine-Westphalia DE 47807": "DE",
+    "Kiel Schleswig-Holstein DE 24105": "DE", "Córdoba, CO, ES": "ES",
 }
-# sigla + CAP non USA senza prova del paese: vuoto, mai US
-VUOTI = ["Como CO 22100", "Trento TN 38122", "Belém, PA 66000-000"]
 # caso davvero ambiguo: citta' omonima di una USA molto piu' grande, resta vuoto
 AMBIGUI = ["Brooks, CA", "Montrose, CA", "Bridgeport, CA"]
 
@@ -157,7 +167,7 @@ def test_sigle_snapshot(localita, iso):
         geonames.configura_snapshot(None)
 
 
-@pytest.mark.parametrize("localita", AMBIGUI + VUOTI)
+@pytest.mark.parametrize("localita", AMBIGUI)
 @richiede_snapshot
 def test_sigla_ambigua_non_diventa_paese_piccolo(localita):
     geonames.configura_snapshot(SNAPSHOT)

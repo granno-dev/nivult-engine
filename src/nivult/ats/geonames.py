@@ -327,37 +327,6 @@ SOGLIA_POPOLAZIONE_SIGLA = 10
 # i piccoli centri USA (Brooks, Montrose CA): l'assenza prova solo per una
 # citta' grande e piu' grande di ogni omonima USA
 POP_MINIMA_SIGLA = 50_000
-# prime tre cifre dello ZIP per stato (USPS): un CAP italiano o un CEP
-# brasiliano dopo una sigla omonima («Como CO 22100») non e' di quello stato
-_ZIP3 = {
-    "AL": "350-369", "AK": "995-999", "AZ": "850-865", "AR": "716-729,755", "CA": "900-961",
-    "CO": "800-816", "CT": "060-069", "DE": "197-199", "DC": "200-205,569",
-    "FL": "320-349", "GA": "300-319,398-399", "HI": "967-968", "ID": "832-838",
-    "IL": "600-629", "IN": "460-479", "IA": "500-528", "KS": "660-679", "KY": "400-427",
-    "LA": "700-714", "ME": "039-049", "MD": "206-219", "MA": "010-027,055", "MI": "480-499",
-    "MN": "550-567", "MS": "386-397", "MO": "630-658", "MT": "590-599", "NE": "680-693",
-    "NV": "889-898", "NH": "030-038", "NJ": "070-089", "NM": "870-884", "NY": "005,100-149",
-    "NC": "270-289", "ND": "580-588", "OH": "430-459", "OK": "730-749", "OR": "970-979",
-    "PA": "150-196", "RI": "028-029", "SC": "290-299", "SD": "570-577", "TN": "370-385",
-    "TX": "750-799,885", "UT": "840-847", "VT": "050-059", "VA": "201,220-246",
-    "WA": "980-994", "WV": "247-268", "WI": "530-549", "WY": "820-831",
-}
-
-
-def _zip_dello_stato(stato: str, cap: str) -> bool:
-    """True se le prime tre cifre del CAP cadono negli intervalli dello stato
-    (stati fuori tabella: nessun controllo)."""
-    intervalli = _ZIP3.get(stato)
-    if intervalli is None:
-        return True
-    tre = int(cap[:3])
-    for pezzo in intervalli.split(","):
-        a, _, b = pezzo.partition("-")
-        if int(a) <= tre <= int(b or a):
-            return True
-    return False
-
-
 # senza cifre, «columbia», «/» o «|» nessuna correzione USA puo' scattare
 _FILTRO_US = re.compile(r"[\d/|]|columbia", re.IGNORECASE)
 _SPECIALI_PAESI = {
@@ -566,6 +535,10 @@ class GeoNamesResolver:
         return self._principale.get(
             (_chiave(_PREFISSO.sub("", testo).strip()), country, admin1), False)
 
+    def _piu_grande_in(self, testo: str, paese: str, altro: str) -> bool:
+        pe, pa = self._pop_citta(testo, paese), self._pop_citta(testo, altro)
+        return pe is not None and (pa is None or pe > pa)
+
     def _sigla_e_paese(self, parte: str, paese: str, parti: list[str]
                        ) -> tuple[bool | None, sqlite3.Row | None]:
         """«Citta', XX» con XX sia paese ISO sia suddivisione: decide la citta'.
@@ -579,8 +552,12 @@ class GeoNamesResolver:
                 continue
             # «Vitória, ES, BR»: un'altra parte e' il paese della suddivisione
             esplicito = self._paese(altra)
-            # un'altra sigla a sua volta ambigua («Chennai, TN, IN») non e' prova
-            if esplicito is not None and not (len(altra) == 2 and self._stati(altra)):
+            # un'altra sigla a sua volta ambigua («Chennai, TN, IN») e' prova solo
+            # se una terza parte e' una citta' piu' grande li' che nel paese della
+            # sigla («Córdoba, CO, ES»)
+            if esplicito is not None and (not (len(altra) == 2 and self._stati(altra)) or any(
+                    self._piu_grande_in(x, esplicito["country"], paese)
+                    for x in parti if x is not parte and x is not altra)):
                 della_sigla = [st for st in stati if st["country"] == esplicito["country"]]
                 if len(della_sigla) == 1:
                     return False, della_sigla[0]
@@ -649,7 +626,7 @@ class GeoNamesResolver:
             nomi = sorted((r["nome"] for r in righe), key=len, reverse=True)
             alt = "|".join([f"(?i:{'|'.join(re.escape(n) for n in nomi)})",
                             "|".join(sorted(codici, key=len, reverse=True))])
-            rx = re.compile(rf"(?<![A-Za-z])({alt})\s+(\d{{5}}(?:-\d{{3,4}})?)(?![-\d])")
+            rx = re.compile(rf"(?<![A-Za-z])({alt}),?\s+(\d{{5}}(?:-\d{{4}})?)(?![-\d])")
             self._us_cache = (codici, rx)
         return self._us_cache
 
@@ -670,53 +647,50 @@ class GeoNamesResolver:
                 return True
         return False
 
+    def _citta_tedesca(self, prima: str) -> sqlite3.Row | None:
+        """Citta' tedesca (non del Delaware) nell'ultimo frammento non vuoto
+        prima della sigla DE, ignorando un Land o la sua sigla."""
+        delaware = self._us()[0]["DE"]
+        for f in reversed([f.strip() for f in re.split(r"[,/|]", prima)]):
+            if not f or re.fullmatch(r"[A-Z]{2}", f) or self._stato(f, "DE") is not None:
+                continue
+            parole = f.split()
+            for n in range(len(parole), 0, -1):  # «Krefeld North Rhine-Westphalia»
+                nome = " ".join(parole[:n])
+                riga = self._citta(nome, "DE", None)
+                if riga is not None:
+                    return riga if self._citta(nome, "US", delaware) is None else None
+            return None
+        return None
+
     def _correzione_us(self, testo: str, base: GeoResult | None) -> GeoResult | None:
         """Correzioni USA: stato/nome + CAP a 5 cifre, «District of Columbia»,
-        sedi multiple. None = nessuna correzione (resta `base`)."""
+        sedi multiple. Cambia il risultato solo con una prova positiva:
+        None = resta `base`."""
         if not _FILTRO_US.search(testo):
             return None
         codici, rx = self._us()
         if self._altro_paese_esteso(testo):
             return None
         gia_us = base is not None and base.country == "US"
-        respinta: str | None = None
         for m in rx.finditer(testo):
             etichetta = m.group(1)
             riga = codici.get(etichetta) or next(
                 (r for r in codici.values() if r["nome"].lower() == etichetta.lower()), None)
-            if riga is None:
+            # con la virgola («Jakarta, ID, 12190») prova solo la Germania
+            if riga is None or ("," in m.group(0) and etichetta != "DE"):
                 continue
-            frammenti = [f.strip() for f in re.split(r"[,/|]", testo[:m.start()])]
-            citta = next((f for f in reversed(frammenti) if f), "")
-            # la citta' prima della sigla esiste in quello stato, oppure non
-            # esiste altrove; e il CAP e' davvero di quello stato
-            nello_stato = bool(citta) and self._pop_citta(citta, "US", riga["admin1"]) is not None
-            altrove = False
-            if citta and not nello_stato:
-                # pesa di piu' fuori dagli USA che in qualunque stato USA
-                fuori, dentro = self._connection().execute(
-                    """SELECT MAX(CASE WHEN l.country<>'US' THEN l.popolazione END),
-                              MAX(CASE WHEN l.country='US' THEN l.popolazione END)
-                       FROM nomi n JOIN luoghi l USING (geonameid)
-                       WHERE n.nome_chiave=? AND l.tipo='city'""", (_chiave(citta),)).fetchone()
-                altrove = fuori is not None and (dentro is None or fuori > dentro)
-            cap = m.group(2)
-            # «SC 88010-000» e' un CEP brasiliano, mai uno ZIP
-            zip_ok = not re.fullmatch(r"\d{5}-\d{3}", cap) and _zip_dello_stato(riga["admin1"], cap)
-            if zip_ok and not altrove:
-                return None if gia_us else self._state_result(riga)
-            if respinta is None:
-                respinta = (citta, etichetta)
-        if respinta is not None:
-            # «Milano, MI 20121», «Walldorf, DE 69190»: decide la citta' da sola,
-            # o la sigla letta come paese («Berlin, DE»); altrimenti vuoto
-            citta, etichetta = respinta
-            for prova in ([citta, f"{citta}, {etichetta}"] if citta else []):
-                sola = self._resolve_base(prova)
-                if (sola is not None and sola.status == "resolved" and sola.country != "US"
-                        and (sola.city or prova != citta)):
-                    return None if base == sola else sola
-            return self._unresolved()
+            if etichetta == "DE":
+                # «Gotha, DE, 99867»: Germania se la citta' e' tedesca e non del
+                # Delaware, o se il CAP non e' del Delaware (19...)
+                tedesca = self._citta_tedesca(testo[:m.start()])
+                if tedesca is not None or not m.group(2).startswith("19"):
+                    if base is not None and base.country == "DE":
+                        return None
+                    if tedesca is not None:
+                        return self._city_result(tedesca, None, None)
+                    return self._country_result(self._paese("DE"))
+            return None if gia_us else self._state_result(riga)
         if gia_us:
             return None
         if any(re.sub(r"\s+", " ", p).strip().lower() == "district of columbia"
@@ -729,9 +703,12 @@ class GeoNamesResolver:
                 altre = esiti[:i] + esiti[i + 1:]
                 m = re.search(r",\s*([A-Z]{2})\s*$", sede)
                 sola = esiti[i]
-                # la sede da sola gia' risolta in un altro paese da una citta'
-                # vera («Tel Aviv, IL») non diventa uno stato USA
-                if sola is not None and sola.status == "resolved" and sola.country != "US":
+                # la sede gia' risolta da sola in un altro paese, se il nome
+                # e' davvero li' («Tel Aviv, IL»), non diventa uno stato USA;
+                # «Hilton Head Island, SC» letta come Islanda invece si'
+                if (sola is not None and sola.status == "resolved" and sola.country != "US"
+                        and (sola.city or self._citta(sede.rsplit(",", 1)[0], sola.country, None)
+                             or self._stato(sede.rsplit(",", 1)[0], sola.country))):
                     continue
                 if (m and m.group(1) in codici and all(
                         e is not None and e.country == "US" for e in altre)):
