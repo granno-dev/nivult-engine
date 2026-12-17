@@ -3,6 +3,7 @@ import datetime as dt
 import gzip
 import importlib.util
 import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -182,7 +183,6 @@ def test_migrazione_0137_scope_ats_e_campi_completi():
 
 # ── Giro 2 (14/12 sera): salti D1/D2 contati, D4.1 in fascia A, residui ────
 
-from collections import Counter
 
 
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
@@ -807,18 +807,10 @@ def test_g8_non_conserva_regione_incoerente_o_spazzatura(stato, paese):
 
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
 @pytest.mark.parametrize("citta,loc,paese,raw,geo", [
-    ("On", "Scarborough,ON", "CA", {"countryCode": "CA", "state": "ON"},
-     _geo_risolto_senza_citta("CA", "Ontario", 6093943)),
-    ("Me", "Portsmouth, ME", "US", {"countryCode": "US"},
-     _geo_risolto_senza_citta("US", "Maine", 4972902)),
-    ("Vic", "Victoria, VIC", "AU", {"countryCode": "AU"},
-     _geo_risolto_senza_citta("AU", "Victoria", 2145234)),
-    ("Ål", "Somerville, AL", "US", {"countryCode": "US"},
-     _geo_risolto_senza_citta("US", "Alabama", 4829764)),
     ("Palazzo", "Milano, Lombardia", "IT", {"countryCode": "IT"},
      _geo_risolto_senza_citta("IT", "Lombardy", 3174619)),
 ])
-def test_g8_non_conserva_citta_sigla_omonima_o_edificio(citta, loc, paese, raw, geo):
+def test_g8_non_conserva_citta_edificio(citta, loc, paese, raw, geo):
     configura_snapshot(SNAPSHOT_REALE)
     try:
         out = ripara_mod.valuta_fascia_a(
@@ -830,44 +822,190 @@ def test_g8_non_conserva_citta_sigla_omonima_o_edificio(citta, loc, paese, raw, 
         configura_snapshot(None)
 
 
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("citta,loc,paese,raw,geo", [
+    ("On", "Scarborough,ON", "CA", {"countryCode": "CA", "state": "ON"},
+     _geo_risolto_senza_citta("CA", "Ontario", 6093943)),
+    ("Me", "Portsmouth, ME", "US", {"countryCode": "US"},
+     _geo_risolto_senza_citta("US", "Maine", 4972902)),
+])
+def test_g8_sigla_nel_campo_citta_e_dubbia_esce_offerta(citta, loc, paese, raw, geo):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        cont, reg = Counter(), {}
+        out = ripara_mod.valuta_fascia_a(
+            _riga_g8(location=loc, city=citta, country="MX", raw=raw), None, _geo=geo,
+            contatori=cont, _registro=reg)
+        assert out is None
+        assert cont["saltate_dubbie_geo"] == 1
+        assert next(iter(reg["dubbie"]))[0] == citta
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("campo,valore,vecchio,nuovo,atteso", [
+    ("state", "Victoria", "AU", "CA", "altro_paese"),
+    ("state", "Ontario", "CA", "US", "altro_paese"),
+    ("state", "Limburg", "NL", "DE", "altro_paese"),
+    ("state", "Córdoba", "AR", "ES", "altro_paese"),
+    ("state", "Ohio", "US", "FR", "altro_paese"),
+    ("state", "La Rioja", "AR", "ES", "dubbio"),
+    ("state", "Punjab", "PK", "IN", "dubbio"),
+    ("state", "London", None, "GB", "coerente"),
+    ("state", "東京", None, "JP", "coerente"),
+    ("state", "Region Hovedstaden", None, "DK", "coerente"),
+    ("state", "Co. Dublin", None, "IE", "coerente"),
+    ("state", "Gwent", None, "GB", "coerente"),
+    ("state", "Dubai, United Arab Emirates", None, "AE", "coerente"),
+    ("state", "Not specified", None, "US", "spazzatura"),
+    ("city", "On", "MX", "CA", "dubbio"),
+    ("city", "Palazzo", "MX", "IT", "spazzatura"),
+])
+def test_g8_classifica_valore_geo_tre_esiti(campo, valore, vecchio, nuovo, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        esito, _ = ripara_mod.classifica_valore_geo(
+            resolver_globale(), nuovo, vecchio, valore, campo=campo)
+        assert esito == atteso
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_g8_valore_finale_unico_toledo_michigan():
+    """Python e' l'unica autorita': citta' NULL in new_city e keep_city falso."""
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        r = _riga_g8(location="Toledo, Michigan", city="Toledo", country="MX", state="Michigan")
+        out = ripara_mod.valuta_fascia_a(
+            r, None, _geo=_geo_risolto_senza_citta("US", "Michigan", 5267773))
+        assert out["new_city"] is None and out["keep_city"] is False
+        assert "keep_city" in ripara_mod.SQL_UPDATE_JOB  # solo come controllo
+        assert "CASE WHEN" not in ripara_mod.SQL_UPDATE_JOB
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_g8_id_regione_non_sostituisce_geoname_citta_risolta():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        geo = {"country": "US", "state": None, "city": "Toledo", "geoname_id": 5174035,
+               "geo_status": "resolved", "remote_scope": None, "latitude": 41.6, "longitude": -83.5,
+               "conflitto": False, "motivo_salto": None}
+        r = _riga_g8(location="Toledo, OH", city=None, country="MX", state="Ohio")
+        out = ripara_mod.valuta_fascia_a(r, None, _geo=geo)
+        assert out["new_city"] == "Toledo" and out["new_geoname_id"] == 5174035
+        assert out["new_state"] == "Ohio"
+    finally:
+        configura_snapshot(None)
+
+
 # --- Invariante «mai degradare» nell'UPDATE SQL (Postgres usa-e-getta) -------
 # Si esegue solo con NIVULT_TEST_PG_DSN (un Postgres con «usa-e-getta» nel nome,
 # mai la produzione); altrimenti e' saltato.
-@pytest.mark.skipif(not os.environ.get("NIVULT_TEST_PG_DSN"), reason="serve un Postgres usa-e-getta")
-@pytest.mark.parametrize("stato,city,paese,atteso_stato,atteso_city", [
-    ("London", None, "GB", "London", None),
-    ("東京", None, "JP", "東京", None),
-    ("West Chester, Ohio", None, "US", "West Chester, Ohio", None),
-    ("Ohio", "Cleveland", "US", "Ohio", "Cleveland"),
-    ("Ohio", "Cleveland", "FR", None, None),          # incoerente col paese nuovo
-    ("Not specified", "Via Roma 4", "IT", None, None),  # spazzatura
-    ("Rottenstrasse 6, 3930 Visp VS", None, "CH", None, None),
-])
-def test_g8_sql_non_degrada_regione_e_citta(stato, city, paese, atteso_stato, atteso_city):
+def _dsn_usa_e_getta():
     import psycopg
-    resolver = resolver_globale()
-    if resolver is None:
-        pytest.skip("snapshot GeoNames assente")
-    keep_s = ripara_mod._valore_geo_coerente(resolver, paese, stato, campo="state")
-    keep_c = bool(city) and ripara_mod._valore_geo_coerente(resolver, paese, city, campo="city")
-    with psycopg.connect(os.environ["NIVULT_TEST_PG_DSN"], autocommit=True) as c:
-        c.execute("DROP TABLE IF EXISTS ats_jobs, offerte_dettagli")
+    dsn = os.environ["NIVULT_TEST_PG_DSN"]
+    nome = psycopg.conninfo.conninfo_to_dict(dsn).get("dbname", "")
+    if "usa_e_getta" not in nome:
+        pytest.exit(f"database '{nome}' non e' usa_e_getta: stop prima del DROP")
+    return dsn
+
+
+_CASI_E2E = [
+    ("toledo-michigan", {"location": "Toledo, Michigan", "city": "Toledo", "country": "MX",
+                             "state": "Michigan", "raw": {"countryCode": "US"}}, "US"),
+    ("london", {"location": None, "city": None, "country": None, "state": "London",
+                    "raw": {"countryCode": "GB", "state": "London"}}, "GB"),
+    ("tokyo", {"location": None, "city": None, "country": None, "state": "東京",
+                   "raw": {"countryCode": "JP", "state": "東京"}}, "JP"),
+    ("ohio-fr", {"location": None, "city": None, "country": "US", "state": "Ohio",
+                     "raw": {"countryCode": "FR"}}, "FR"),
+    ("victoria-ca", {"location": None, "city": None, "country": "AU", "state": "Victoria",
+                         "raw": {"countryCode": "CA"}}, "CA"),
+]
+
+
+@pytest.mark.skipif(not os.environ.get("NIVULT_TEST_PG_DSN"), reason="serve un Postgres usa-e-getta")
+@pytest.mark.parametrize("nome,kw,paese", _CASI_E2E, ids=[c[0] for c in _CASI_E2E])
+def test_g8_giro_vero_valuta_update_audit_annulla(nome, kw, paese, monkeypatch):
+    """Giro completo su Postgres usa-e-getta: valuta -> UPDATE -> audit -> annulla
+    -> ripristino identico. Il valore in DB, nell'audit e nel dizionario e' lo stesso."""
+    import psycopg
+    configura_snapshot(SNAPSHOT_REALE)
+    dsn = _dsn_usa_e_getta()
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    try:
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
+            c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
+                      " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
+                      " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
+                      " tec_v1_at timestamptz)")
+            c.execute("CREATE TABLE offerte_dettagli (job_id uuid PRIMARY KEY, state text, postal_code text,"
+                      " latitude float8, longitude float8, geo_da text, calcolato_at timestamptz)")
+            migr = Path(__file__).resolve().parent.parent / "migrations" / "0137_ats_jobs_geo_repair_audit.sql"
+            c.execute(migr.read_text())
+            jid = "00000000-0000-0000-0000-0000000000a1"
+            c.execute("INSERT INTO ats_jobs (id, country, city, location) VALUES (%s,%s,%s,%s)",
+                      (jid, kw["country"], kw["city"], kw["location"]))
+            c.execute("INSERT INTO offerte_dettagli (job_id, state) VALUES (%s,%s)", (jid, kw["state"]))
+            q_job = "SELECT country, city, location, geoname_id, geo_status, geo_snapshot_version," \
+                    " remote_scope, dq_version, dq_normalized_at FROM ats_jobs"
+            q_det = "SELECT state, postal_code, latitude, longitude, geo_da FROM offerte_dettagli"
+            prima = (c.execute(q_job).fetchone(), c.execute(q_det).fetchone())
+            riga = _riga_g8(id=jid, detail_job_id=jid, **kw)
+            p = ripara_mod.valuta_fascia_a(riga, None)
+            assert p is not None and p["new_country"] == paese, nome
+            p = {**p, "batch_id": str(__import__("uuid").uuid4())}
+            assert c.execute(ripara_mod.SQL_UPDATE_JOB, p).rowcount == 1
+            c.execute(ripara_mod.SQL_INSERT_AUDIT, p)
+            assert c.execute(ripara_mod.SQL_UPDATE_DETTAGLIO, p).rowcount == 1
+            # valore in DB == audit == dizionario
+            db_city = c.execute("SELECT city FROM ats_jobs").fetchone()[0]
+            db_state = c.execute("SELECT state FROM offerte_dettagli").fetchone()[0]
+            a_city, a_state = c.execute(
+                "SELECT new_city, new_state FROM ats_jobs_geo_repair_audit").fetchone()
+            assert (db_city, db_state) == (p["new_city"], p["new_state"]) == (a_city, a_state)
+            esiti = {"toledo-michigan": (None, "Michigan"), "london": (None, "London"),
+                     "tokyo": (None, "東京"), "ohio-fr": (None, None), "victoria-ca": (None, None)}
+            if nome in esiti:
+                assert (db_city, db_state) == esiti[nome], nome
+            st = Counter()
+            ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-23:59",
+                                st=st, t0=0)
+            assert st["rollback_non_ripristinati"] == 0
+            dopo = (c.execute(q_job).fetchone(), c.execute(q_det).fetchone())
+            assert dopo == prima, nome
+            assert c.execute("SELECT rolled_back_at IS NOT NULL FROM ats_jobs_geo_repair_audit").fetchone()[0]
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not os.environ.get("NIVULT_TEST_PG_DSN"), reason="serve un Postgres usa-e-getta")
+def test_g8_annulla_non_marca_se_non_ripristina(monkeypatch):
+    import psycopg
+    dsn = _dsn_usa_e_getta()
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP TABLE IF EXISTS ats_jobs_geo_repair_audit, ats_jobs, offerte_dettagli")
         c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
                   " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
-                  " dq_version text, dq_normalized_at timestamptz)")
+                  " dq_version text, dq_normalized_at timestamptz, profiled_at timestamptz,"
+                  " tec_v1_at timestamptz)")
         c.execute("CREATE TABLE offerte_dettagli (job_id uuid PRIMARY KEY, state text, postal_code text,"
                   " latitude float8, longitude float8, geo_da text, calcolato_at timestamptz)")
-        jid = "00000000-0000-0000-0000-000000000001"
-        c.execute("INSERT INTO ats_jobs (id, country, city) VALUES (%s, NULL, %s)", (jid, city))
-        c.execute("INSERT INTO offerte_dettagli (job_id, state) VALUES (%s, %s)", (jid, stato))
-        p = {"job_id": jid, "new_country": paese, "new_city": None, "new_geoname_id": None,
-                 "new_geo_status": "resolved", "new_geo_snapshot_version": "v", "new_remote_scope": None,
-                 "new_dq_version": "3A.1", "prev_country": None, "prev_city": city, "prev_location": None,
-                 "new_state": None, "new_postal_code": None, "new_latitude": None, "new_longitude": None,
-                 "new_geo_da": None, "prev_state": stato, "prev_postal_code": None, "prev_latitude": None,
-                 "prev_longitude": None, "prev_geo_da": None, "keep_state": keep_s, "keep_city": keep_c}
-        assert c.execute(ripara_mod.SQL_UPDATE_JOB, p).rowcount == 1
-        assert c.execute(ripara_mod.SQL_UPDATE_DETTAGLIO, p).rowcount == 1
-        got_c = c.execute("SELECT city FROM ats_jobs").fetchone()[0]
-        got_s = c.execute("SELECT state FROM offerte_dettagli").fetchone()[0]
-    assert (got_s, got_c) == (atteso_stato, atteso_city)
+        migr = Path(__file__).resolve().parent.parent / "migrations" / "0137_ats_jobs_geo_repair_audit.sql"
+        c.execute(migr.read_text())
+        jid = "00000000-0000-0000-0000-0000000000a2"
+        c.execute("INSERT INTO ats_jobs (id, country, city) VALUES (%s,'US','Altrove')", (jid,))
+        c.execute("""INSERT INTO ats_jobs_geo_repair_audit (job_id, batch_id, regola, prev_country,
+                     new_country, new_city, prev_detail_exists)
+                     VALUES (%s, gen_random_uuid(), 'x', 'MX', 'US', 'Toledo', false)""", (jid,))
+        st = Counter()
+        ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-23:59",
+                            st=st, t0=0)
+        assert st["rollback_non_ripristinati"] == 1
+        assert c.execute("SELECT rolled_back_at IS NULL FROM ats_jobs_geo_repair_audit").fetchone()[0]

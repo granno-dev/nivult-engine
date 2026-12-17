@@ -217,15 +217,15 @@ UPDATE ats_jobs
    AND tec_v1_at IS NULL
 """
 
-# Invariante «mai degradare» (17/12): se la regione/citta' attuale e' valorizzata
-# e coerente col paese finale (`keep_state`/`keep_city`, decisi dal resolver in
-# valuta_fascia_a) l'UPDATE non la porta a NULL nemmeno se new_* e' NULL: la
-# garanzia sta nello statement, non solo in Python.
+# Invariante «mai degradare» (17/12): Python (valuta_fascia_a) calcola il valore
+# finale UNA volta e lo statement scrive esattamente new_*, lo stesso valore
+# dell'audit. `keep_*` dice che il valore attuale era giudicato coerente: se
+# new_* fosse NULL la riga non si scrive (rowcount 0, contata) invece di
+# svuotarlo.
 SQL_UPDATE_JOB = """
 UPDATE ats_jobs
    SET country = %(new_country)s,
-       city = CASE WHEN %(new_city)s::text IS NULL AND %(keep_city)s::boolean
-                   THEN city ELSE %(new_city)s END,
+       city = %(new_city)s,
        geoname_id = %(new_geoname_id)s,
        geo_status = %(new_geo_status)s,
        geo_snapshot_version = %(new_geo_snapshot_version)s,
@@ -236,6 +236,7 @@ UPDATE ats_jobs
    AND country IS NOT DISTINCT FROM %(prev_country)s
    AND city IS NOT DISTINCT FROM %(prev_city)s
    AND location IS NOT DISTINCT FROM %(prev_location)s
+   AND NOT (%(new_city)s::text IS NULL AND city IS NOT NULL AND %(keep_city)s::boolean)
 """
 
 # Concorrenza per campo (giro 4b): l'upsert aggiorna solo se le colonne geo
@@ -244,8 +245,7 @@ UPDATE ats_jobs
 # INSERT ON CONFLICT non fa nulla e la riga viene contata come saltata).
 SQL_UPDATE_DETTAGLIO = """
 UPDATE offerte_dettagli
-   SET state = CASE WHEN %(new_state)s::text IS NULL AND %(keep_state)s::boolean
-                    THEN state ELSE %(new_state)s END,
+   SET state = %(new_state)s,
        postal_code = %(new_postal_code)s,
        latitude = %(new_latitude)s,
        longitude = %(new_longitude)s,
@@ -257,6 +257,7 @@ UPDATE offerte_dettagli
    AND latitude IS NOT DISTINCT FROM %(prev_latitude)s
    AND longitude IS NOT DISTINCT FROM %(prev_longitude)s
    AND geo_da IS NOT DISTINCT FROM %(prev_geo_da)s
+   AND NOT (%(new_state)s::text IS NULL AND state IS NOT NULL AND %(keep_state)s::boolean)
 """
 
 SQL_INSERT_DETTAGLIO = """
@@ -284,6 +285,7 @@ UPDATE ats_jobs j
    AND j.geoname_id IS NOT DISTINCT FROM a.new_geoname_id
    AND j.geo_status IS NOT DISTINCT FROM a.new_geo_status
    AND j.id = ANY(%s::uuid[])
+RETURNING j.id
 """
 
 SQL_ROLLBACK_DETTAGLIO = f"""
@@ -302,6 +304,7 @@ UPDATE offerte_dettagli d
    AND d.longitude IS NOT DISTINCT FROM a.new_longitude
    AND d.geo_da IS NOT DISTINCT FROM a.new_geo_da
    AND a.job_id = ANY(%s::uuid[])
+RETURNING d.job_id
 """
 
 
@@ -360,7 +363,7 @@ _CONTEE_GB_EXTRA = frozenset({
     "east lothian", "west lothian", "carmarthenshire", "pembrokeshire",
     "ceredigion", "gwynedd", "powys", "glamorgan", "monmouthshire",
     "flintshire", "denbighshire", "antrim", "armagh", "down", "fermanagh",
-    "londonderry", "derry", "tyrone",
+    "londonderry", "derry", "tyrone", "gwent",
 })
 _ALIAS_REGIONI_EXTRA = frozenset({
     ("DE", "baden wuerttemberg"), ("DE", "nrw"), ("DE", "nordrhein westfalen"),
@@ -397,57 +400,129 @@ def _riga_citta_coerente(resolver: GeoNamesResolver, country: str | None,
     return resolver._citta(grezzo, country, stato_row)
 
 
-def _valore_geo_coerente(resolver: GeoNamesResolver, country: str | None,
-                         valore: str | None, *, campo: str) -> bool:
-    """Vero se `valore` (regione o citta' storica) appartiene a `country`:
-    admin1/citta'/contea GB/alias noto del paese nuovo. Segnaposto, indirizzi
-    stradali, edifici e sigle di stato nella colonna city non sono conservati."""
-    if not country or not valore:
-        return False
-    if campo == "city":
-        return _riga_citta_coerente(resolver, country, valore) is not None
-    grezzo = valore.strip()
-    chiave = _chiave(grezzo)
-    if (not chiave or chiave in _VALORI_GEO_NON_VALIDI or chiave in _PAROLE_NO_STATO
-            or _sembra_indirizzo(grezzo) or len(grezzo) > 60):
-        return False
-    if (country, chiave) in _ALIAS_REGIONI_EXTRA:
-        return True
-    if country == "GB" and chiave in (_CONTEE_GB | _CONTEE_GB_EXTRA):
-        return True
-    paese = resolver._paese(grezzo, strutturato=True)
-    if paese is not None and paese["country"] == country:
-        return True
-    if resolver._stati(grezzo, country) or resolver._suddivisioni_da_codice(grezzo, country):
-        return True
-    if "," in grezzo:  # «West Chester, Ohio»: conta l'ultimo segmento
-        coda = grezzo.rsplit(",", 1)[1].strip()
-        p_coda = resolver._paese(coda, strutturato=True) if coda else None
-        if coda and not _sembra_indirizzo(grezzo) and (
-                resolver._stati(coda, country)
-                or (p_coda is not None and p_coda["country"] == country)):
-            return True
-    m_c = _RE_CONTEA.match(grezzo)
-    if m_c and country in ("US", "IE", "GB"):
-        base_c = (m_c.group(1) or m_c.group(2)).strip()
-        if resolver._stati(base_c, country) or resolver._citta(base_c, country, None) is not None:
-            return True
+ESITO_COERENTE = "coerente"
+ESITO_ALTRO_PAESE = "altro_paese"
+ESITO_SPAZZATURA = "spazzatura"
+ESITO_DUBBIO = "dubbio"
+_RE_PREFISSO_REGIONE = re.compile(
+    r"(?i)^(?:region|regione|provincia|province|state of|comune di)\s+(.+)$")
+
+
+def _candidati_geo(grezzo: str, country: str) -> list[str]:
+    """Forme del valore da provare: intero, senza CAP/sigla, base della
+    contea, senza prefisso «Region», ultimo segmento dopo la virgola."""
+    out = [grezzo]
+    resolver = resolver_globale()
     senza_cap = _RE_CAP_TESTA.sub("", grezzo).strip()
     m = _RE_PAREN_SIGLA.match(senza_cap) or _RE_CODA_SIGLA.match(senza_cap)
-    base = (m.group(1).strip()
-            if m and resolver._suddivisioni_da_codice(m.group(2), country)
-            else senza_cap)
-    if base != grezzo and _sembra_indirizzo(base):
-        return False
-    if (country, _chiave(base)) in _ALIAS_REGIONI_EXTRA or resolver._stati(base, country):
-        return True
-    return resolver._citta(base, country, None) is not None
+    if m and resolver is not None and resolver._suddivisioni_da_codice(m.group(2), country):
+        out.append(m.group(1).strip())
+    elif senza_cap != grezzo:
+        out.append(senza_cap)
+    mc = _RE_CONTEA.match(grezzo)
+    if mc:
+        out.append((mc.group(1) or mc.group(2)).strip())
+    mr = _RE_PREFISSO_REGIONE.match(grezzo)
+    if mr:
+        out.append(mr.group(1).strip())
+    if "," in grezzo:
+        out.append(grezzo.rsplit(",", 1)[1].strip())
+    visti: list[str] = []
+    for c in out:
+        if c and c not in visti and not _sembra_indirizzo(c):
+            visti.append(c)
+    return visti
+
+
+def classifica_valore_geo(resolver: GeoNamesResolver, nuovo: str | None,
+                          vecchio: str | None, valore: str | None, *,
+                          campo: str, st_row=None) -> tuple[str, str]:
+    """Giudica una regione/citta' storica rispetto al paese NUOVO.
+
+    Quattro esiti (17/12): ``coerente`` (si conserva), ``altro_paese`` (prova
+    di un altro paese o di un'altra regione: si toglie), ``spazzatura``
+    (segnaposto, indirizzo, edificio: si toglie), ``dubbio`` (non
+    riconosciuto o ambiguo: l'INTERA offerta esce dalla riparazione).
+    «Non riconosciuta» non vuol dire «sbagliata»: niente si svuota senza prova.
+    Una regione e' coerente solo se e' una suddivisione (admin1) del paese
+    nuovo; un omonimo che nel paese nuovo e' solo una citta' («Victoria» AU->CA,
+    «Ontario» CA->US, «Limburg» NL->DE) e' di un altro paese. Una suddivisione
+    omonima in piu' paesi («La Rioja», «Punjab») senza altra prova e' dubbia.
+    """
+    if not nuovo or not valore or not valore.strip():
+        return ("vuoto", "")
+    grezzo = valore.strip()
+    chiave = _chiave(grezzo)
+    if campo == "city" and len(grezzo) <= 3 and (
+            grezzo.upper() in _SUDDIVISIONI_ISO.get(nuovo, {})
+            or (grezzo.isalpha() and grezzo.isascii()
+                and resolver._suddivisioni_da_codice(grezzo.upper(), nuovo))):
+        return (ESITO_DUBBIO, "sigla di suddivisione nel campo citta'")
+    if (not chiave or chiave in _VALORI_GEO_NON_VALIDI or chiave in _PAROLE_NO_STATO
+            or _sembra_indirizzo(grezzo) or len(grezzo) > 60 or chiave.isdigit()):
+        return (ESITO_SPAZZATURA, "segnaposto/indirizzo/edificio/troppo lungo")
+    cands = _candidati_geo(grezzo, nuovo)
+    omonimo = False
+    for c in cands:
+        k = _chiave(c)
+        if (nuovo, k) in _ALIAS_REGIONI_EXTRA:
+            return (ESITO_COERENTE, "alias noto")
+        if nuovo == "GB" and k in (_CONTEE_GB | _CONTEE_GB_EXTRA):
+            return (ESITO_COERENTE, "contea GB")
+        p = resolver._paese(c, strutturato=True)
+        if p is not None and p["country"] == nuovo:
+            return (ESITO_COERENTE, "nome del paese nuovo")
+        if campo == "state":
+            if resolver._stati(c, nuovo) or resolver._suddivisioni_da_codice(c, nuovo):
+                altri = {r["country"] for r in resolver._stati(c, None)} - {nuovo}
+                if not altri:
+                    return (ESITO_COERENTE, "suddivisione del paese nuovo")
+                omonimo = True
+        elif resolver._citta(c, nuovo, st_row) is not None:
+            return (ESITO_COERENTE, "citta' del paese nuovo")
+    if omonimo:
+        return (ESITO_DUBBIO, "suddivisione omonima in piu' paesi")
+    if campo == "state":
+        for c in cands:
+            if resolver._citta(c, nuovo, None) is not None:
+                altri = {r["country"] for r in resolver._stati(c, None)} - {nuovo}
+                if vecchio and vecchio != nuovo and resolver._stati(c, vecchio):
+                    altri.add(vecchio)
+                if altri:
+                    return (ESITO_ALTRO_PAESE,
+                            "suddivisione di altro paese; nel nuovo solo citta' omonima")
+                return (ESITO_COERENTE, "citta' del paese nuovo, nessuna prova contraria")
+    for c in cands:
+        if campo == "state":
+            for r in resolver._stati(c, None):
+                if r["country"] != nuovo:
+                    return (ESITO_ALTRO_PAESE, f"suddivisione di {r['country']}")
+        p = resolver._paese(c, strutturato=True)
+        if p is not None and p["country"] != nuovo:
+            return (ESITO_ALTRO_PAESE, f"paese {p['country']}")
+        if campo == "city":
+            tutte = resolver._citta_righe(c, None, None)
+            paesi = {r["country"] for r in tutte}
+            if tutte and nuovo not in paesi:
+                return (ESITO_ALTRO_PAESE, "citta' di altro paese")
+            if (st_row is not None and nuovo in paesi
+                    and not resolver._citta_righe(c, nuovo, st_row)):
+                return (ESITO_ALTRO_PAESE, "citta' omonima in un'altra regione")
+    return (ESITO_DUBBIO, "non riconosciuto")
+
+
+def _valore_geo_coerente(resolver: GeoNamesResolver, country: str | None,
+                         valore: str | None, *, campo: str,
+                         vecchio: str | None = None, st_row=None) -> bool:
+    return classifica_valore_geo(resolver, country, vecchio, valore, campo=campo,
+                                 st_row=st_row)[0] == ESITO_COERENTE
 
 
 def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
                     contatori: Counter | None = None, *,
                     _geo: dict | None = None,
-                    conserva_coerenti: bool = True) -> dict | None:
+                    conserva_coerenti: bool = True,
+                    _registro: dict | None = None) -> dict | None:
     """Ricalcola la riga e decide se c'e' prova diretta (fascia A).
 
     Ritorna None se non c'e' prova diretta (fascia B: citta' singola senza
@@ -533,27 +608,53 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
 
     nuovo_city = geo["city"] or (riga.get("city") if len(segmenti) <= 1 else None)
     nuovo_stato = geo["state"] if geo_status == "resolved" else riga.get("state")
-    if conserva_coerenti and resolver is not None and geo_status == "resolved":
+    # Il valore finale si calcola UNA volta e lo stesso valore va in UPDATE,
+    # audit e contatori. Regione/citta' storiche che il nuovo valore non
+    # sostituisce sono giudicate: coerente -> conservata; altro paese o
+    # spazzatura -> tolta; dubbia -> l'INTERA offerta esce (niente si svuota
+    # senza prova).
+    classe_stato = classe_city = None
+    if conserva_coerenti and resolver is not None:
         st_row = resolver._stato(nuovo_stato, nuovo_c) if nuovo_stato else None
-        if nuovo_stato is None and _valore_geo_coerente(
-                resolver, nuovo_c, riga.get("state"), campo="state"):
-            nuovo_stato = riga.get("state")
-            senza_cap = _RE_CAP_TESTA.sub("", nuovo_stato.strip()).strip()
-            m = _RE_PAREN_SIGLA.match(senza_cap) or _RE_CODA_SIGLA.match(senza_cap)
-            base_st = (m.group(1).strip()
-                       if m and resolver._suddivisioni_da_codice(m.group(2), nuovo_c)
-                       else senza_cap)
-            st_row = (resolver._stato(nuovo_stato, nuovo_c)
-                      or resolver._stato(base_st, nuovo_c))
-            if st_row is not None:
-                geoname_id = st_row["geonameid"]
-        if nuovo_city is None:
-            ct_row = _riga_citta_coerente(resolver, nuovo_c, riga.get("city"), st_row)
-            if ct_row is not None:
+        giudizi = []
+        if nuovo_stato is None and riga.get("state"):
+            classe_stato, motivo_s = classifica_valore_geo(
+                resolver, nuovo_c, vecchio_db, riga.get("state"), campo="state")
+            giudizi.append(("state", riga.get("state"), classe_stato, motivo_s))
+            if classe_stato == ESITO_COERENTE:
+                nuovo_stato = riga.get("state")
+                senza_cap = _RE_CAP_TESTA.sub("", nuovo_stato.strip()).strip()
+                m = _RE_PAREN_SIGLA.match(senza_cap) or _RE_CODA_SIGLA.match(senza_cap)
+                base_st = (m.group(1).strip()
+                           if m and resolver._suddivisioni_da_codice(m.group(2), nuovo_c)
+                           else senza_cap)
+                st_row = (resolver._stato(nuovo_stato, nuovo_c)
+                          or resolver._stato(base_st, nuovo_c))
+                # l'id della regione vale solo se la citta' non e' risolta
+                if st_row is not None and nuovo_city is None and geo_status == "resolved":
+                    geoname_id = st_row["geonameid"]
+        if nuovo_city is None and riga.get("city"):
+            classe_city, motivo_c = classifica_valore_geo(
+                resolver, nuovo_c, vecchio_db, riga.get("city"), campo="city",
+                st_row=st_row)
+            giudizi.append(("city", riga.get("city"), classe_city, motivo_c))
+            if classe_city == ESITO_COERENTE:
                 nuovo_city = riga.get("city")
-                geoname_id = ct_row["geonameid"]
-                if prev_geo_da != "dichiarato" or prev_lat is None:
-                    lat, lon, geo_da = ct_row["lat"], ct_row["lon"], "geonames"
+                ct_row = _riga_citta_coerente(resolver, nuovo_c, nuovo_city, st_row)
+                if ct_row is not None and geo_status == "resolved":
+                    geoname_id = ct_row["geonameid"]
+                    if prev_geo_da != "dichiarato" or prev_lat is None:
+                        lat, lon, geo_da = ct_row["lat"], ct_row["lon"], "geonames"
+        for campo, valore, classe, motivo in giudizi:
+            if _registro is not None and classe != ESITO_COERENTE:
+                chiave_r = {ESITO_SPAZZATURA: "spazzatura", ESITO_ALTRO_PAESE: "altro",
+                            ESITO_DUBBIO: "dubbie"}[classe]
+                _registro.setdefault(chiave_r, Counter())[
+                    (valore, vecchio_db, nuovo_c, campo, motivo)] += 1
+        if any(g[2] == ESITO_DUBBIO for g in giudizi):
+            if contatori is not None:
+                contatori["saltate_dubbie_geo"] += 1
+            return None
     nuovo_cap = riga.get("postal_code")
 
     job_cambia = any((
@@ -573,12 +674,14 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
     )
     if not job_cambia and not det_cambia:
         return None
-    keep_state = bool(
-        conserva_coerenti and resolver is not None and riga.get("state")
-        and _valore_geo_coerente(resolver, nuovo_c, riga.get("state"), campo="state"))
-    keep_city = bool(
-        conserva_coerenti and resolver is not None and riga.get("city")
-        and _valore_geo_coerente(resolver, nuovo_c, riga.get("city"), campo="city"))
+    # keep_* = il valore ATTUALE era giudicato coerente: nello statement fa da
+    # controllo (mai svuotarlo), non decide il valore finale.
+    keep_state = classe_stato == ESITO_COERENTE
+    keep_city = classe_city == ESITO_COERENTE
+    if (keep_state and nuovo_stato is None) or (keep_city and nuovo_city is None):
+        if contatori is not None:
+            contatori["saltate_svuota_coerente"] += 1
+        return None
     return {
         "job_id": str(riga["id"]),
         "regola": regola,
@@ -925,6 +1028,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         fh_varianti = gzip.open(percorso_v, "wt", encoding="utf-8")  # noqa: SIM115
         log.info("Varianti valutate (fascia A + non + senza raw) -> %s", percorso_v)
 
+    registro_geo: dict = {}
     st = Counter()
     t0 = time.time()
     paesi_da = Counter()
@@ -1008,7 +1112,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             riga.get("location"), riga.get("country"),
                             riga.get("state"), riga.get("city"), raw=riga.get("raw"))
                     esito = valuta_fascia_a(riga, versione_snapshot, contatori=st, _geo=geo_eff,
-                                            conserva_coerenti=conserva_coerenti)
+                                            conserva_coerenti=conserva_coerenti,
+                                            _registro=registro_geo)
                     if fh_varianti is not None:
                         rc_v, rs_v, _ = geo_dichiarata_raw(riga.get("raw"))
                         res_sf, ev_sf = cache_sf[riga.get("location")]
@@ -1155,6 +1260,8 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         "a_paese": dict(paesi_a.most_common()),
         "regole": dict(regole.most_common()),
         "matrice_top40": matrice,
+        "valori_geo_tolti_dubbi_top30": {
+            k: [[list(v), n] for v, n in c.most_common(30)] for k, c in registro_geo.items()},
         "updated_stimati_v1_changes": st["riparate" if conferma else "da_riparare"],
         "g3_ripristino_marcatori": {
             "attivo": ripristina_marcatori,
@@ -1208,12 +1315,25 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
         last_id = ids[-1]
         if conferma:
             with conn.transaction():
-                n_job = conn.execute(SQL_ROLLBACK_JOB, (ids,)).rowcount
-                conn.execute(SQL_ROLLBACK_DETTAGLIO, (ids,))
-                conn.execute(f"""
-                    UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
-                     WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
-                """, (ids,))
+                job_ok = {str(r[0]) for r in conn.execute(SQL_ROLLBACK_JOB, (ids,)).fetchall()}
+                det_ok = {str(r[0]) for r in conn.execute(SQL_ROLLBACK_DETTAGLIO, (ids,)).fetchall()}
+                con_det = {str(r[0]) for r in conn.execute(
+                    f"SELECT job_id FROM {TABELLA_AUDIT} WHERE prev_detail_exists "
+                    "AND job_id = ANY(%s::uuid[])", (ids,)).fetchall()}
+                # una riga e' «annullata» solo se e' stata davvero ripristinata
+                # (job e, se esisteva, dettaglio): altrimenti resta aperta e si segnala
+                ripristinate = [j for j in ids if j in job_ok and (j not in con_det or j in det_ok)]
+                n_job = len(job_ok)
+                if ripristinate:
+                    conn.execute(f"""
+                        UPDATE {TABELLA_AUDIT} SET rolled_back_at = now()
+                         WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
+                    """, (ripristinate,))
+            if len(ripristinate) < len(ids):
+                st["rollback_non_ripristinati"] += len(ids) - len(ripristinate)
+                log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
+                            "nell'audit, riga cambiata dopo la riparazione)",
+                            len(ids) - len(ripristinate))
             st["rollback_eseguiti"] += n_job
             if pausa_ms:
                 time.sleep(pausa_ms / 1000)
