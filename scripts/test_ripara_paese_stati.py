@@ -1421,7 +1421,6 @@ def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path, monkeyp
         except psycopg.errors.LockNotAvailable:
             rilascia.set()
             raise
-    import time as time_mod
     monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
     th = threading.Thread(target=tieni)
     th.start()
