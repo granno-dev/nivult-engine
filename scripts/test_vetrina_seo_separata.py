@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -243,6 +244,9 @@ def _prepara_repo_pubblicazione(tmp_path: Path) -> tuple[Path, Path, Path]:
     (seo / "_redirects").write_text("/stantio / 301\n")
     (seo / ".generazione.json").write_text(json.dumps({
         "date": datetime.now(UTC).date().isoformat(), "ats_pages": 28}))
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "manifest-ultimo.json").write_text(json.dumps(_manifest_vetrina()))
     return origin, base, other, seo, head_manuale
 
 
@@ -253,6 +257,7 @@ def _lancia_pubblica(base: Path, seo: Path, tmp_path: Path) -> subprocess.Comple
         "NIVULT_VETRINA_SEO_DIR": str(seo),
         "NIVULT_VETRINA_LOG": str(tmp_path / "pagine-seo.log"),
         "NIVULT_SEO_TMPDIR": str(tmp_path),
+        "NIVULT_EXPORT_DIR": str(tmp_path / "exports"),
         "GIT_SSH_COMMAND": "/bin/true",
         "PYTHONPATH": str(ROOT / "src"),
     }
@@ -264,7 +269,7 @@ def test_pubblica_vetrina_da_origin_main_senza_perdere_manuali(tmp_path):
     _origin, base, other, seo, _head_manuale = _prepara_repo_pubblicazione(tmp_path)
     idx_other = other / "vetrina" / "index.html"
     prima = idx_other.read_text(encoding="utf-8")
-    idx_other.write_text(prima.replace('data-stat="jobs">6.3M+<', 'data-stat="jobs">1+<'))
+    idx_other.write_text(re.sub(r'(data-stat="jobs">)[^<]+(<)', r"\g<1>1+\g<2>", prima))
     _git(other, "add", "vetrina/index.html")
     _git(other, "commit", "-m", "contatore volutamente diverso")
     _git(other, "push", "origin", "main")

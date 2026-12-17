@@ -30,6 +30,40 @@ def _facts() -> dict:
     return TRUTH["facts"]
 
 
+def _facts_live() -> dict:
+    """Sul VPS i file statici sono generati dal manifest reale (--solo-stats)."""
+    if MANIFEST_REAL.is_file():
+        truth = ps.sincronizza_truth_da_manifest(
+            json.loads(MANIFEST_REAL.read_text(encoding="utf-8")))
+        if truth:
+            return truth["facts"]
+    return _facts()
+
+
+def _contatori_statici(pagina: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for key, value in re.findall(r'<(?:b|span)\b[^>]*\bdata-stat="([^"]+)"[^>]*>([^<]*)<', pagina):
+        out.setdefault(key, set()).add(value.strip())
+    return out
+
+
+def _verifica_contatori_allineati(pagina: str, truth: dict) -> None:
+    facts = truth["facts"]
+    attesi = {
+        "jobs": facts["active_job_postings"]["rounded"],
+        "companies": facts["companies_count"]["rounded"],
+        "countries": facts["countries_count"]["rounded"],
+        "platforms": facts["ats_sources_live"]["display"],
+    }
+    trovati = _contatori_statici(pagina)
+    assert set(trovati) == set(attesi)
+    for key, expected in attesi.items():
+        assert trovati[key] == {expected}, (
+            f"data-stat={key!r} statico {sorted(trovati[key])} superato rispetto "
+            f"al manifest ({expected!r}): aggiornare con "
+            f"python -m nivult.ats.pagine_seo --solo-stats --vetrina vetrina")
+
+
 def _iso(value: str) -> date:
     parsed = date.fromisoformat(value)
     assert parsed.isoformat() == value
@@ -104,23 +138,39 @@ def test_arrotonda_other_callers_never_zero_plus(valore: int, atteso: str):
 
 
 def test_four_counters_with_real_manifest_shape_and_file():
-    manifests = [_manifest_vetrina()]
+    truth = ps.sincronizza_truth_da_manifest(_manifest_vetrina())
+    facts = truth["facts"]
+    assert facts["active_job_postings"]["rounded"] == "6.3M+"
+    assert facts["companies_count"]["rounded"] == "73,000+"
+    assert facts["countries_count"]["rounded"] == "240+"
+    assert facts["ats_sources_live"]["display"] == "60+"
+    snippet = ('<b data-stat="jobs">0+</b><b data-stat="companies">0+</b>'
+               '<b data-stat="countries">0+</b><span data-stat="platforms">0+</span>')
+    page = ps._sostituisci_stats_html(snippet, truth)
+    for key, expected in (("jobs", "6.3M+"), ("companies", "73,000+"),
+                          ("countries", "240+"), ("platforms", "60+")):
+        assert f'data-stat="{key}">{expected}<' in page
+    llms = ps.blocco_llms_stats(truth)
+    assert "240+ countries and territories (248)" in llms
+    assert not re.search(r"\b0\+", llms)
+
     if MANIFEST_REAL.is_file():
-        manifests.append(json.loads(MANIFEST_REAL.read_text(encoding="utf-8")))
-    for manifest in manifests:
-        truth = ps.sincronizza_truth_da_manifest(manifest)
-        facts = truth["facts"]
-        assert facts["active_job_postings"]["rounded"] == "6.3M+"
-        assert facts["companies_count"]["rounded"] == "73,000+"
-        assert facts["countries_count"]["rounded"] == "240+"
-        assert facts["ats_sources_live"]["display"] == "60+"
-        page = ps._sostituisci_stats_html((VETRINA / "index.html").read_text(encoding="utf-8"), truth)
-        for key, expected in (("jobs", "6.3M+"), ("companies", "73,000+"),
-                              ("countries", "240+"), ("platforms", "60+")):
-            assert f'data-stat="{key}">{expected}<' in page
-        llms = ps.blocco_llms_stats(truth)
-        assert "240+ countries and territories (248)" in llms
-        assert not re.search(r"\b0\+", llms)
+        manifest = json.loads(MANIFEST_REAL.read_text(encoding="utf-8"))
+        reale = ps.sincronizza_truth_da_manifest(manifest)
+        assert reale is not None
+        _verifica_contatori_allineati(
+            (VETRINA / "index.html").read_text(encoding="utf-8"), reale)
+
+
+def test_four_counters_segnala_cifre_statiche_superate():
+    reale = ps.sincronizza_truth_da_manifest(_manifest_vetrina(offerte=5_896_694))
+    assert reale["facts"]["active_job_postings"]["rounded"] == "5.8M+"
+    stantia = ('<b data-stat="jobs">6.3M+</b><b data-stat="companies">73,000+</b>'
+               '<b data-stat="countries">240+</b><span data-stat="platforms">60+</span>')
+    with pytest.raises(AssertionError, match="superato rispetto al manifest"):
+        _verifica_contatori_allineati(stantia, reale)
+    allineata = ps._sostituisci_stats_html(stantia, reale)
+    _verifica_contatori_allineati(allineata, reale)
 
 
 def test_small_positive_counts_never_render_zero_plus():
@@ -155,9 +205,9 @@ def test_static_files_never_show_zero_plus():
 
 def test_homepage_matches_truth_table():
     page = (VETRINA / "index.html").read_text(encoding="utf-8")
-    facts = _facts()
+    assert _facts()["ats_sources_live"]["value"] == 66
+    facts = _facts_live()
     sources = facts["ats_sources_live"]["display"]
-    assert facts["ats_sources_live"]["value"] == 66
     assert sources == "60+"
     for tag in ("description", "og:description", "twitter:description"):
         content = _meta(page, tag)
@@ -281,7 +331,7 @@ def test_llms_txt_structure_and_links():
     lines = text.splitlines()
     assert lines[0] == "# Nivult"
     quote = next(line for line in lines if line.startswith("> "))
-    facts = _facts()
+    facts = _facts_live()
     for token in ("B2B-only", "no candidate profiles", facts["ats_sources_live"]["display"],
                   facts["active_job_postings"]["rounded"], facts["companies_count"]["rounded"],
                   str(facts["free_trial_credits"]["value"])):
