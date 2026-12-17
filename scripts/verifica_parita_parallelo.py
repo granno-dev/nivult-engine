@@ -16,8 +16,12 @@ Comando (sotto cgroup da 8 GB come la catena):
 
 Come funziona:
   1. Apre UNA transazione `REPEATABLE READ READ ONLY` sul coordinatore e ne
-     esporta `pg_export_snapshot()`; la rilascia (`ROLLBACK`) nel `finally`
-     su OGNI uscita (ok, differenze, errore, timeout, SIGINT/SIGTERM/SIGHUP).
+     esporta `pg_export_snapshot()`; la transazione RESTA APERTA per tutte le
+     corse (attive A/B/C, aziende, scadute): gli worker la riusano con
+     `SET TRANSACTION SNAPSHOT`. `SET LOCAL idle_in_transaction_session_timeout = 0`
+     (vale solo per quella transazione) impedisce che il timeout di ruolo/DB
+     la chiuda a meta' prova. ROLLBACK nel `finally` su OGNI uscita (ok,
+     differenze, errore, timeout, SIGINT/SIGTERM/SIGHUP).
   2. `attive()` — tre corse con stesso `RUN_ID` e `now_ref`:
        A. N worker sull'intervallo 1 (cache fredda);
        B. 1 worker sullo STESSO intervallo 1 (cache calda dalla corsa A):
@@ -312,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
             with psycopg.connect(dsn, autocommit=True) as conn:
                 try:
                     conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    conn.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
                     snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
                     print(f"snapshot esportato: {snapshot} "
                           f"(tetto {args.timeout_minuti:g} min)", flush=True)
@@ -348,6 +353,83 @@ def main(argv: list[str] | None = None) -> int:
                         intervallo_az = _intervallo_da_query(
                             conn, sql_aziende, (), args.righe_aziende, args.offset_aziende,
                             "aziende")
+
+                    # A. N worker per primo su I1 (cache fredda); B. 1 worker dopo su I1
+                    # (cache calda): speedup prudente. C. N worker su I2 (freddo).
+                    a4 = _corri_attive(dsn, destinazione / "attive-w4", args.workers, snapshot,
+                                       intervallo_1, now_ref, run_date, run_id)
+                    _stampa_corsa(f"attive A: {args.workers}w su I1 (freddo)", a4)
+                    b1 = _corri_attive(dsn, destinazione / "attive-w1", 1, snapshot,
+                                       intervallo_1, now_ref, run_date, run_id)
+                    _stampa_corsa("attive B: 1w su I1 (caldo da A)", b1)
+                    c4 = _corri_attive(dsn, destinazione / "attive-w4-i2", args.workers, snapshot,
+                                       intervallo_2, now_ref, run_date, run_id)
+                    _stampa_corsa(f"attive C: {args.workers}w su I2 (freddo, pari dimensione)", c4)
+
+                    duck_a = _conteggio_duckdb(a4["jobs"])
+                    duck_b = _conteggio_duckdb(b1["jobs"])
+                    duck_c = _conteggio_duckdb(c4["jobs"])
+                    diff.extend(_diff_coppia(a4, b1, duck_a, duck_b, "attive I1"))
+                    if c4["parti_residue"] or duck_c != (c4["righe"], c4["righe"]) or \
+                            c4["manifest"].get("rows") != c4["righe"]:
+                        diff.append(f"attive I2: DuckDB={duck_c}, righe={c4['righe']}, "
+                                    f"parti_residue={c4['parti_residue']}")
+
+                    speedup_prudente = b1["secondi"] / max(a4["secondi"], 0.01)
+                    speedup_reale = b1["secondi"] / max(c4["secondi"], 0.01)
+                    print(f"DuckDB read_json attive: {args.workers}w(I1)={duck_a} "
+                          f"1w(I1)={duck_b} {args.workers}w(I2)={duck_c}")
+                    print(f"SPEEDUP attive prudente (1w caldo / {args.workers}w freddo I1) = "
+                          f"{speedup_prudente:.2f}x; realistico (1w caldo / {args.workers}w freddo I2) = "
+                          f"{speedup_reale:.2f}x")
+                    print(f"memoria attive: picco figli 1w<={b1['picco_figli_mb']} MB, "
+                          f"{args.workers}w(I1)<={a4['picco_figli_mb']} MB, "
+                          f"{args.workers}w(I2)<={c4['picco_figli_mb']} MB, "
+                          f"VmHWM padre={_hwm_kb() / 1024:.1f} MB", flush=True)
+
+                    if not args.salta_extra:
+                        if intervallo_az is not None:
+                            az4 = _corri_aziende(dsn, destinazione / "aziende-w4", args.workers,
+                                                 snapshot, intervallo_az, b1["indice_path"],
+                                                 run_date, run_id)
+                            _stampa_corsa(f"aziende: {args.workers}w (freddo)", az4)
+                            az1 = _corri_aziende(dsn, destinazione / "aziende-w1", 1,
+                                                 snapshot, intervallo_az, b1["indice_path"],
+                                                 run_date, run_id)
+                            _stampa_corsa("aziende: 1w (caldo)", az1)
+                            d_az4 = _conteggio_duckdb(az4["file"], colonna="company_slug")
+                            d_az1 = _conteggio_duckdb(az1["file"], colonna="company_slug")
+                            diff.extend(_diff_coppia(az4, az1, d_az4, d_az1, "aziende"))
+                            print(f"aziende: DuckDB {args.workers}w={d_az4} 1w={d_az1}, "
+                                  f"speedup={az1['secondi'] / max(az4['secondi'], 0.01):.2f}x", flush=True)
+                        else:
+                            print("aziende: SKIP (intervallo vuoto)", flush=True)
+
+                        if intervallo_sc is not None:
+                            sc4 = _corri_scadute(dsn, destinazione / "scadute-w4", args.workers,
+                                                 snapshot, intervallo_sc, 7, run_date, run_id)
+                            _stampa_corsa(f"scadute --giorni 7: {args.workers}w (freddo)", sc4)
+                            sc1 = _corri_scadute(dsn, destinazione / "scadute-w1", 1,
+                                                 snapshot, intervallo_sc, 7, run_date, run_id)
+                            _stampa_corsa("scadute --giorni 7: 1w (caldo)", sc1)
+                            d_sc4 = _conteggio_duckdb(sc4["file"])
+                            d_sc1 = _conteggio_duckdb(sc1["file"])
+                            diff.extend(_diff_coppia(sc4, sc1, d_sc4, d_sc1, "scadute"))
+                            print(f"scadute --giorni 7: DuckDB {args.workers}w={d_sc4} 1w={d_sc1}, "
+                                  f"speedup={sc1['secondi'] / max(sc4['secondi'], 0.01):.2f}x", flush=True)
+                        else:
+                            print("scadute --giorni 7: SKIP (intervallo vuoto)", flush=True)
+                    else:
+                        print("Extra (aziende, scadute --giorni 7): SALTATI (--salta-extra)", flush=True)
+
+                    if diff:
+                        print("PARITA' FALLITA: " + "; ".join(diff))
+                        rc = 1
+                    else:
+                        print(f"PARITA' OK: 0 differenze su attive ({a4['righe']} righe I1)"
+                              + ("" if args.salta_extra else ", aziende e scadute --giorni 7")
+                              + " (sha256, manifest, DuckDB)")
+                        rc = 0
                 finally:
                     try:
                         if not getattr(conn, "closed", False):
@@ -356,83 +438,6 @@ def main(argv: list[str] | None = None) -> int:
                                   "fotografia rilasciata.", flush=True)
                     except Exception as exc:  # noqa: BLE001 - la chiusura della connessione rilascia comunque
                         log.warning("ROLLBACK coordinatore non riuscito (%s): chiudo la connessione", exc)
-
-            # A. N worker per primo su I1 (cache fredda); B. 1 worker dopo su I1
-            # (cache calda): speedup prudente. C. N worker su I2 (freddo).
-            a4 = _corri_attive(dsn, destinazione / "attive-w4", args.workers, snapshot,
-                               intervallo_1, now_ref, run_date, run_id)
-            _stampa_corsa(f"attive A: {args.workers}w su I1 (freddo)", a4)
-            b1 = _corri_attive(dsn, destinazione / "attive-w1", 1, snapshot,
-                               intervallo_1, now_ref, run_date, run_id)
-            _stampa_corsa("attive B: 1w su I1 (caldo da A)", b1)
-            c4 = _corri_attive(dsn, destinazione / "attive-w4-i2", args.workers, snapshot,
-                               intervallo_2, now_ref, run_date, run_id)
-            _stampa_corsa(f"attive C: {args.workers}w su I2 (freddo, pari dimensione)", c4)
-
-            duck_a = _conteggio_duckdb(a4["jobs"])
-            duck_b = _conteggio_duckdb(b1["jobs"])
-            duck_c = _conteggio_duckdb(c4["jobs"])
-            diff.extend(_diff_coppia(a4, b1, duck_a, duck_b, "attive I1"))
-            if c4["parti_residue"] or duck_c != (c4["righe"], c4["righe"]) or \
-                    c4["manifest"].get("rows") != c4["righe"]:
-                diff.append(f"attive I2: DuckDB={duck_c}, righe={c4['righe']}, "
-                            f"parti_residue={c4['parti_residue']}")
-
-            speedup_prudente = b1["secondi"] / max(a4["secondi"], 0.01)
-            speedup_reale = b1["secondi"] / max(c4["secondi"], 0.01)
-            print(f"DuckDB read_json attive: {args.workers}w(I1)={duck_a} "
-                  f"1w(I1)={duck_b} {args.workers}w(I2)={duck_c}")
-            print(f"SPEEDUP attive prudente (1w caldo / {args.workers}w freddo I1) = "
-                  f"{speedup_prudente:.2f}x; realistico (1w caldo / {args.workers}w freddo I2) = "
-                  f"{speedup_reale:.2f}x")
-            print(f"memoria attive: picco figli 1w<={b1['picco_figli_mb']} MB, "
-                  f"{args.workers}w(I1)<={a4['picco_figli_mb']} MB, "
-                  f"{args.workers}w(I2)<={c4['picco_figli_mb']} MB, "
-                  f"VmHWM padre={_hwm_kb() / 1024:.1f} MB", flush=True)
-
-            if not args.salta_extra:
-                if intervallo_az is not None:
-                    az4 = _corri_aziende(dsn, destinazione / "aziende-w4", args.workers,
-                                         snapshot, intervallo_az, b1["indice_path"],
-                                         run_date, run_id)
-                    _stampa_corsa(f"aziende: {args.workers}w (freddo)", az4)
-                    az1 = _corri_aziende(dsn, destinazione / "aziende-w1", 1,
-                                         snapshot, intervallo_az, b1["indice_path"],
-                                         run_date, run_id)
-                    _stampa_corsa("aziende: 1w (caldo)", az1)
-                    d_az4 = _conteggio_duckdb(az4["file"], colonna="company_slug")
-                    d_az1 = _conteggio_duckdb(az1["file"], colonna="company_slug")
-                    diff.extend(_diff_coppia(az4, az1, d_az4, d_az1, "aziende"))
-                    print(f"aziende: DuckDB {args.workers}w={d_az4} 1w={d_az1}, "
-                          f"speedup={az1['secondi'] / max(az4['secondi'], 0.01):.2f}x", flush=True)
-                else:
-                    print("aziende: SKIP (intervallo vuoto)", flush=True)
-
-                if intervallo_sc is not None:
-                    sc4 = _corri_scadute(dsn, destinazione / "scadute-w4", args.workers,
-                                         snapshot, intervallo_sc, 7, run_date, run_id)
-                    _stampa_corsa(f"scadute --giorni 7: {args.workers}w (freddo)", sc4)
-                    sc1 = _corri_scadute(dsn, destinazione / "scadute-w1", 1,
-                                         snapshot, intervallo_sc, 7, run_date, run_id)
-                    _stampa_corsa("scadute --giorni 7: 1w (caldo)", sc1)
-                    d_sc4 = _conteggio_duckdb(sc4["file"])
-                    d_sc1 = _conteggio_duckdb(sc1["file"])
-                    diff.extend(_diff_coppia(sc4, sc1, d_sc4, d_sc1, "scadute"))
-                    print(f"scadute --giorni 7: DuckDB {args.workers}w={d_sc4} 1w={d_sc1}, "
-                          f"speedup={sc1['secondi'] / max(sc4['secondi'], 0.01):.2f}x", flush=True)
-                else:
-                    print("scadute --giorni 7: SKIP (intervallo vuoto)", flush=True)
-            else:
-                print("Extra (aziende, scadute --giorni 7): SALTATI (--salta-extra)", flush=True)
-
-            if diff:
-                print("PARITA' FALLITA: " + "; ".join(diff))
-                rc = 1
-            else:
-                print(f"PARITA' OK: 0 differenze su attive ({a4['righe']} righe I1)"
-                      + ("" if args.salta_extra else ", aziende e scadute --giorni 7")
-                      + " (sha256, manifest, DuckDB)")
-                rc = 0
     except export_parallel.WorkerError as exc:
         print(f"PARITA' FALLITA: worker terminato in errore:\n{exc}", file=sys.stderr)
         rc = 1

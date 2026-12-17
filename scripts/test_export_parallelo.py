@@ -716,3 +716,103 @@ def test_script_parita_differenza_esce_1_e_pulisce(banco, monkeypatch, capsys):
     assert rc == 1
     assert "PARITA' FALLITA" in capsys.readouterr().out
     assert not out.exists()
+
+
+class _CoordinatoreConRegistro:
+    """Connessione finta: delega al fake DB e registra ogni SQL (registro eventi)."""
+
+    def __init__(self, conn, eventi):
+        self._conn = conn
+        self._eventi = eventi
+        self.closed = False
+
+    def __getattr__(self, nome):
+        return getattr(self._conn, nome)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def execute(self, sql, params=()):
+        self._eventi.append(sql)
+        return self._conn.execute(sql, params)
+
+
+def _vp_con_registro(banco, monkeypatch, tmp_path):
+    """Script parita' con coordinatore a registro eventi; nessun Postgres."""
+    import verifica_parita_parallelo as vp
+    db, _radice = banco
+    eventi = []
+    monkeypatch.setattr(
+        vp.psycopg, "connect",
+        lambda dsn, **kw: _CoordinatoreConRegistro(db.connect(dsn, **kw), eventi))
+    monkeypatch.setenv("ATS_DATABASE_URL", "dsn-finto")
+    return vp, eventi, tmp_path / "prova-parita", tmp_path / "nivult-export.lock"
+
+
+def _spia_corsa(vp, monkeypatch, nome, eventi, azione=None):
+    """Avvolge _corri_<nome>: fallisce se il coordinatore ha gia' fatto ROLLBACK."""
+    reale = getattr(vp, f"_corri_{nome}")
+
+    def spia(*a, **k):
+        assert "ROLLBACK" not in eventi, \
+            f"{nome}: transazione coordinatore gia' chiusa (ROLLBACK) prima della corsa"
+        eventi.append(f">>> inizio {nome}")
+        try:
+            res = azione(*a, **k) if azione is not None else reale(*a, **k)
+        finally:
+            eventi.append(f">>> fine {nome}")
+        return res
+
+    monkeypatch.setattr(vp, f"_corri_{nome}", spia)
+
+
+_BEGIN_COORD = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+_SET_LOCAL_TIMEOUT = "SET LOCAL idle_in_transaction_session_timeout = 0"
+
+
+def test_script_parita_transazione_aperta_fino_alla_fine_di_ogni_corsa(banco, monkeypatch, tmp_path):
+    vp, eventi, out, lock = _vp_con_registro(banco, monkeypatch, tmp_path)
+    for nome in ("attive", "aziende", "scadute"):
+        _spia_corsa(vp, monkeypatch, nome, eventi)
+    rc = vp.main([
+        "--dir", str(out), "--righe", "100", "--offset", "10", "--workers", "4",
+        "--lock", str(lock), "--righe-scadute", "30", "--righe-aziende", "10"])
+    assert rc == 0
+    assert eventi.count("ROLLBACK") == 1
+    assert eventi.index("ROLLBACK") > eventi.index(">>> fine scadute")
+    assert eventi.index(_BEGIN_COORD) < eventi.index(_SET_LOCAL_TIMEOUT) < eventi.index("ROLLBACK")
+
+
+def test_script_parita_rollback_esattamente_una_volta_su_eccezione(banco, monkeypatch, capsys, tmp_path):
+    vp, eventi, out, lock = _vp_con_registro(banco, monkeypatch, tmp_path)
+
+    def esplodi(*_a, **_k):
+        raise RuntimeError("boom corsa attive")
+
+    _spia_corsa(vp, monkeypatch, "attive", eventi, azione=esplodi)
+    rc = vp.main([
+        "--dir", str(out), "--righe", "60", "--offset", "0", "--workers", "4",
+        "--lock", str(lock), "--salta-extra"])
+    assert rc == 2
+    assert "boom corsa attive" in capsys.readouterr().err
+    assert eventi.count("ROLLBACK") == 1
+    assert eventi.index("ROLLBACK") > eventi.index(">>> fine attive")
+
+
+def test_script_parita_rollback_esattamente_una_volta_su_timeout(banco, monkeypatch, capsys, tmp_path):
+    vp, eventi, out, lock = _vp_con_registro(banco, monkeypatch, tmp_path)
+
+    def lenta(*_a, **_k):
+        time.sleep(10)
+
+    _spia_corsa(vp, monkeypatch, "attive", eventi, azione=lenta)
+    rc = vp.main([
+        "--dir", str(out), "--righe", "60", "--offset", "0", "--workers", "4",
+        "--lock", str(lock), "--timeout-minuti", "0.01", "--salta-extra"])
+    assert rc == 2
+    assert "limite massimo di durata superato" in capsys.readouterr().err
+    assert eventi.count("ROLLBACK") == 1
+    assert eventi.index("ROLLBACK") > eventi.index(">>> fine attive")
