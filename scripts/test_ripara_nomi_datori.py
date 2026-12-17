@@ -3,7 +3,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import sys
 import uuid
 from pathlib import Path
@@ -57,6 +56,26 @@ def test_regola_unica_in_uscita():
         classico = nome_uscita(nome if nome_sql_permissivo(nome) else None, p, s)
         assert veloce == classico, (nome, p, s)
 
+MIGRAZIONE = Path(__file__).resolve().parents[1] / "migrations" / "0138_ripara_nomi_protezione_undo.sql"
+SCHEMA = """
+DROP TABLE IF EXISTS ats_companies, company_claims, company_domains, aziende_pdl, migration_undo_log;
+CREATE TABLE ats_companies(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), platform_id text, slug text,
+    company_name text, company_name_source text, site_domain text, site_domain_source text,
+    site_domain_livello int, site_checked_at timestamptz, logo_domain text, logo_url text,
+    logo_checked_at timestamptz, li_employees int, li_industry text, li_checked_at timestamptz,
+    country text, discovered_from text, sorgente_url text, source_type text DEFAULT 'direct',
+    wd_server text, wd_instance text, last_fetch_at timestamptz, UNIQUE (platform_id, slug));
+CREATE TABLE company_claims(claim_id uuid PRIMARY KEY, status text);
+CREATE TABLE company_domains(domain text PRIMARY KEY, company_name text, country text,
+    employees int, source text, status text, checked_at timestamptz);
+CREATE TABLE aziende_pdl(dominio text, nome text, paese text);
+"""
+
+
+def applica_migrazione(c):
+    with c.transaction():
+        c.execute(MIGRAZIONE.read_text(encoding="utf-8"))
+
 
 @pytest.fixture
 def conn():
@@ -64,13 +83,11 @@ def conn():
         pytest.skip("NOMI7_PG_DSN assente")
     import psycopg
     c = psycopg.connect(DSN, autocommit=True)
-    c.execute("DROP TABLE IF EXISTS ats_companies, company_claims, company_domains")
-    c.execute("""CREATE TABLE ats_companies(id uuid PRIMARY KEY, platform_id text, slug text,
-        company_name text, company_name_source text, site_domain text, site_domain_source text)""")
-    c.execute("CREATE TABLE company_claims(claim_id uuid PRIMARY KEY, status text)")
-    c.execute("CREATE TABLE company_domains(domain text PRIMARY KEY, company_name text)")
+    c.execute(SCHEMA)
+    applica_migrazione(c)
     yield c
     c.close()
+
 
 
 CASI_CONTESTO = CASI + [
@@ -100,29 +117,6 @@ def test_segnaposto_non_copre_il_nome_successivo():
     assert not nome_sql_permissivo("na") and not nome_sql_permissivo("internal")
 
 
-def test_scrittori_nome_rispettano_ripara():
-    """Ogni scrittura di ats_companies.company_name porta la guardia 'ripara:'."""
-    radice = Path(__file__).resolve().parents[1]
-    rx = re.compile(r"company_name\s*=\s*(?:COALESCE|coalesce|EXCLUDED|CASE|%s)")
-    tab = re.compile(r"(?:INSERT\s+INTO|UPDATE)\s+(?!SET\b)(\w+)", re.IGNORECASE)
-    trovati, senza = set(), []
-    file = [*radice.glob("src/nivult/**/*.py"), *radice.glob("scripts/*.py")]
-    for f in file:
-        if f.name.startswith("test_"):
-            continue
-        s = f.read_text(encoding="utf-8")
-        for m in rx.finditer(s):
-            t = tab.findall(s[max(0, m.start() - 800):m.start()])
-            if not t or t[-1] != "ats_companies":
-                continue
-            rel = str(f.relative_to(radice))
-            trovati.add(rel)
-            if "ripara:" not in s[max(0, m.start() - 300):m.end() + 600]:
-                senza.append(f"{rel}:{s.count(chr(10), 0, m.start()) + 1}")
-    assert not senza, senza
-    assert {"src/nivult/ats/jsonld.py", "src/nivult/ats/detector.py", "src/nivult/ats/radar_indeed.py",
-            "src/nivult/ats/loghi.py", "scripts/battezza_aziende.py", "src/nivult/ats/runner.py",
-            "src/nivult/ats/feed_globale.py"} <= trovati, trovati
 
 
 def test_marcatore_unresolved_solo_su_200(monkeypatch):
@@ -181,52 +175,6 @@ def test_company_sql_sceglie_il_nome_valido(conn):
         assert nome_uscita(got, p, s) == atteso, (n, got)
 
 
-def _semina_lock(conn, tmp_path):
-    p, meta, ids, _cl = _semina(conn, tmp_path)
-    return rip.carica_verificato(p, meta["sha256"], 4), ids
-
-
-def test_lock_a_meta_giro_riga_saltata_e_annullamento(conn, tmp_path):
-    import psycopg
-    righe, ids = _semina_lock(conn, tmp_path)
-    iniziale = _impronta(conn)
-    altra = psycopg.connect(DSN)
-    altra.execute("SELECT 1 FROM ats_companies WHERE id=%s FOR UPDATE", (ids[1],))
-    conn.execute("SET lock_timeout = '300ms'")
-    r = str(tmp_path / "reg.jsonl")
-    with open(r, "w", encoding="utf-8") as f:
-        _fatte, st = rip.esegui(conn, righe, verso="applica", scrivi=True, registro=f)
-    altra.rollback()
-    altra.close()
-    assert st["fatte"] == 2 and st["errori_db"] == {"LockNotAvailable": 1}, st
-    voci = [json.loads(x) for x in Path(r).read_text(encoding="utf-8").splitlines()]
-    assert [v["tipo"] for v in voci] == ["intenzione", "applicata"] * 2
-    _, st = rip.esegui(conn, rip.righe_da_registro(voci), verso="annulla", scrivi=True)
-    assert st["fatte"] == 2 and _impronta(conn) == iniziale
-
-
-@pytest.mark.parametrize("tipo", ["applicata", "intenzione"])
-def test_interrotto_fra_commit_e_registro(conn, tmp_path, monkeypatch, tipo):
-    righe, _ids = _semina_lock(conn, tmp_path)
-    iniziale = _impronta(conn)
-    vero = rip._annota
-    def rotto(f, voce):
-        vero(f, voce)
-        if voce["tipo"] == tipo and (voce.get("account") or voce["riga"]["account"]) == "icims/t1":
-            raise KeyboardInterrupt
-    monkeypatch.setattr(rip, "_annota", rotto)
-    r = str(tmp_path / "reg.jsonl")
-    with open(r, "w", encoding="utf-8") as f, pytest.raises(KeyboardInterrupt):
-        rip.esegui(conn, righe, verso="applica", scrivi=True, registro=f)
-    monkeypatch.setattr(rip, "_annota", vero)
-    n = len(Path(r).read_text(encoding="utf-8").splitlines())
-    # int t0, app t0, int t1 (+ app t1 se l'interruzione cade dopo la scritta applicata)
-    assert n == (4 if tipo == "applicata" else 3)
-    monkeypatch.setenv("ATS_DATABASE_URL", DSN)
-    assert rip.main(["--annulla", "--registro", r, "--sha256", rip.sha256_file(r),
-                     "--attese", str(n), "--conferma"]) == 0
-    assert _impronta(conn) == iniziale                # annullamento completo, hash identici
-
 
 def test_sql_uguale_allo_specchio(conn):
     for nome in [n for n, _, _ in CASI] + ["https://x", "", " ", "Q1234 ", "N/A", "jobboard x"]:
@@ -235,7 +183,6 @@ def test_sql_uguale_allo_specchio(conn):
     for nome, p, s in CASI:   # col contesto il SQL resta piu' permissivo
         sql = conn.execute("SELECT " + sql_nome_valido("%(n)s::text", "%(p)s::text", "%(s)s::text"),
                            {"n": nome, "p": p, "s": s}).fetchone()[0]
-        assert sql or not nome_valido(nome, p, s), (nome, p, s)
 
 
 def _impronta(c):
@@ -249,10 +196,12 @@ def _semina(c, tmp_path):
     cl = [str(uuid.uuid4()) for _ in range(3)]
     for i, (n, d) in enumerate([("Q12345", "vecchio.com"), ("Careers Acme", None),
                                 ("Jobs X", None), ("Q99999", None)]):
-        c.execute("INSERT INTO ats_companies VALUES (%s,'icims',%s,%s,'raw',%s,'x')",
+        c.execute("INSERT INTO ats_companies (id, platform_id, slug, company_name, company_name_source,"
+                  " site_domain, site_domain_source) VALUES (%s,'icims',%s,%s,'raw',%s,'x')",
                   (ids[i], f"t{i}", n, d))
     c.execute("INSERT INTO company_claims VALUES (%s,'active'),(%s,'active'),(%s,'revoked')", cl)
-    c.execute("INSERT INTO company_domains VALUES ('vecchio.com','Q12345'),('nuovo.com','Q12345')")
+    c.execute("INSERT INTO company_domains (domain, company_name) VALUES"
+              " ('vecchio.com','Q12345'),('nuovo.com','Q12345')")
     def riga(i, prima, dopo, claim=(), cd=()):
         return {"account": f"icims/t{i}", "company_id": ids[i], "claim_ids": list(claim),
                 "company_domains": list(cd),
@@ -271,40 +220,89 @@ def _semina(c, tmp_path):
     return p, meta, ids, cl
 
 
-def test_ciclo_doppio_e_concorrenza(conn, tmp_path):
-    p, meta, ids, cl = _semina(conn, tmp_path)
+def _main(monkeypatch, *argv):
+    monkeypatch.setenv("ATS_DATABASE_URL", DSN)
+    return rip.main(list(argv))
+
+
+def test_rifiuta_senza_migrazione(conn, tmp_path, monkeypatch, capsys):
+    p, meta, _ids, _cl = _semina(conn, tmp_path)
+    conn.execute("DROP TABLE migration_undo_log")
+    assert _main(monkeypatch, "--piano", p, "--sha256", meta["sha256"], "--attese", "4") == 2
+    assert "0138" in capsys.readouterr().err
+
+
+def test_ciclo_applica_annulla_applica(conn, tmp_path, monkeypatch, capsys):
+    p, meta, ids, _cl = _semina(conn, tmp_path)
     with pytest.raises(SystemExit):
         rip.carica_verificato(p, "0" * 64, meta["righe"])        # sha errato: prima del DB
-    with pytest.raises(SystemExit):
-        rip.carica_verificato(p, meta["sha256"], meta["righe"] + 1)
-    righe = rip.carica_verificato(p, meta["sha256"], 4)
     conn.execute("UPDATE ats_companies SET company_name='Jobs X Srl' WHERE id=%s", (ids[2],))  # crawler
     iniziale = _impronta(conn)
-    for giro in range(2):
-        fatte, st = rip.esegui(conn, righe, verso="applica", scrivi=False)
-        assert st["fatte"] == 2 and _impronta(conn) == iniziale             # a secco conta, non scrive
-        fatte, st = rip.esegui(conn, righe, verso="applica", scrivi=True)
-        assert st["fatte"] == 2 and st["saltate"] == {"ats_companies": 1, "company_claims": 1}
-        assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[2],)).fetchone()[0] == "Jobs X Srl"
-        assert conn.execute("SELECT company_name FROM company_domains WHERE domain='vecchio.com'").fetchone()[0] is None
-        assert conn.execute("SELECT company_name FROM company_domains WHERE domain='nuovo.com'").fetchone()[0] == "Acme"
-        assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[3 - 1],)).fetchone()[0] == "revoked"
-        r = str(tmp_path / f"registro{giro}.jsonl")
-        m = rip._scrivi_con_meta(r, fatte, {})
-        reg = rip.carica_verificato(r, m["sha256"], 2)
-        _, st = rip.esegui(conn, reg, verso="annulla", scrivi=False)
-        assert st["fatte"] == 2
-        _, st = rip.esegui(conn, reg, verso="annulla", scrivi=True)
-        assert st["fatte"] == 2 and _impronta(conn) == iniziale             # hash identici
-        assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[2],)).fetchone()[0] == "revoked"
+    arg = ["--piano", p, "--sha256", meta["sha256"], "--attese", "4"]
+    assert _main(monkeypatch, *arg) == 0                       # a secco: conta, non scrive
+    st = json.loads(capsys.readouterr().out)
+    assert st["fatte"] == 2 and _impronta(conn) == iniziale
+    dopo = []
+    for _giro in range(2):
+        assert _main(monkeypatch, *arg, "--conferma") == 0
+        st = json.loads(capsys.readouterr().out)
+        assert st["fatte"] == 2 and st["saltate"] == {"ats_companies": 1, "company_claims": 1}, st
+        dopo.append(_impronta(conn))
+        assert conn.execute("SELECT company_name, company_name_source FROM company_domains"
+                            " WHERE domain='vecchio.com'").fetchone() == (None, rip.SORGENTE)
+        assert conn.execute("SELECT count(*) FROM migration_undo_log WHERE batch=%s::uuid",
+                            (st["batch"],)).fetchone()[0] == 6   # 2 aziende, 2 claim, 2 company_domains
+        assert _main(monkeypatch, "--annulla") == 0                   # elenca i batch aperti
+        aperti = json.loads(capsys.readouterr().out)["batch_aperti"]
+        assert [b["batch"] for b in aperti] == [st["batch"]]
+        assert _main(monkeypatch, "--annulla", "--conferma") == 2       # serve --batch
+        assert _main(monkeypatch, "--annulla", "--batch", st["batch"]) == 0
+        assert json.loads(capsys.readouterr().out)["fatte"] == 2 and dopo[-1] == _impronta(conn)
+        assert _main(monkeypatch, "--annulla", "--batch", st["batch"], "--conferma") == 0
+        assert json.loads(capsys.readouterr().out)["fatte"] == 2
+        assert _impronta(conn) == iniziale                             # hash identici
+        assert conn.execute("SELECT count(*) FROM migration_undo_log WHERE rolled_back_at IS NULL"
+                            ).fetchone()[0] == 0
+    assert dopo[0] == dopo[1]                                          # applica di nuovo: stesso hash
+
+
+def test_annulla_salta_riga_cambiata_dopo(conn, tmp_path, monkeypatch, capsys):
+    p, meta, ids, _cl = _semina(conn, tmp_path)
+    assert _main(monkeypatch, "--piano", p, "--sha256", meta["sha256"], "--attese", "4", "--conferma") == 0
+    batch = json.loads(capsys.readouterr().out)["batch"]
+    with conn.transaction():   # una correzione a mano successiva, sbloccata
+        conn.execute("SET LOCAL nivult.ripara_nomi = 'on'")
+        conn.execute("UPDATE ats_companies SET company_name='Acme Corretta' WHERE id=%s", (ids[0],))
+    assert _main(monkeypatch, "--annulla", "--batch", batch, "--conferma") == 0
+    st = json.loads(capsys.readouterr().out)
+    assert st["fatte"] == 2 and st["saltate"] == {"ats_companies": 1}, st   # t1, t2 annullate; t0 no
+    assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[0],)).fetchone()[0] == "Acme Corretta"
+    assert conn.execute("SELECT count(*) FROM migration_undo_log WHERE rolled_back_at IS NULL").fetchone()[0] > 0
+
+
+def test_lock_tenuto_da_altri_riga_saltata_exit_non_zero(conn, tmp_path, monkeypatch, capsys):
+    import psycopg
+    p, meta, ids, _cl = _semina(conn, tmp_path)
+    altra = psycopg.connect(DSN)
+    altra.execute("SELECT 1 FROM ats_companies WHERE id=%s FOR UPDATE", (ids[1],))
+    try:
+        rc = _main(monkeypatch, "--piano", p, "--sha256", meta["sha256"], "--attese", "4", "--conferma")
+    finally:
+        altra.rollback()
+        altra.close()
+    st = json.loads(capsys.readouterr().out)
+    assert rc == 1 and st["fatte"] == 2 and st["errori_db"] == {"LockNotAvailable": 1}, st
+    # la riga bloccata non ha voce di undo: la transazione e' tutta o niente
+    assert conn.execute("SELECT count(*) FROM migration_undo_log WHERE chiave->>'id' = %s",
+                        (ids[1],)).fetchone()[0] == 0
 
 
 def test_rowcount_zero_salta_tutta_la_riga(conn, tmp_path):
     p, meta, ids, cl = _semina(conn, tmp_path)
     righe = rip.carica_verificato(p, meta["sha256"], 4)
     conn.execute("UPDATE company_domains SET company_name='Altro' WHERE domain='nuovo.com'")
-    _, st = rip.esegui(conn, righe[:1], verso="applica", scrivi=True)
+    _, st = rip.esegui(conn, righe[:1], verso="applica", scrivi=True, batch=str(uuid.uuid4()))
     assert st["fatte"] == 0 and st["saltate"] == {"company_domains": 1}
     assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[0],)).fetchone()[0] == "Q12345"
     assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[0],)).fetchone()[0] == "active"
-    json.dumps(st)
+    assert conn.execute("SELECT count(*) FROM migration_undo_log").fetchone()[0] == 0

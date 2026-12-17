@@ -679,8 +679,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             "company_name=COALESCE(%s, company_name), "
                             "site_domain=COALESCE(site_domain,%s), "
                             "company_name_source=%s "
-                            "WHERE platform_id=%s AND slug=%s "
-                            "AND NOT starts_with(coalesce(company_name_source, ''), 'ripara:')",
+                            "WHERE platform_id=%s AND slug=%s",
                             (meta["company_name"],
                              normalize_company_domain(meta["site_domain"]),
                              meta.get("company_name_source") or "unresolved",
@@ -692,8 +691,7 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         cur.execute(
                             "UPDATE ats_companies SET "
                             "company_name=COALESCE(%s, company_name), "
-                            "company_name_source=%s WHERE platform_id=%s AND slug=%s "
-                            "AND NOT starts_with(coalesce(company_name_source, ''), 'ripara:')",
+                            "company_name_source=%s WHERE platform_id=%s AND slug=%s",
                             (meta["company_name"], meta["company_name_source"],
                              az["platform_id"], az["slug"]))
                     conn.commit()

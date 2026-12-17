@@ -8,20 +8,22 @@ Tre passi, ognuno da riga di comando:
    per riga account, valori prima/dopo di nome e dominio (con le sorgenti),
    claim da revocare, righe `company_domains` prima/dopo. Accanto `<piano>.meta.json`
    con sha256 e conteggio.
-2. `--piano P --sha256 H --attese N [--conferma --registro R]`: sha e conteggio si
-   verificano PRIMA di connettersi. Ogni riga e' una transazione: lock, rilettura,
-   confronto col «prima»; se anche un solo valore e' diverso la riga intera
-   (nome, claim, company_domains) si salta e si conta. Un errore del DB su una
-   riga (lock, deadlock, timeout) salta e conta quella riga, mai l'uscita.
-   Il registro si scrive riga per riga con fsync: `intenzione` prima del commit,
-   `applicata` dopo; `<registro>.meta.json` (sha, righe) solo a fine giro.
-3. `--annulla --registro R --sha256 H --attese N [--conferma]` (N = righe del
-   registro): rimette il «prima» solo dove il valore vivo e' ancora il «dopo»;
-   un'`intenzione` senza `applicata` (giro interrotto fra commit e registro) si
-   decide sul valore vivo: se e' ancora il «prima» non e' mai stata committata.
-   Riattiva SOLO i claim revocati da quel giro. A secco conta davvero.
+2. `--piano P --sha256 H --attese N [--conferma]`: sha e conteggio si
+   verificano PRIMA di connettersi; lo script rifiuta di partire senza la
+   migrazione 0138. Ogni riga e' una transazione con
+   `SET LOCAL nivult.ripara_nomi = 'on'` (sblocca i trigger di protezione):
+   lock, rilettura, confronto col «prima»; se anche un solo valore e' diverso
+   la riga intera (nome, claim, company_domains) si salta e si conta. La voce
+   di undo va in `migration_undo_log` nella STESSA transazione: niente file di
+   registro. Con --conferma stampa il `batch`. Exit 1 se anche una sola riga
+   e' saltata per errore DB o connessione persa.
+3. `--annulla` senza --batch/--conferma elenca i batch aperti;
+   `--annulla --batch B [--conferma]` rimette il «prima» solo dove il valore
+   vivo e' ancora il «dopo» e marca `rolled_back_at`. A secco conta davvero.
 `--raw` (estratto account -> nomi grezzi) toglie dal piano le righe svuotate il
-cui raw porta un nome valido per la regola: il crawler lo rimetterebbe.
+cui raw porta un nome valido per la regola: COMPANY_SQL legge il raw in uscita
+e il nome tornerebbe comunque nell'export. Gli scrittori invece non possono
+piu' rimetterlo (trigger della 0138): il piano non esclude righe per loro.
 
 Non tocca mai `id`, `platform_id`, `slug`, `golden_id`. Il nome nuovo non viene
 mai scritto su un dominio vecchio giudicato sbagliato.
@@ -185,6 +187,7 @@ def _condivisi(piano: list[dict], scarti: dict) -> None:
 # ---------------------------------------------------------------- 2. applica / annulla
 _LEGGI = """SELECT company_name, company_name_source, site_domain, site_domain_source
               FROM ats_companies WHERE id = %s::uuid"""
+SCRIPT = "ripara_nomi_datori"
 
 
 def _vivo(conn, cid: str, lock: bool) -> dict | None:
@@ -201,10 +204,10 @@ def _claim_stati(conn, ids: list[str], lock: bool) -> dict:
         + (" FOR UPDATE" if lock else ""), (ids,)).fetchall())
 
 
-def _cd_nome(conn, dominio: str, lock: bool):
-    r = conn.execute("SELECT company_name FROM company_domains WHERE domain = %s"
+def _cd_vivo(conn, dominio: str, lock: bool):
+    r = conn.execute("SELECT company_name, company_name_source FROM company_domains WHERE domain = %s"
                      + (" FOR UPDATE" if lock else ""), (dominio,)).fetchone()
-    return ("<assente>",) if r is None else r
+    return ("<assente>", None) if r is None else tuple(r)
 
 
 def _uno(cur) -> None:
@@ -213,19 +216,26 @@ def _uno(cur) -> None:
 
 
 def _passo(conn, v: dict, da: str, a: str, stato_claim_da: str, stato_claim_a: str,
-           scrivi: bool) -> None:
+           scrivi: bool) -> list[tuple]:
     """Porta la riga da `da` ad `a` (prima->dopo o dopo->prima). Verifica tutto
-    prima di scrivere; qualunque differenza alza `Salta`."""
+    prima di scrivere; qualunque differenza alza `Salta`. Ritorna le voci di
+    undo (tabella, chiave, prima, dopo) delle scritture fatte."""
     if _vivo(conn, v["company_id"], scrivi) != v[da]:
         raise Salta("ats_companies")
     stati = _claim_stati(conn, v["claim_ids"], scrivi)
     if any(stati.get(c) != stato_claim_da for c in v["claim_ids"]):
         raise Salta("company_claims")
+    fonti_cd = {}
     for cd in v["company_domains"]:
-        if _cd_nome(conn, cd["domain"], scrivi)[0] != cd[da]:
+        nome, fonte = _cd_vivo(conn, cd["domain"], scrivi)
+        # all'andata conta il nome; al ritorno anche la marcatura della riparazione
+        if nome != cd[da] or (da == "dopo" and fonte != SORGENTE):
             raise Salta("company_domains")
+        fonti_cd[cd["domain"]] = fonte
     if not scrivi:
-        return
+        return []
+    acc = v["account"]
+    voci = [("ats_companies", {"account": acc, "id": v["company_id"]}, v["prima"], v["dopo"])]
     x = v[a]
     _uno(conn.execute("""
         UPDATE ats_companies SET company_name=%s, company_name_source=%s,
@@ -239,71 +249,98 @@ def _passo(conn, v: dict, da: str, a: str, stato_claim_da: str, stato_claim_a: s
                            " AND status=%s", (stato_claim_a, v["claim_ids"], stato_claim_da))
         if cur.rowcount != len(v["claim_ids"]):
             raise Salta("company_claims")
+        voci += [("company_claims", {"account": acc, "claim_id": c},
+                  {"status": "active"}, {"status": "revoked"}) for c in v["claim_ids"]]
     for cd in v["company_domains"]:
-        _uno(conn.execute("UPDATE company_domains SET company_name=%s WHERE domain=%s"
-                          " AND company_name IS NOT DISTINCT FROM %s",
-                          (cd[a], cd["domain"], cd[da])))
+        fonte_a = SORGENTE if a == "dopo" else cd.get("prima_fonte")
+        _uno(conn.execute("UPDATE company_domains SET company_name=%s, company_name_source=%s"
+                          " WHERE domain=%s AND company_name IS NOT DISTINCT FROM %s",
+                          (cd[a], fonte_a, cd["domain"], cd[da])))
+        voci.append(("company_domains", {"account": acc, "domain": cd["domain"]},
+                     {"company_name": cd["prima"],
+                      "company_name_source": fonti_cd[cd["domain"]] if a == "dopo" else fonte_a},
+                     {"company_name": cd["dopo"], "company_name_source": SORGENTE}))
+    return voci
 
 
-def _annota(registro, voce: dict) -> None:
-    """Una voce del registro, resa durevole subito (fsync)."""
-    if registro is None:
-        return
-    registro.write(json.dumps(voce, ensure_ascii=False, sort_keys=True) + "\n")
-    registro.flush()
-    os.fsync(registro.fileno())
+def migrazione_presente(conn) -> bool:
+    """Tabella di undo, colonna di marcatura e i due trigger della 0138."""
+    r = conn.execute("""
+        SELECT to_regclass('migration_undo_log') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'company_domains'
+                          AND column_name = 'company_name_source')
+           AND (SELECT count(*) FROM pg_trigger WHERE tgname IN
+                ('a0_ats_companies_conserva_ripara', 'a0_company_domains_conserva_ripara')) = 2
+    """).fetchone()
+    return bool(r and r[0])
 
 
-def righe_da_registro(voci: list[dict]) -> list[dict]:
-    """Le `intenzione` in ordine; quelle senza `applicata` portano
-    `solo_intenzione`: si decidono sul valore vivo."""
-    applicate = {x["account"] for x in voci if x.get("tipo") == "applicata"}
-    out = []
-    for x in voci:
-        if x.get("tipo") == "intenzione":
-            v = dict(x["riga"])
-            if v["account"] not in applicate:
-                v["solo_intenzione"] = True
-            out.append(v)
-    return out
+def righe_da_undo(conn, batch: str) -> list[dict]:
+    """Ricostruisce le righe del piano di un batch dalle voci non annullate."""
+    per = {}
+    for vid, tab, chiave, prima, dopo in conn.execute(
+            "SELECT id, tabella, chiave, prima, dopo FROM migration_undo_log"
+            " WHERE batch = %s::uuid AND rolled_back_at IS NULL ORDER BY id", (batch,)).fetchall():
+        v = per.setdefault(chiave["account"], {"account": chiave["account"], "claim_ids": [],
+                                               "company_domains": [], "undo_ids": []})
+        v["undo_ids"].append(vid)
+        if tab == "ats_companies":
+            v.update(company_id=chiave["id"], prima=prima, dopo=dopo)
+        elif tab == "company_claims":
+            v["claim_ids"].append(chiave["claim_id"])
+        else:
+            v["company_domains"].append({"domain": chiave["domain"], "prima": prima["company_name"],
+                                         "prima_fonte": prima["company_name_source"],
+                                         "dopo": dopo["company_name"]})
+    return list(per.values())
 
 
-def _ancora_prima(conn, v: dict) -> bool:
-    try:
-        _passo(conn, v, "prima", "dopo", "active", "revoked", False)
-    except Salta:
-        return False
-    return True
+def batch_aperti(conn) -> list[dict]:
+    return [dict(zip(("batch", "script", "piano_sha256", "voci", "applied_at"), (str(b), s, h, n, str(t))))
+            for b, s, h, n, t in conn.execute(
+                "SELECT batch, script, piano_sha256, count(*), min(applied_at) FROM migration_undo_log"
+                " WHERE rolled_back_at IS NULL GROUP BY 1, 2, 3 ORDER BY 5").fetchall()]
 
 
 def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
-           registro=None) -> tuple[list[dict], dict]:
+           batch: str | None = None, piano_sha: str = "") -> tuple[list[dict], dict]:
     """verso 'applica' (prima->dopo) o 'annulla' (dopo->prima). Una riga = una
-    transazione; un errore del DB su una riga la salta e la conta. Ritorna le
-    righe davvero committate (o, a secco, eseguibili)."""
+    transazione con `SET LOCAL nivult.ripara_nomi = 'on'` e la sua voce di undo
+    nella stessa transazione. Un errore del DB su una riga la salta e la conta
+    in `errori_db`; un valore vivo diverso la salta e la conta in `saltate`."""
     import psycopg
     if conn.info.transaction_status != 0:
         raise SystemExit("STOP: connessione con transazione aperta")
+    if scrivi and not batch:
+        raise SystemExit("STOP: scrittura senza batch")
     da, a = ("prima", "dopo") if verso == "applica" else ("dopo", "prima")
     sc_da, sc_a = ("active", "revoked") if verso == "applica" else ("revoked", "active")
     fatte = []
-    stats = {"fatte": 0, "saltate": {}, "errori_db": {}, "non_committate": 0,
-             "a_secco": not scrivi}
+    stats = {"fatte": 0, "saltate": {}, "errori_db": {}, "a_secco": not scrivi, "batch": batch}
     sequenza = righe if verso == "applica" else list(reversed(righe))
     for v in sequenza:
         if conn.closed:
             stats["connessione_persa"] = stats.get("connessione_persa", 0) + 1
             continue
         try:
-            if verso == "annulla" and v.get("solo_intenzione") and _ancora_prima(conn, v):
-                stats["non_committate"] += 1
-                continue
             with conn.transaction():
-                _passo(conn, v, da, a, sc_da, sc_a, scrivi)
                 if scrivi:
-                    _annota(registro, {"tipo": "intenzione", "riga": v})
-            if scrivi:
-                _annota(registro, {"tipo": "applicata", "account": v["account"]})
+                    conn.execute("SET LOCAL nivult.ripara_nomi = 'on'")
+                voci = _passo(conn, v, da, a, sc_da, sc_a, scrivi)
+                if scrivi and verso == "applica":
+                    with conn.cursor() as cur:
+                        cur.executemany(
+                            "INSERT INTO migration_undo_log (batch, script, piano_sha256, tabella,"
+                            " chiave, prima, dopo) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)",
+                            [(batch, SCRIPT, piano_sha, t, Jsonb(k), Jsonb(p), Jsonb(d))
+                             for t, k, p, d in voci])
+                elif scrivi:
+                    cur = conn.execute("UPDATE migration_undo_log SET rolled_back_at = now()"
+                                       " WHERE id = ANY(%s) AND rolled_back_at IS NULL",
+                                       (v["undo_ids"],))
+                    if cur.rowcount != len(v["undo_ids"]):
+                        raise Salta("migration_undo_log")
         except Salta as e:
             stats["saltate"][str(e)] = stats["saltate"].get(str(e), 0) + 1
             continue
@@ -316,6 +353,11 @@ def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
     return fatte, stats
 
 
+def Jsonb(x):
+    from psycopg.types.json import Jsonb as _J
+    return _J(x)
+
+
 def _connetti(dsn: str, scrittura: bool):
     import psycopg
     opz = "-c statement_timeout=60000 -c lock_timeout=5000"
@@ -324,17 +366,23 @@ def _connetti(dsn: str, scrittura: bool):
     return psycopg.connect(dsn, autocommit=True, options=opz)
 
 
+def codice_uscita(stats: dict) -> int:
+    """0 solo se ogni riga e' fatta o saltata per valore vivo diverso."""
+    return 1 if stats["errori_db"] or stats.get("connessione_persa") else 0
+
+
 def main(argv=None) -> int:
+    import uuid
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--genera-piano", action="store_true")
     ap.add_argument("--azioni")
     ap.add_argument("--stato")
     ap.add_argument("--raw")
     ap.add_argument("--piano")
-    ap.add_argument("--registro")
     ap.add_argument("--sha256")
     ap.add_argument("--attese", type=int)
     ap.add_argument("--annulla", action="store_true")
+    ap.add_argument("--batch")
     ap.add_argument("--conferma", action="store_true")
     a = ap.parse_args(argv)
     if a.genera_piano:
@@ -343,43 +391,35 @@ def main(argv=None) -> int:
                                                  "raw": a.raw, "fuori_piano": scarti})
         print(json.dumps({k: meta[k] for k in ("righe", "sha256")} | {"fuori_piano": len(scarti)}))
         return 0
-    if a.sha256 is None or a.attese is None:
-        print("STOP: servono --sha256 e --attese", file=sys.stderr)
+    if a.annulla and a.conferma and not a.batch:
+        print("STOP: --annulla --conferma richiede --batch", file=sys.stderr)
         return 2
-    if a.conferma and not a.registro:
-        print("STOP: --conferma richiede --registro", file=sys.stderr)
-        return 2
-    sorgente = a.registro if a.annulla else a.piano
-    righe = carica_verificato(sorgente, a.sha256, a.attese,   # prima del DB
-                              meta_obbligatoria=not a.annulla)
-    if a.annulla:
-        righe = righe_da_registro(righe)
-    if a.conferma and not a.annulla and os.path.exists(a.registro):
-        print("STOP: il registro esiste gia'", file=sys.stderr)
-        return 2
+    righe = []
+    if not a.annulla:
+        if a.sha256 is None or a.attese is None:
+            print("STOP: servono --sha256 e --attese", file=sys.stderr)
+            return 2
+        righe = carica_verificato(a.piano, a.sha256, a.attese)   # prima del DB
     dsn = os.environ.get("ATS_DATABASE_URL")
     if not dsn:
         print("STOP: ATS_DATABASE_URL non impostata", file=sys.stderr)
         return 2
-    registro = None
-    if a.conferma and not a.annulla:
-        fd = os.open(a.registro, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        registro = os.fdopen(fd, "w", encoding="utf-8")
-    try:
-        with _connetti(dsn, a.conferma) as conn:
-            _fatte, stats = esegui(conn, righe, verso="annulla" if a.annulla else "applica",
-                                   scrivi=a.conferma, registro=registro)
-    finally:
-        if registro is not None:
-            registro.close()
-    if registro is not None:
-        with open(a.registro, encoding="utf-8") as f:
-            n = sum(1 for x in f if x.strip())
-        meta = {"piano_sha256": a.sha256, "righe": n, "sha256": sha256_file(a.registro)}
-        Path(a.registro + ".meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
-        stats["registro"] = meta
+    with _connetti(dsn, a.conferma) as conn:
+        if not migrazione_presente(conn):
+            print("STOP: migrazione 0138 assente (undo/trigger)", file=sys.stderr)
+            return 2
+        if a.annulla:
+            if not a.batch:
+                print(json.dumps({"batch_aperti": batch_aperti(conn)}, ensure_ascii=False))
+                return 0
+            righe = righe_da_undo(conn, a.batch)
+            _f, stats = esegui(conn, righe, verso="annulla", scrivi=a.conferma, batch=a.batch)
+        else:
+            batch = str(uuid.uuid4()) if a.conferma else None
+            _f, stats = esegui(conn, righe, verso="applica", scrivi=a.conferma,
+                               batch=batch, piano_sha=a.sha256)
     print(json.dumps(stats, ensure_ascii=False))
-    return 0
+    return codice_uscita(stats)
 
 
 if __name__ == "__main__":

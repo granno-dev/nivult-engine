@@ -120,8 +120,6 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                                     "'smartrecruiters'", 'ats_companies.slug')}
                                   AND ats_companies.company_name
                                       IS DISTINCT FROM EXCLUDED.company_name
-                                  AND coalesce(ats_companies.company_name_source, '')
-                                      NOT LIKE 'ripara:%%'
                                 RETURNING (xmax = 0) AS inserito""",
                                 (tenant, nome_feed, paese.upper()))
                             riga_tenant = r2.fetchone()
