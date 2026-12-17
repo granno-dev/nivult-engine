@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Self, TextIO
 
+from .paesi_alias import iso_da_nome_intero
+
 ENV_SNAPSHOT = "NIVULT_GEONAMES_SNAPSHOT"
 SCHEMA_VERSION = "1"
 LINGUE_ALIAS = frozenset({"en", "it", "de", "fr", "es", "pt", "nl", "pl"})
@@ -473,9 +475,27 @@ class GeoNamesResolver:
                          state=nome_stato, city=row["nome"], lat=row["lat"], lon=row["lon"],
                          remote_scope=remote_scope, status="resolved")
 
+    def _omonimo_con_stato(self, parte: str, paese: str, parti: list[str]) -> bool:
+        """True se `parte` e' pure una citta' di un altro paese e un'altra parte
+        e' uno stato di quel paese (non del paese nominato)."""
+        citta = self._citta(parte, None, None)
+        if citta is None or citta["country"] == paese:
+            return False
+        return any(altra is not parte and self._stato(altra, citta["country"]) is not None
+                   and not self._stati(altra, paese)
+                   for altra in parti)
+
     def country(self, nome: str | None) -> GeoResult | None:
         try:
             row = self._paese(nome)
+            if row is None:
+                # ripiego: nome nella lingua del paese che lo snapshot non
+                # indicizza. Raggiungibile solo a DB sano (fail-closed).
+                iso = iso_da_nome_intero(nome)
+                if iso:
+                    righe = self._connection().execute(
+                        "SELECT * FROM luoghi WHERE tipo='country' AND country=?", (iso,)).fetchall()
+                    row = righe[0] if len(righe) == 1 else None
             return self._country_result(row) if row is not None else self._unresolved()
         except (OSError, sqlite3.Error):
             return self._unresolved()
@@ -512,6 +532,12 @@ class GeoNamesResolver:
                         # Georgia e altre collisioni admin/paese restano admin
                         # quando il contesto contiene una localita' separata.
                         if len(parti) > 1 and not resto and self._stati(parte):
+                            restanti.append(parte)
+                            continue
+                        # «Nederland, CO»: il nome del paese e' anche una citta'
+                        # e un altro pezzo e' uno stato di QUELL'altro paese.
+                        if len(parti) > 1 and not resto and self._omonimo_con_stato(
+                                parte, candidato["country"], parti):
                             restanti.append(parte)
                             continue
                         paese_row = candidato
