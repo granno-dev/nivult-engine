@@ -168,24 +168,27 @@ def impronta_ats(platform: str, slug: str) -> re.Pattern | None:
     qualsiasi della pagina non e' una prova (tenant workday «best» accettato
     da chiunque scrivesse «the best place to work», audit domini 16/12/2026) —
     il giudice cerca l'URL del tenant fra gli URL dichiarati della pagina.
-    """
+    Lo slug e' sempre con i CONFINI dell'alfabeto slug [a-z0-9-]: «acme»
+    non prova il tenant «acme2» ne' «xacme» (audit domini 17/12/2026)."""
     s = re.escape(slug)
+    pre = r"(?<![a-z0-9-])"
+    post = r"(?![a-z0-9-])"
     modello = {
-        "workday":         rf"{s}\.wd\d*\.myworkdayjobs|myworkdayjobs\.com/[^\"'\s]*{s}",
-        "greenhouse":      rf"greenhouse\.io/{s}\b",
-        "lever":           rf"lever\.co/{s}\b",
-        "smartrecruiters": rf"smartrecruiters\.com/{s}\b",
-        "personio":        rf"{s}\.jobs\.personio",
-        "ashby":           rf"ashbyhq\.com/{s}\b",
-        "workable":        rf"{s}\.workable\.com|apply\.workable\.com/{s}",
-        "teamtailor":      rf"{s}\.teamtailor\.com",
-        "recruitee":       rf"{s}\.recruitee\.com",
-        "hiringthing":     rf"{s}\.hiringthing\.com",
-        "jobscore":        rf"jobscore\.com/careers/{s}\b",
-        "join":            rf"join\.com/companies/{s}\b",
-        "hirehive":        rf"{s}\.hirehive\.com",
-        "catsone":         rf"{s}\.catsone\.com",
-        "freshteam":       rf"{s}\.freshteam\.com",
+        "workday":         rf"{pre}{s}{post}\.wd\d*\.myworkdayjobs|myworkdayjobs\.com/[^\"'\s]*{pre}{s}{post}",
+        "greenhouse":      rf"greenhouse\.io/{pre}{s}{post}",
+        "lever":           rf"lever\.co/{pre}{s}{post}",
+        "smartrecruiters": rf"smartrecruiters\.com/{pre}{s}{post}",
+        "personio":        rf"{pre}{s}{post}\.jobs\.personio",
+        "ashby":           rf"ashbyhq\.com/{pre}{s}{post}",
+        "workable":        rf"{pre}{s}{post}\.workable\.com|apply\.workable\.com/{pre}{s}{post}",
+        "teamtailor":      rf"{pre}{s}{post}\.teamtailor\.com",
+        "recruitee":       rf"{pre}{s}{post}\.recruitee\.com",
+        "hiringthing":     rf"{pre}{s}{post}\.hiringthing\.com",
+        "jobscore":        rf"jobscore\.com/careers/{pre}{s}{post}",
+        "join":            rf"join\.com/companies/{pre}{s}{post}",
+        "hirehive":        rf"{pre}{s}{post}\.hirehive\.com",
+        "catsone":         rf"{pre}{s}{post}\.catsone\.com",
+        "freshteam":       rf"{pre}{s}{post}\.freshteam\.com",
     }.get(platform)
     return re.compile(modello, re.I) if modello else None
 

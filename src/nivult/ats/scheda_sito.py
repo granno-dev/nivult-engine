@@ -47,16 +47,25 @@ TEXT:
 {t}"""
 
 
+class SitoBloccato(Exception):
+    """403: il sito ha risposto e rifiuta il bot (WAF, anti-bot). Non e'
+    trasporto ne' negazione d'identita': e' la misura che il sito prende
+    contro di noi — riprovarlo in un giro successivo non serve."""
+
+
 def _pagina(cli: httpx.Client, url: str) -> str | None:
-    """None = guasto di trasporto (rete, 5xx, 403/429): non un esito, si
-    riprova. «Sito non letto» NON e' una negazione: non azzera nulla e non
-    marca il controllo. "" = risposta vera senza contenuto utile (404,
-    non-HTML): esito."""
+    """None = guasto di trasporto (rete, 5xx, 429): non un esito, si
+    riprova. SitoBloccato = 403: il sito blocca il bot, esito definitivo
+    per questa chiamata — chi marca decide cosa scrivere. «Sito non letto»
+    NON e' una negazione: non azzera nulla e non marca il controllo.
+    "" = risposta vera senza contenuto utile (404, non-HTML): esito."""
     try:
         r = cli.get(url)
     except httpx.HTTPError:
         return None
-    if r.status_code >= 500 or r.status_code in (403, 429):
+    if r.status_code == 403:
+        raise SitoBloccato(url)
+    if r.status_code >= 500 or r.status_code == 429:
         return None
     if r.status_code != 200 or "html" not in r.headers.get(
             "content-type", "html"):
@@ -95,10 +104,13 @@ def descrizione_sito(html_pagina: str) -> str | None:
 def _testo_azienda(cli: httpx.Client, dominio: str, meta: dict | None = None) -> str | None:
     """La home piu' l'eventuale pagina about: testo pulito, tetto 12k.
     Se `meta` e' un dict ci mette la descrizione dall'intestazione.
-    None se la home non e' stata letta (trasporto): chi chiama non marca."""
+    None se la home non e' stata letta (trasporto): chi chiama non marca.
+    SitoBloccato se la home risponde 403: propagato, chi chiama marca."""
     base = f"https://{dominio}"
     try:
         home = _pagina(cli, base)
+    except SitoBloccato:
+        raise
     except Exception:                                # noqa: BLE001
         return None
     if home is None:
@@ -122,12 +134,58 @@ def _testo_azienda(cli: httpx.Client, dominio: str, meta: dict | None = None) ->
     return re.sub(r"\s+", " ", testo)[:12_000]
 
 
-def arricchisci(dsn: str, limite: int = 300) -> dict:
+# La coda si legge a PAGINE con cursore (job_count, platform_id, slug), non
+# con un LIMIT fisso: le risposte 429/5xx/rete non lasciano marcatore, quelle
+# righe restano in testa alla coda e con un LIMIT fisso il giro rigirerebbe
+# sempre sulle stesse (stesso difetto gia' visto in ats.dettagli). Col cursore
+# il giro scorre OLTRE le transitorie: si fermano solo al giro successivo.
+_CODA = """
+    SELECT platform_id, slug, job_count,
+           coalesce(logo_domain, site_domain), company_name,
+           site_domain_source
+      FROM ats_companies
+     WHERE is_active AND job_count > 0
+       AND coalesce(logo_domain, site_domain) IS NOT NULL
+       AND site_checked_at IS NULL
+       AND employees_reg IS NULL AND employees_wd IS NULL
+       {extra}
+     ORDER BY job_count DESC, platform_id, slug
+     LIMIT %s"""
+
+
+def _pagina_coda(c, cursore, pagina: int):
+    """Una pagina della coda e il cursore per la successiva."""
+    if cursore is None:
+        righe = c.execute(_CODA.format(extra=""), (pagina,)).fetchall()
+    else:
+        jc, pid, slug = cursore
+        extra = ("AND (job_count < %s OR (job_count = %s AND (platform_id > %s "
+                 "OR (platform_id = %s AND slug > %s))))")
+        righe = c.execute(_CODA.format(extra=extra),
+                          (jc, jc, pid, pid, slug, pagina)).fetchall()
+    if not righe:
+        return [], None
+    return righe, (righe[-1][2], righe[-1][0], righe[-1][1])
+
+
+def arricchisci(dsn: str, limite: int = 300,
+                tetto_tentativi: int | None = None) -> dict:
+    """Legge le schede dei siti fino a `limite` pagine davvero lette.
+
+    Il giro scorre la coda a pagine e si ferma quando: ha letto `limite`
+    siti, ha ESAMINATO `tetto_tentativi` candidati (il tetto alle
+    riprove delle transitorie 429/5xx/rete — restano NULL e si riprovano
+    al giro successivo, ma non bloccano questo giro), o la coda finisce.
+    403 = sito bloccato: marcatore di controllo, NESSUN altro campo
+    toccato, conteggio in stats["sito_bloccato"] — il sito esce dalla
+    coda perche' il bot e' rifiutato, riprovarlo e' inutile."""
     from .organico_dichiarato import _numeri
     from .profilo import _glm_flash
     from .registri_imprese import _norm
     stats = {"esaminate": 0, "con_testo": 0, "organico": 0,
-             "settore": 0, "errori_glm": 0}
+             "settore": 0, "errori_glm": 0, "letti": 0}
+    if tetto_tentativi is None:
+        tetto_tentativi = max(4 * limite, 600)
     cli = httpx.Client(timeout=15, headers={"User-Agent": _UA},
                        follow_redirects=True)
     modello = _glm_flash()
@@ -138,112 +196,119 @@ def arricchisci(dsn: str, limite: int = 300) -> dict:
     # e citazione restano vuoti, e GLM non si chiama piu' finche' non torna.
     solo_regex = False
     with psycopg.connect(dsn, autocommit=True) as c:
-        righe = c.execute("""
-            SELECT platform_id, slug,
-                   coalesce(logo_domain, site_domain), company_name,
-                   site_domain_source
-              FROM ats_companies
-             WHERE is_active AND job_count > 0
-               AND coalesce(logo_domain, site_domain) IS NOT NULL
-               AND site_checked_at IS NULL
-               AND employees_reg IS NULL AND employees_wd IS NULL
-             ORDER BY job_count DESC
-             LIMIT %s""", (limite,)).fetchall()
-        for pid, slug, dominio, nome, fonte_dom in righe:
-            stats["esaminate"] += 1
-            meta: dict = {}
-            testo = _testo_azienda(cli, dominio, meta)
-            time.sleep(0.5)
-            if testo is None:
-                # sito non letto (trasporto): niente marcatore, si riprova
-                stats["errori_rete"] = stats.get("errori_rete", 0) + 1
-                continue
-            if meta.get("descrizione"):
-                c.execute("UPDATE ats_companies SET site_description = %s, site_description_at = now() "
-                          "WHERE platform_id=%s AND slug=%s", (meta["descrizione"], pid, slug))
-            if len(testo) < 300:
-                c.execute("UPDATE ats_companies SET site_checked_at=now() "
-                          "WHERE platform_id=%s AND slug=%s", (pid, slug))
-                continue
-            # prova d'identita': il nome dell'azienda deve comparire
-            # nella pagina — protegge dai domini-candidato sbagliati
-            # (Brandfetch su un omonimo) e dai logo_domain sporchi.
-            if nome and _norm(nome) and len(_norm(nome)) >= 4 \
-                    and _norm(nome) not in _norm(testo):
-                # Identita' NEGATA: la pagina si e' letta e il nome non c'e'.
-                # «Sito non letto» (errore, timeout, 403/429) non arriva mai
-                # qui: non e' una negazione e non azzera nulla.
-                fonte = fonte_dom or ""
-                if fonte.startswith("pista-") or AZZERA_DOMINIO_NEGATO:
-                    # una PISTA che fallisce la prova d'identita' non resta
-                    # appesa: via, e il candidato si ricostruira' da fonte
-                    # diretta (26/09). Le altre fonti si azzerano SOLO con
-                    # l'interruttore esplicito: spento, per la regola di
-                    # casa, i valori gia' scritti restano dove sono.
-                    c.execute("UPDATE ats_companies SET site_domain = NULL, "
-                              "site_domain_source = NULL, site_checked_at=now() "
-                              "WHERE platform_id=%s AND slug=%s", (pid, slug))
-                    chiave = ("pista_sbagliata" if fonte.startswith("pista-")
-                              else "negata_azzerata")
-                    stats[chiave] = stats.get(chiave, 0) + 1
-                else:
-                    # interruttore spento: marcatore di controllo e conteggio
-                    # per fonte, cosi' si misura il raggio prima di accendere
+        cursore = None
+        while stats["letti"] < limite and stats["esaminate"] < tetto_tentativi:
+            righe, cursore = _pagina_coda(c, cursore, min(limite, 300))
+            if not righe:
+                break
+            for pid, slug, _jc, dominio, nome, fonte_dom in righe:
+                if stats["letti"] >= limite \
+                        or stats["esaminate"] >= tetto_tentativi:
+                    break
+                stats["esaminate"] += 1
+                meta: dict = {}
+                try:
+                    testo = _testo_azienda(cli, dominio, meta)
+                except SitoBloccato:
+                    # 403: il sito blocca il bot — fuori dalla coda, senza
+                    # toccare dominio ne' altri campi (nessuna negazione).
                     c.execute("UPDATE ats_companies SET site_checked_at=now() "
                               "WHERE platform_id=%s AND slug=%s", (pid, slug))
-                    chiave = f"negata_{fonte or 'sconosciuta'}"
-                    stats[chiave] = stats.get(chiave, 0) + 1
-                continue
-            stats["con_testo"] += 1
-            dip = sett = prova = None
-            # primo lo strato deterministico, gratis e senza modello
-            nums = _numeri(testo)
-            if nums:
-                dip = max(nums)
-            if not solo_regex:
-                try:
-                    r = modello.chat([{"role": "user", "content":
-                                       _PROMPT.format(t=testo[:8000])}],
-                                     max_tokens=150)
-                    g = json.loads(re.search(r"\{.*\}", r, re.S).group(0))
-                    if isinstance(g.get("employees"), int) \
-                            and 10 <= g["employees"] <= 3_000_000:
-                        # GLM vince solo se concorda con una dichiarazione
-                        # regex o se la regex tace: mai un numero senza
-                        # un'eco nel testo
-                        if dip is None or g["employees"] in nums:
-                            dip = g["employees"]
-                    if isinstance(g.get("industry"), str) \
-                            and 2 < len(g["industry"]) < 60:
-                        sett = g["industry"]
-                    if isinstance(g.get("evidence"), str):
-                        prova = g["evidence"][:300]
-                    ko_di_fila = 0
-                except Exception:                        # noqa: BLE001
-                    stats["errori_glm"] += 1
-                    ko_di_fila += 1
-                    if ko_di_fila >= 3:
-                        solo_regex = True
-                        log.warning("GLM giu': da qui in poi SOLO regole — "
-                                    "i numeri deterministici si scrivono comunque, "
-                                    "i primi %d buttati si rileggeranno al prossimo giro",
-                                    ko_di_fila)
-            # si scrive SEMPRE (anche in modalita' solo regole): il numero
-            # deterministico non si butta piu' per un modello che non risponde
-            # La PISTA che passa la prova d'identita' diventa un dato nostro:
-            # l'abbiamo verificata noi, sulla pagina dell'azienda (26/09).
-            nuova_fonte = ("verificato-diretto"
-                           if (fonte_dom or "").startswith("pista-") else None)
-            c.execute("""UPDATE ats_companies
-                            SET employees_site = %s, industry_site = %s,
-                                site_evidence = %s, site_checked_at = now(),
-                                site_domain_source = COALESCE(%s, site_domain_source)
-                          WHERE platform_id = %s AND slug = %s""",
-                      (dip, sett, prova, nuova_fonte, pid, slug))
-            stats["pista_verificata"] = stats.get("pista_verificata", 0) + (
-                1 if nuova_fonte else 0)
-            stats["organico"] += 1 if dip else 0
-            stats["settore"] += 1 if sett else 0
+                    stats["sito_bloccato"] = stats.get("sito_bloccato", 0) + 1
+                    continue
+                time.sleep(0.5)
+                if testo is None:
+                    # sito non letto (trasporto): niente marcatore, si
+                    # riprova al giro successivo — il cursore qui scorre oltre
+                    stats["errori_rete"] = stats.get("errori_rete", 0) + 1
+                    continue
+                stats["letti"] += 1
+                if meta.get("descrizione"):
+                    c.execute("UPDATE ats_companies SET site_description = %s, site_description_at = now() "
+                              "WHERE platform_id=%s AND slug=%s", (meta["descrizione"], pid, slug))
+                if len(testo) < 300:
+                    c.execute("UPDATE ats_companies SET site_checked_at=now() "
+                              "WHERE platform_id=%s AND slug=%s", (pid, slug))
+                    continue
+                # prova d'identita': il nome dell'azienda deve comparire
+                # nella pagina — protegge dai domini-candidato sbagliati
+                # (Brandfetch su un omonimo) e dai logo_domain sporchi.
+                if nome and _norm(nome) and len(_norm(nome)) >= 4 \
+                        and _norm(nome) not in _norm(testo):
+                    # Identita' NEGATA: la pagina si e' letta e il nome non c'e'.
+                    # «Sito non letto» (errore, timeout, 403/429) non arriva mai
+                    # qui: non e' una negazione e non azzera nulla.
+                    fonte = fonte_dom or ""
+                    if fonte.startswith("pista-") or AZZERA_DOMINIO_NEGATO:
+                        # una PISTA che fallisce la prova d'identita' non resta
+                        # appesa: via, e il candidato si ricostruira' da fonte
+                        # diretta (26/09). Le altre fonti si azzerano SOLO con
+                        # l'interruttore esplicito: spento, per la regola di
+                        # casa, i valori gia' scritti restano dove sono.
+                        c.execute("UPDATE ats_companies SET site_domain = NULL, "
+                                  "site_domain_source = NULL, site_checked_at=now() "
+                                  "WHERE platform_id=%s AND slug=%s", (pid, slug))
+                        chiave = ("pista_sbagliata" if fonte.startswith("pista-")
+                                  else "negata_azzerata")
+                        stats[chiave] = stats.get(chiave, 0) + 1
+                    else:
+                        # interruttore spento: marcatore di controllo e conteggio
+                        # per fonte, cosi' si misura il raggio prima di accendere
+                        c.execute("UPDATE ats_companies SET site_checked_at=now() "
+                                  "WHERE platform_id=%s AND slug=%s", (pid, slug))
+                        chiave = f"negata_{fonte or 'sconosciuta'}"
+                        stats[chiave] = stats.get(chiave, 0) + 1
+                    continue
+                stats["con_testo"] += 1
+                dip = sett = prova = None
+                # primo lo strato deterministico, gratis e senza modello
+                nums = _numeri(testo)
+                if nums:
+                    dip = max(nums)
+                if not solo_regex:
+                    try:
+                        r = modello.chat([{"role": "user", "content":
+                                           _PROMPT.format(t=testo[:8000])}],
+                                         max_tokens=150)
+                        g = json.loads(re.search(r"\{.*\}", r, re.S).group(0))
+                        if isinstance(g.get("employees"), int) \
+                                and 10 <= g["employees"] <= 3_000_000:
+                            # GLM vince solo se concorda con una dichiarazione
+                            # regex o se la regex tace: mai un numero senza
+                            # un'eco nel testo
+                            if dip is None or g["employees"] in nums:
+                                dip = g["employees"]
+                        if isinstance(g.get("industry"), str) \
+                                and 2 < len(g["industry"]) < 60:
+                            sett = g["industry"]
+                        if isinstance(g.get("evidence"), str):
+                            prova = g["evidence"][:300]
+                        ko_di_fila = 0
+                    except Exception:                        # noqa: BLE001
+                        stats["errori_glm"] += 1
+                        ko_di_fila += 1
+                        if ko_di_fila >= 3:
+                            solo_regex = True
+                            log.warning("GLM giu': da qui in poi SOLO regole — "
+                                        "i numeri deterministici si scrivono comunque, "
+                                        "i primi %d buttati si rileggeranno al prossimo giro",
+                                        ko_di_fila)
+                # si scrive SEMPRE (anche in modalita' solo regole): il numero
+                # deterministico non si butta piu' per un modello che non risponde
+                # La PISTA che passa la prova d'identita' diventa un dato nostro:
+                # l'abbiamo verificata noi, sulla pagina dell'azienda (26/09).
+                nuova_fonte = ("verificato-diretto"
+                               if (fonte_dom or "").startswith("pista-") else None)
+                c.execute("""UPDATE ats_companies
+                                SET employees_site = %s, industry_site = %s,
+                                    site_evidence = %s, site_checked_at = now(),
+                                    site_domain_source = COALESCE(%s, site_domain_source)
+                              WHERE platform_id = %s AND slug = %s""",
+                          (dip, sett, prova, nuova_fonte, pid, slug))
+                stats["pista_verificata"] = stats.get("pista_verificata", 0) + (
+                    1 if nuova_fonte else 0)
+                stats["organico"] += 1 if dip else 0
+                stats["settore"] += 1 if sett else 0
     log.info("scheda sito: %s", stats)
     return stats
 

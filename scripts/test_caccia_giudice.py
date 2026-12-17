@@ -72,6 +72,43 @@ def test_giudice_accetta_solo_url_tenant_dichiarato():
     assert cacciatore.verifica("acme.com", cd.impronta_ats("greenhouse", "acme")) is None
 
 
+def test_impronta_confini_slug_contenuto_in_altri():
+    # l'alfabeto dello slug e' [a-z0-9-]: «acme» NON prova il tenant «acme2»
+    # ne' «xacme» (audit domini 17/12/2026)
+    casi = [
+        ("greenhouse", "acme", "https://boards.greenhouse.io/acme2"),
+        ("greenhouse", "acme", "https://boards.greenhouse.io/xacme"),
+        ("lever", "acme", "https://jobs.lever.co/acme-2"),
+        ("smartrecruiters", "acme", "https://www.smartrecruiters.com/acmegroup"),
+        ("personio", "acme", "https://xacme.jobs.personio.com"),
+        ("ashby", "acme", "https://jobs.ashbyhq.com/acme2"),
+        ("workable", "acme", "https://apply.workable.com/acme-x/"),
+        ("workable", "acme", "https://xacme.workable.com/"),
+        ("teamtailor", "acme", "https://acme2.teamtailor.com"),
+        ("recruitee", "acme", "https://xacme.recruitee.com"),
+        ("hiringthing", "acme", "https://acme2.hiringthing.com"),
+        ("jobscore", "acme", "https://careers.jobscore.com/careers/acme2"),
+        ("join", "acme", "https://join.com/companies/xacme"),
+        ("hirehive", "acme", "https://acme2.hirehive.com"),
+        ("catsone", "acme", "https://xacme.catsone.com"),
+        ("freshteam", "acme", "https://acme2.freshteam.com"),
+        ("workday", "acme", "https://acme2.wd1.myworkdayjobs.com/ACME2"),
+        ("workday", "acme", "https://www.myworkdayjobs.com/en-US/ACME2"),
+        ("workday", "acme", "https://xacme.wd1.myworkdayjobs.com/it-IT/XACME"),
+    ]
+    for piattaforma, slug, url in casi:
+        assert not cd.impronta_ats(piattaforma, slug).search(url), url
+    # i tenant esatti continuano a passare
+    assert cd.impronta_ats("greenhouse", "acme").search(
+        "https://boards.greenhouse.io/acme")
+    assert cd.impronta_ats("workday", "acme").search(
+        "https://acme.wd1.myworkdayjobs.com/it-IT/ACME")
+    assert cd.impronta_ats("workday", "acme").search(
+        "https://www.myworkdayjobs.com/en-US/ACME")
+    assert cd.impronta_ats("personio", "acme").search(
+        "https://acme.jobs.personio.com")
+
+
 def test_giudice_segue_la_pagina_lavoro():
     home = '<a href="/careers">Careers</a>'
     carriere = '<a href="https://jobs.lever.co/acme">Open roles</a>'
