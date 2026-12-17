@@ -235,8 +235,18 @@ def _slug_di_vendor(chiave: str, slug: str) -> bool:
     return any(re.fullmatch(re.escape(b) + r"[0-9]*", t) for t in token for b in basi)
 
 
+def _piattaforma_condivisa(platform_id: str | None) -> bool:
+    return bool(platform_id) and re.sub(
+        r"[^a-z0-9]", "", platform_id.lower()) in _PIATTAFORME_CONDIVISE
+
+
 def _e_tenant_fornitore(low: str, platform_id: str | None, slug: str | None) -> bool:
     if _senza_slug(slug) or low not in _FORNITORI_COMPACT:
+        return True
+    # Solo una piattaforma ATS condivisa puo' far diventare segnaposto il nome
+    # di un fornitore: su jsonld, niceboard, francetravail, nav,
+    # arbetsformedlingen, agenzie e simili (datori diversi) e' un datore vero.
+    if not _piattaforma_condivisa(platform_id):
         return True
     if platform_id == "teamtailor" and low == "teamtailor" and slug.lower() == "career":
         return True
@@ -325,6 +335,7 @@ def sql_nome_valido(expr: str, platform_expr: str | None = None,
             f" THEN ({no_slug} OR {vendor}) ELSE TRUE END)")
         cond.append(
             f"(CASE WHEN {low} IN ({_sql_lista(_FORNITORI_COMPACT)})"
+            f" AND lower(btrim({platform_expr})) IN ({_sql_lista(_PIATTAFORME_CONDIVISE)})"
             f" THEN ({no_slug} OR {vendor} OR lower(btrim({slug_expr})) = 'career')"
             f" ELSE TRUE END)")
     return "(" + " AND ".join(cond) + ")"

@@ -536,3 +536,37 @@ def test_company_claims_riga_cattiva_non_ferma_il_giro_golden(tmp_path):
         assert build.golden[0]["trade_name"] == "Bosch Group"
     finally:
         con.close()
+
+
+_FORNITORI_DATORI_VERI = ["Rippling", "UKG", "Workday", "Ashby", "BambooHR", "Greenhouse",
+                          "Teamtailor", "Personio", "Workable", "iCIMS", "Eightfold",
+                          "HireVue", "Beamery", "Cornerstone", "SmartRecruiters",
+                          "Pinpoint", "Softgarden", "Paradox", "radancy", "Manatal"]
+
+
+@pytest.mark.parametrize("piattaforma,slug", [
+    ("jsonld", "experimentationjobs.com"), ("jsonld", "olibr.com"),
+    ("niceboard", "acme-board"), ("francetravail", "it"), ("nav", "no"),
+    ("arbetsformedlingen", "se"), ("agenzie", "randstad"), ("eures", "eu"),
+    ("pdl", "x"), ("altra-fonte", "acme"),
+])
+def test_fornitore_su_fonte_multi_datore_e_un_datore_vero(piattaforma, slug):
+    for nome in _FORNITORI_DATORI_VERI:
+        assert nome_valido(nome, piattaforma, slug), (nome, piattaforma)
+        assert pulisci(nome, piattaforma, slug) == nome, (nome, piattaforma)
+    # titoli di portale, URL, UUID, QID restano rifiutati ovunque
+    for brutto in ("Confidential", "https://acme.com/jobs", "Q123456",
+                   "123e4567-e89b-12d3-a456-426614174000", "Careers"):
+        assert not nome_valido(brutto, piattaforma, slug), brutto
+
+
+def test_fornitore_su_ats_condiviso_non_suo_resta_segnaposto():
+    for nome, piatt, slug in [("Rippling", "greenhouse", "acme"), ("UKG", "lever", "acme"),
+                              ("Workday", "icims", "careers-acme"), ("Ashby", "ashby", "acme")]:
+        assert not nome_valido(nome, piatt, slug), (nome, piatt)
+
+
+def test_sql_fornitore_solo_su_piattaforma_condivisa():
+    sql = sql_nome_valido("v", "p", "s")
+    # il ramo fornitori e' condizionato alla piattaforma condivisa
+    assert sql.count("lower(btrim(p)) IN (") >= 2
