@@ -154,3 +154,57 @@ def test_applica_e_annulla_chirurgico(tmp_path):
     assert "company_name IS NOT DISTINCT FROM" in rollback_sql
     assert "site_domain IS NOT DISTINCT FROM" in rollback_sql
     assert "slug =" not in rollback_sql and "golden_id" not in rollback_sql
+
+
+def _csv_esito(tmp_path, righe):
+    """CSV rivisto (virgole, colonna esito): righe = (tenant, esito, nome_proposto)."""
+    import csv
+    p = tmp_path / "rivisto.csv"
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["tenant", "piattaforma", "offerte", "nome_attuale", "dominio_attuale",
+                    "nome_proposto", "dominio_proposto", "prova", "fonte", "classe", "esito",
+                    "needs_manual_decision", "nota"])
+        for tenant, esito, nuovo in righe:
+            w.writerow([tenant, "smartrecruiters", "10", "Vecchio", "", nuovo, "", "dichiarato", "raw",
+                        "B", esito, "", ""])
+    return str(p)
+
+
+def test_agiscono_solo_le_proposte_e_nome_vuoto_e_svuotamento(tmp_path):
+    ignorate: dict = {}
+    righe = [("a", "proposta", "Alfa"), ("b", "proposta", ""), ("c", "invariato", "Gamma"),
+             ("d", "lasciato_da_parte", ""), ("e", "needs_manual_decision", "Eps")]
+    saltate: list = []
+    p = ripara.carica_proposte(_csv_esito(tmp_path, righe), saltate, ignorate)
+    assert [x["tenant"] for x in p] == ["a", "b"]
+    assert p[1]["nome_nuovo"] is None      # svuotamento voluto
+    assert ignorate == {"invariato": 1, "lasciato_da_parte": 1}
+    assert saltate == [("e", "smartrecruiters")]
+
+
+def test_stesso_account_due_volte_ferma_lo_script(tmp_path):
+    with pytest.raises(SystemExit, match="gia' alla riga"):
+        ripara.carica_proposte(_csv_esito(tmp_path, [("a", "proposta", "Alfa"), ("a", "proposta", "Beta")]))
+    # righe non azionate non contano come duplicati
+    ripara.carica_proposte(_csv_esito(tmp_path, [("a", "proposta", "Alfa"), ("a", "invariato", "Alfa")]))
+
+
+def _voce(tenant, nuovo, claim, dom="x.com"):
+    return {"tenant": tenant, "company_id": tenant, "cambia_nome": True, "cambia_dom": False,
+            "claim_ids": [claim], "esito": "da_riparare",
+            "company_domains": [{"domain": dom, "nome_db": "Q1234", "nuovo_nome": nuovo}]}
+
+
+def test_dominio_condiviso_scritto_una_volta_o_conflitto_non_scritto():
+    # stesso nome: un solo proprietario del dominio, claim condiviso una volta sola
+    piano = [_voce("a", "Alfa", "c1"), _voce("b", "Alfa", "c1")]
+    ripara._deduplica_condivisi(piano)
+    assert len(piano[0]["company_domains"]) == 1 and piano[1]["company_domains"] == []
+    assert piano[0]["claim_ids"] == ["c1"] and piano[1]["claim_ids"] == []
+    # nomi diversi sullo stesso dominio: nessuno lo scrive, conflitto segnalato
+    piano = [_voce("a", "Alfa", "c1"), _voce("b", "Beta", "c2")]
+    ripara._deduplica_condivisi(piano)
+    assert all(v["company_domains"] == [] and v["conflitto_domini"] == ["x.com"] for v in piano)
+    assert ripara.riepilogo([{**v, "classe": "D", "offerte": 1} for v in piano])["conflitti_domini"] == {
+        "x.com": ["a", "b"]}

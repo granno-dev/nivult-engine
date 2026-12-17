@@ -50,10 +50,16 @@ def _normalizza_riga(riga: dict) -> dict:
     return out
 
 
-def carica_proposte(percorso: str, saltate: list | None = None) -> list[dict]:
+def carica_proposte(percorso: str, saltate: list | None = None,
+                    ignorate: dict | None = None) -> list[dict]:
     """Legge TSV (storico) o CSV con virgole (elenco rivisto). Le righe con
     `needs_manual_decision` valorizzato o esito manuale NON entrano mai: se
-    `saltate` e' una lista, ci finiscono (tenant, piattaforma) per il report."""
+    `saltate` e' una lista, ci finiscono (tenant, piattaforma) per il report.
+    Se il file ha la colonna `esito`, agiscono SOLO le righe `proposta`: le altre
+    (invariato, lasciato_da_parte, ...) non producono nessuna scrittura, nemmeno
+    uno svuotamento, e vengono contate in `ignorate` (dict esito -> n). Senza la
+    colonna (TSV storico) ogni riga e' una proposta. Lo stesso account due volte
+    fra le righe che agiscono ferma lo script prima di leggere il DB."""
     with open(percorso, encoding="utf-8", newline="") as f:
         testo = f.read()
     primo = testo.split("\n", 1)[0]
@@ -65,12 +71,20 @@ def carica_proposte(percorso: str, saltate: list | None = None) -> list[dict]:
                 c in chiavi for c in COLONNE_ATTESE):
             raise SystemExit(f"intestazione non valida: {chiavi}")
     valide = []
+    ha_esito = bool(righe) and "esito" in righe[0]
+    viste: dict = {}
     for n, r in enumerate(righe, 2):
         esito_tsv = (r.get("esito") or "").strip()
         manuale = (r.get("needs manual decision") or "").strip().lower()
         if manuale in ("si", "sì", "yes", "true", "1") or esito_tsv in ESITI_MANUALI:
             if saltate is not None:
                 saltate.append((r["tenant"].strip(), r["piattaforma"].strip()))
+            continue
+        if ha_esito and esito_tsv != "proposta":
+            if esito_tsv not in ESITI_VALIDI:
+                raise SystemExit(f"riga {n}: esito sconosciuto {esito_tsv!r}")
+            if ignorate is not None:
+                ignorate[esito_tsv or "(vuoto)"] = ignorate.get(esito_tsv or "(vuoto)", 0) + 1
             continue
         classe = (r["classe"] or "").strip()
         if esito_tsv in ("invariato", "lasciato_da_parte") and classe not in CLASSI:
@@ -79,6 +93,10 @@ def carica_proposte(percorso: str, saltate: list | None = None) -> list[dict]:
             raise SystemExit(f"riga {n}: classe sconosciuta {classe!r}")
         pid = r["piattaforma"].strip()
         slug = r["tenant"].strip()
+        if (slug, pid) in viste:
+            raise SystemExit(f"riga {n}: account {pid}/{slug} gia' alla riga {viste[(slug, pid)]}: "
+                             "due proposte sullo stesso dato, correggere il file")
+        viste[(slug, pid)] = n
         if esito_tsv not in ESITI_VALIDI:
             raise SystemExit(f"riga {n}: esito sconosciuto {esito_tsv!r}")
         nome_att = (r["nome attuale"] or "").strip() or None
@@ -176,7 +194,38 @@ def pianifica(conn, proposte: list[dict]) -> list[dict]:
             "claim_ids": claims, "company_domains": domini_da_ripulire,
             "esito": "da_riparare" if (cambia_nome or cambia_dom or claims or domini_da_ripulire) else "invariato",
         })
+    _deduplica_condivisi(piano)
     return piano
+
+
+def _deduplica_condivisi(piano: list[dict]) -> None:
+    """Dati toccati da piu' account (stesso dominio in `company_domains`, stesso claim):
+    si scrivono UNA volta sola. Se due account vogliono per lo stesso dominio nomi
+    diversi, nessuno dei due lo scrive (campo intatto meglio di un valore scelto a
+    caso) e il conflitto resta nel piano come `conflitto_domini`."""
+    per_dominio: dict[str, set] = {}
+    for v in piano:
+        for cd in v.get("company_domains") or []:
+            per_dominio.setdefault(cd["domain"], set()).add(cd["nuovo_nome"])
+    proprietari: dict[str, int] = {}
+    claim_visti: set = set()
+    for i, v in enumerate(piano):
+        if "company_id" not in v:
+            continue
+        v["conflitto_domini"] = []
+        tenuti = []
+        for cd in v.get("company_domains") or []:
+            d = cd["domain"]
+            if len(per_dominio[d]) > 1:
+                v["conflitto_domini"].append(d)
+            elif d not in proprietari:
+                proprietari[d] = i
+                tenuti.append(cd)
+        v["company_domains"] = tenuti
+        v["claim_ids"] = [c for c in v["claim_ids"] if c not in claim_visti]
+        claim_visti.update(v["claim_ids"])
+        v["esito"] = ("da_riparare" if (v["cambia_nome"] or v["cambia_dom"] or v["claim_ids"]
+                                         or v["company_domains"]) else "invariato")
 
 
 def classe_solo_nome(classe: str) -> bool:
@@ -278,6 +327,16 @@ def riepilogo(piano: list[dict]) -> dict:
         out["per_classe"][c]["con_dominio"] += bool(v.get("nuovo_dom"))
         out["per_classe"][c]["senza_nome"] += not v.get("nuovo_nome")
         out["esiti"][v["esito"]] = out["esiti"].get(v["esito"], 0) + 1
+        for d in v.get("conflitto_domini") or []:
+            out.setdefault("conflitti_domini", {}).setdefault(d, []).append(v["tenant"])
+    out["azioni"] = {
+        "nome_cambiato": sum(1 for v in piano if v.get("cambia_nome")),
+        "nome_svuotato": sum(1 for v in piano if v.get("cambia_nome") and v.get("nuovo_nome") is None),
+        "dominio_cambiato": sum(1 for v in piano if v.get("cambia_dom")),
+        "dominio_svuotato": sum(1 for v in piano if v.get("cambia_dom") and v.get("nuovo_dom") is None),
+        "claim_da_revocare": sum(len(v.get("claim_ids") or []) for v in piano),
+        "company_domains_da_pulire": sum(len(v.get("company_domains") or []) for v in piano),
+    }
     return out
 
 
@@ -316,7 +375,8 @@ def main(argv=None) -> int:
         return 2
     t0 = time.time()
     saltate: list = []
-    proposte = carica_proposte(args.proposte, saltate)
+    ignorate: dict = {}
+    proposte = carica_proposte(args.proposte, saltate, ignorate)
     with _connetti(dsn, scrittura=args.applica) as conn:
         piano = pianifica(conn, proposte)
         if args.applica:
@@ -326,6 +386,7 @@ def main(argv=None) -> int:
             res = {"dry_run": True, "scritture_db": 0}
     print(json.dumps({"riepilogo": riepilogo(piano), "risultato": res,
                       "saltate_needs_manual_decision": len(saltate),
+                      "righe_ignorate_per_esito": ignorate,
                       "secondi": round(time.time() - t0, 1)}, ensure_ascii=False, indent=1))
     return 0
 
