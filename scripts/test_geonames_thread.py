@@ -156,5 +156,65 @@ def test_200_pool_creati_e_distrutti_non_perdono_risorse(snap):
     assert _rss_mb() - rss0 <= 20
 
 
+def test_fork_con_thread_attivi_non_blocca(snap):
+    import signal
+    import threading
+    import time
+    r = geonames.resolver_globale()
+    r.resolve("Milan, Italy")
+    stop = threading.Event()
+
+    def ciclo():
+        while not stop.is_set():
+            r.resolve("Berlin, Germany")
+
+    ths = [threading.Thread(target=ciclo, daemon=True) for _ in range(8)]
+    for t in ths:
+        t.start()
+    bloccati = 0
+    try:
+        for _ in range(50):
+            pid = os.fork()
+            if pid == 0:
+                ok = False
+                try:
+                    ok = r.resolve("Milan, Italy").status == "resolved"
+                finally:
+                    os._exit(0 if ok else 3)
+            fine = time.monotonic() + 5
+            esito = None
+            while time.monotonic() < fine:
+                p, st = os.waitpid(pid, os.WNOHANG)
+                if p:
+                    esito = st
+                    break
+                time.sleep(0.005)
+            if esito is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                bloccati += 1
+            else:
+                assert os.WIFEXITED(esito) and os.WEXITSTATUS(esito) == 0
+    finally:
+        stop.set()
+        for t in ths:
+            t.join()
+    assert bloccati == 0
+
+
+def test_resolver_globale_32_thread_un_solo_oggetto(snap):
+    import threading
+    geonames.configura_snapshot(snap)
+    barriera = threading.Barrier(32)
+
+    def prendi(_):
+        barriera.wait()
+        return id(geonames.resolver_globale())
+
+    with ThreadPoolExecutor(32) as ex:
+        ids = set(ex.map(prendi, range(32)))
+    assert len(ids) == 1
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

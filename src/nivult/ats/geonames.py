@@ -324,19 +324,47 @@ _RIPROVA_S = 60.0
 _LOG_OGNI_S = 60.0
 _ora = time.monotonic  # sostituibile nei test: niente sleep
 _resolver_vivi: weakref.WeakSet[GeoNamesResolver] = weakref.WeakSet()
+# Connessioni ereditate da un fork: tenute vive di proposito. Distruggerle
+# chiama sqlite3_close_v2, che prende un mutex interno che nel padre poteva
+# essere tenuto da un altro thread: il figlio resterebbe bloccato per sempre.
+_ereditate: list = []
+_lock_log = threading.Lock()
+_lock_globale = threading.Lock()
+_fork_lock = threading.Lock()
+_bloccati: list = []
+
+
+def _prima_fork() -> None:
+    # Il fork parte solo quando nessun thread e' dentro una query sqlite: i
+    # mutex interni di sqlite non restano tenuti nel figlio.
+    _fork_lock.acquire()
+    for r in list(_resolver_vivi):
+        r._lock.acquire()
+        _bloccati.append(r)
+
+
+def _dopo_fork_padre() -> None:
+    while _bloccati:
+        _bloccati.pop()._lock.release()
+    _fork_lock.release()
 
 
 def _dopo_fork_figlio() -> None:
+    _bloccati.clear()
+    _fork_lock._at_fork_reinit()
     # Un altro thread del padre poteva tenere il lock al momento del fork: nel
     # figlio quel thread non esiste piu', quindi lock e connessione si rifanno.
     for r in list(_resolver_vivi):
         r._lock = threading.RLock()
+        if r._conn is not None:
+            _ereditate.append(r._conn)
         r._conn = None
         r._pid = None
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_dopo_fork_figlio)
+    os.register_at_fork(before=_prima_fork, after_in_parent=_dopo_fork_padre,
+                        after_in_child=_dopo_fork_figlio)
 
 
 class GeoNamesResolver:
@@ -388,7 +416,8 @@ class GeoNamesResolver:
         if self._conn is not None and self._pid == pid:
             return self._conn
         if self._conn is not None:
-            self._conn = None  # ereditata da un fork: non e' nostra, non si chiude
+            _ereditate.append(self._conn)  # ereditata da un fork: viva, mai chiusa
+            self._conn = None
         if self._errore_ts is not None and _ora() - self._errore_ts < _RIPROVA_S:
             raise sqlite3.DatabaseError("snapshot GeoNames invalido")
         real_path = os.path.realpath(self.percorso)
@@ -418,9 +447,11 @@ class GeoNamesResolver:
 
     def _errore_programmazione(self) -> None:
         adesso = _ora()
-        if adesso - self._ultimo_log >= _LOG_OGNI_S:
+        with _lock_log:
+            if adesso - self._ultimo_log < _LOG_OGNI_S:
+                return
             self._ultimo_log = adesso
-            log.error("GeoNames: sqlite3.ProgrammingError, risultato unresolved")
+        log.error("GeoNames: sqlite3.ProgrammingError, risultato unresolved")
 
     @staticmethod
     def _unresolved(remote_scope: str | None = None) -> GeoResult:
@@ -666,11 +697,12 @@ def resolver_globale() -> GeoNamesResolver | None:
     global _resolver
     if _percorso_configurato is None:
         return None
-    if _resolver is None or _resolver.percorso != _percorso_configurato:
-        if _resolver is not None:
-            _resolver.close()
-        _resolver = GeoNamesResolver(_percorso_configurato)
-    return _resolver
+    with _lock_globale:
+        if _resolver is None or _resolver.percorso != _percorso_configurato:
+            if _resolver is not None:
+                _resolver.close()
+            _resolver = GeoNamesResolver(_percorso_configurato)
+        return _resolver
 
 
 def risolvi(localita: str | None = None, *, country: str | None = None,
