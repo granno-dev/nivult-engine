@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1069,6 +1070,89 @@ def test_custom_trusted_proxy_supports_test_client(monkeypatch):
     monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
     request = _request_with_ip("testclient", "203.0.113.11")
     assert v1._ip(request) == "203.0.113.11"
+
+
+def _warmup_request(peer="127.0.0.1", **headers):
+    raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+    return v1.Request({"type": "http", "method": "GET", "path": "/v1/demo/jobs",
+                       "headers": raw, "client": (peer, 12345)})
+
+
+def test_local_warmup_bypasses_demo_rate_limit_without_consuming_quota(monkeypatch):
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    limiter = SlidingWindowRateLimiter()
+    monkeypatch.setattr(v1, "_demo_rate_limiter", limiter)
+    for _ in range(20):
+        assert limiter.allow("127.0.0.1", v1._DEMO_WINDOWS)[0]
+    with pytest.raises(v1.HTTPException) as exc:
+        v1._demo_gate(_warmup_request())
+    assert exc.value.status_code == 429
+    for _ in range(25):
+        v1._demo_gate(_warmup_request(**{"X-Nivult-Warmup": "1"}))
+    assert limiter.allow("127.0.0.1", ((1, 60),))[0] is False
+
+
+@pytest.mark.parametrize(("peer", "headers"), [
+    ("198.51.100.20", {"X-Nivult-Warmup": "1"}),
+    ("127.0.0.1", {"X-Nivult-Warmup": "1", "CF-Connecting-IP": "203.0.113.10"}),
+    ("127.0.0.1", {"X-Nivult-Warmup": "1", "CF-Ray": "9f00-FRA"}),
+    ("127.0.0.1", {}),
+])
+def test_warmup_header_cannot_bypass_gate_from_proxy_or_outside(monkeypatch, peer, headers):
+    monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    limiter = SlidingWindowRateLimiter()
+    monkeypatch.setattr(v1, "_demo_rate_limiter", limiter)
+    for _ in range(20):
+        assert limiter.allow(v1._ip(_warmup_request(peer, **headers)), v1._DEMO_WINDOWS)[0]
+    with pytest.raises(v1.HTTPException) as exc:
+        v1._demo_gate(_warmup_request(peer, **headers))
+    assert exc.value.status_code == 429
+
+
+def test_copertura_cached_until_published_file_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "legacy")
+    monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
+    db_file = tmp_path / "api-clienti.duckdb"
+
+    def _scrivi_db(descrizione: str):
+        con = duckdb.connect(str(db_file))
+        con.execute("CREATE OR REPLACE TABLE copertura (chiave VARCHAR, valore DOUBLE)")
+        con.execute("INSERT INTO copertura VALUES ('description', 90.0), ('az:domain', 70.0)")
+        con.execute("CREATE OR REPLACE TABLE meta (chiave VARCHAR, valore VARCHAR)")
+        con.execute("INSERT INTO meta VALUES ('descrizione_test', ?)", [descrizione])
+        con.close()
+
+    _scrivi_db("primo")
+    previous = dati._percorso
+    dati.apri(str(db_file))
+    chiamate = []
+    originale = dati._copertura
+
+    def _contata(*args, **kwargs):
+        chiamate.append(1)
+        return originale(*args, **kwargs)
+
+    monkeypatch.setattr(dati, "_copertura", _contata)
+    try:
+        primo = dati.copertura()
+        assert primo == {"description": 90.0, "companies": {"domain": 70.0}}
+        primo["companies"]["domain"] = 0.0
+        assert dati.copertura()["companies"]["domain"] == 70.0
+        assert len(chiamate) == 1
+        (tmp_path / "nuovo.duckdb").unlink(missing_ok=True)
+        con = duckdb.connect(str(tmp_path / "nuovo.duckdb"))
+        con.execute("CREATE TABLE copertura (chiave VARCHAR, valore DOUBLE)")
+        con.execute("INSERT INTO copertura VALUES ('description', 96.8)")
+        con.execute("CREATE TABLE meta (chiave VARCHAR, valore VARCHAR)")
+        con.close()
+        os.replace(tmp_path / "nuovo.duckdb", db_file)
+        assert dati.copertura() == {"description": 96.8}
+        assert len(chiamate) == 2
+    finally:
+        if dati._con is not None:
+            dati._con.close()
+            dati._con = None
+        dati.apri(previous)
 
 
 def test_zero_counts_are_not_dropped_from_company_dto():

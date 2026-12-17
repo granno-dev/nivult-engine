@@ -473,7 +473,25 @@ def _ip(request: Request) -> str | None:
         return None
 
 
+def _is_local_warmup(request: Request) -> bool:
+    """Warmup locale (deploy/riscalda-api.sh): non consuma la quota demo.
+
+    Uvicorn ascolta solo su loopback e il traffico esterno arriva da
+    Cloudflare Tunnel, che imposta sempre cf-connecting-ip e cf-ray: senza
+    quegli header e con peer loopback la chiamata non puo' arrivare da un
+    visitatore. Vale solo per il rate limit demo, mai per crediti o auth.
+    """
+    peer = request.client.host if request.client else None
+    if peer not in {"127.0.0.1", "::1"}:
+        return False
+    if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
+        return False
+    return request.headers.get("x-nivult-warmup") == "1"
+
+
 def _demo_gate(request: Request) -> None:
+    if _is_local_warmup(request):
+        return
     allowed, headers = _demo_rate_limiter.allow(_ip(request) or "?", _DEMO_WINDOWS)
     if not allowed:
         raise HTTPException(429, "demo rate limit exceeded", headers=headers)

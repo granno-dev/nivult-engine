@@ -9,6 +9,7 @@ Configurazione del server, versionata. Nessun segreto qui dentro.
 | `backup.env.example` | `/opt/nivult/backup.env` (0600) | credenziali Storage Box, **mai** nel repo |
 | `52nivult-security` | `/etc/apt/apt.conf.d/` | solo canale security, niente riavvio automatico (riavvio manuale coordinato) |
 | `cron.sh` | resta in `deploy/` | installa TUTTI i lavori periodici, senza cancellare gli altri |
+| `riscalda-api.sh` | `/opt/nivult/engine/deploy/riscalda-api.sh` (0755) | una tornata locale (`/v1/coverage`, `demo/stats`, `demo/companies`, `demo/jobs?q=python`, `demo/technologies?q=python`), timeout 30 s, mai bloccante; chiamato da `export-giornaliero.sh`, `rete-aggiorna.sh` e dal drop-in `systemd/nivult-api.service.d/warmup.conf` (`ExecStartPost`) |
 
 ## I lavori periodici si installano con `cron.sh`, mai a mano
 
