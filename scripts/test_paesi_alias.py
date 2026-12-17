@@ -58,16 +58,51 @@ def test_negativi_tabella(nome):
 
 
 def test_nessun_troncamento_a_prefisso():
-    # nessun nome il cui inizio sia il codice ISO di un ALTRO paese puo'
-    # dare quel codice (Nederland -> NE, Nigeria -> NI, Belgie -> BE ok solo se vero)
+    # Ogni voce rende esattamente il proprio ISO; un prefisso proprio (sotto
+    # i 4 caratteri) o un'estensione di una voce non e' mai un nome di paese,
+    # a meno che non sia a sua volta una voce con quell'ISO. Prima del 17/12
+    # il test confrontava il prefisso con se stesso e non poteva fallire.
     for chiave, iso in ALIAS.items():
+        assert iso_da_nome_intero(chiave) == iso
         for n in (2, 3):
-            prefisso = chiave[:n].upper().replace(" ", "")
-            if len(prefisso) == 2 and prefisso != iso:
-                assert iso_da_nome_intero(chiave) != prefisso
-    assert iso_da_nome_intero("Nederland") != "NE"
-    assert iso_da_nome_intero("Nigeria") != "NI"
-    assert iso_da_nome_intero("Niger") == "NE" and iso_da_nome_intero("Nigeria") == "NG"
+            if len(chiave) > n:
+                atteso = ALIAS.get(chiave[:n])
+                assert iso_da_nome_intero(chiave[:n]) == atteso
+                if atteso is not None:
+                    assert atteso == iso
+        assert ALIAS.get(chiave + "x") is None
+    assert iso_da_nome_intero("Nederland") == "NL" and iso_da_nome_intero("Nigeria") == "NG"
+    assert iso_da_nome_intero("Niger") == "NE"
+
+
+@pytest.mark.parametrize("nome", ["Monaco", "Island", "Munchen"])
+def test_alias_ambigui_fuori(nome):
+    assert iso_da_nome_intero(nome) is None
+
+
+SIGLE = {
+    "Munich, DE": "DE", "Dover, DE": "US", "Paris, FR": "FR", "Toronto, CA": "CA",
+    "San Francisco, CA": "US", "Bogot\u00e1, CO": "CO", "Denver, CO": "US",
+    "Mumbai, IN": "IN", "Indianapolis, IN": "US", "Casablanca, MA": "MA",
+    "Boston, MA": "US", "Buenos Aires, AR": "AR", "Little Rock, AR": "US",
+    "Tunis, TN": "TN", "Nashville, TN": "US", "Tel Aviv, IL": "IL", "Chicago, IL": "US",
+    "Berlin, DE": "DE", "Milan, IT": "IT", "Beirut, LB": "LB",
+    "Beirut, Lebanon": "LB", "Lima, Peru": "PE", "Tbilisi, Georgia": "GE",
+    "Paris, France": "FR", "Lebanon, PA": "US", "Beirut, Lebanon / Austin, TX": "LB",
+    "NE Omaha": "US", "Omaha, NE": "US",
+    "2M St NE, Washington, D.C.": "US",
+    "317 Commercial St. NE, Albuquerque NM 87102": "US",
+    "Nederland, CO": "US", "Nederland, Texas": "US",
+}
+
+
+@pytest.mark.parametrize("localita,iso", list(SIGLE.items()))
+def test_sigle_snapshot(localita, iso):
+    geonames.configura_snapshot(SNAPSHOT)
+    try:
+        assert paese_da_localita(localita) == iso
+    finally:
+        geonames.configura_snapshot(None)
 
 
 def test_normalizzazione():

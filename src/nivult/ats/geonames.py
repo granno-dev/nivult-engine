@@ -310,6 +310,19 @@ _REMOTE = re.compile(
 _WORLDWIDE = re.compile(r"\b(worldwide|multiple\s+locations?)\b", re.IGNORECASE)
 _PREFISSO = re.compile(
     r"^\s*(?:greater|metropolitan|metro)(?:\s+(?:area|region))?\s+", re.IGNORECASE)
+# NE/NW/SE/SW dopo un numero civico o un tipo di strada, o davanti a una
+# localita', sono punti cardinali (Niger/Nebraska non c'entrano).
+_CARD = r"(?:NE|NW|SE|SW)"
+_STRADA = (r"(?:\d\w*|st|street|ave|avenue|av|blvd|boulevard|rd|road|dr|drive|ln|lane|"
+           r"way|ct|court|pl|place|pkwy|parkway|hwy|highway|sq|square|ter|terrace|cir|"
+           r"circle|trl|trail)")
+_CARD_DOPO_STRADA = re.compile(rf"\b({_STRADA})\.?\s+{_CARD}\b\.?", re.IGNORECASE)
+_CARD_INIZIO = re.compile(rf"^\s*{_CARD}\s+(?=\S*[^\W\d_])", re.IGNORECASE)
+# indirizzo stradale (numero civico ... tipo di strada [punto cardinale]): non e' una localita'
+_INDIRIZZO = re.compile(rf"^\s*\d\S*\s.*\b{_STRADA}\.?(?:\s+{_CARD}\.?)?\s*$", re.IGNORECASE)
+_CAP_FINALE = re.compile(r"\s+\d{5}(?:-\d{4})?\s*$")
+# la citta' deve battere l'altra lettura di almeno questo fattore
+SOGLIA_POPOLAZIONE_SIGLA = 10
 _SPECIALI_PAESI = {
     "uk": "GB", "u k": "GB", "el": "GR", "usa": "US", "u s": "US",
     "u s a": "US", "uae": "AE", "u a e": "AE",
@@ -477,13 +490,67 @@ class GeoNamesResolver:
 
     def _omonimo_con_stato(self, parte: str, paese: str, parti: list[str]) -> bool:
         """True se `parte` e' pure una citta' di un altro paese e un'altra parte
-        e' uno stato di quel paese (non del paese nominato)."""
+        e' uno stato di quel paese (non del paese nominato) in cui la citta'
+        esiste davvero («Nederland, CO»; non «Beirut, Lebanon / Austin, TX»)."""
         citta = self._citta(parte, None, None)
         if citta is None or citta["country"] == paese:
             return False
-        return any(altra is not parte and self._stato(altra, citta["country"]) is not None
-                   and not self._stati(altra, paese)
-                   for altra in parti)
+        for altra in parti:
+            if altra is parte:
+                continue
+            stato = self._stato(altra, citta["country"])
+            if (stato is not None and not self._stati(altra, paese)
+                    and self._citta(parte, citta["country"], stato) is not None):
+                return True
+        return False
+
+    def _pop_citta(self, testo: str, country: str, admin1: str | None = None) -> int | None:
+        chiave = _chiave(_PREFISSO.sub("", testo).strip())
+        if not chiave:
+            return None
+        sql = """SELECT MAX(l.popolazione) FROM nomi n JOIN luoghi l USING (geonameid)
+                 WHERE n.nome_chiave=? AND l.tipo='city' AND l.country=?"""
+        args: list[object] = [chiave, country]
+        if admin1 is not None:
+            sql += " AND l.admin1=?"
+            args.append(admin1)
+        riga = self._connection().execute(sql, args).fetchone()
+        return None if riga is None or riga[0] is None else int(riga[0])
+
+    def _sigla_e_paese(self, parte: str, paese: str, parti: list[str]
+                       ) -> tuple[bool | None, sqlite3.Row | None]:
+        """«Citta', XX» con XX sia paese ISO sia suddivisione: decide la citta'.
+        True = paese, False = suddivisione, None = non si decide (comportamento
+        di sempre); con False restituisce anche la suddivisione che contiene
+        la citta' (una sola, altrimenti None). Citta' solo in un lato -> quel lato; in entrambi vince chi
+        e' almeno SOGLIA_POPOLAZIONE_SIGLA volte piu' popoloso."""
+        stati = self._stati(parte)
+        for altra in parti:
+            if altra is parte:
+                continue
+            pc = self._pop_citta(altra, paese)
+            ps, scelto, doppio = None, None, False
+            for st in stati:
+                p = self._pop_citta(altra, st["country"], st["admin1"])
+                if p is None:
+                    continue
+                if ps is None or p > ps:
+                    ps, scelto, doppio = p, st, False
+                elif p == ps:
+                    doppio = True
+            if pc is None and ps is None:
+                continue
+            stato = None if doppio else scelto
+            if ps is None:
+                return True, None
+            if pc is None:
+                return False, stato
+            if pc >= SOGLIA_POPOLAZIONE_SIGLA * max(ps, 1):
+                return True, None
+            if ps >= SOGLIA_POPOLAZIONE_SIGLA * max(pc, 1):
+                return False, stato
+            return None, None
+        return None, None
 
     def country(self, nome: str | None) -> GeoResult | None:
         try:
@@ -522,7 +589,15 @@ class GeoNamesResolver:
                     return self._unresolved(remote_scope)
                 codice = stato_row["country"]
                 paese_row = self._paese(codice)
-            parti = [p.strip() for p in re.split(r"[,/|():]+", testo) if p.strip()]
+            parti = []
+            for p in re.split(r"[,/|():]+", testo):
+                if _INDIRIZZO.match(p):
+                    continue
+                p = _CARD_DOPO_STRADA.sub(r"\1", p)
+                p = _CARD_INIZIO.sub("", p)
+                p = _CAP_FINALE.sub("", p).strip()
+                if p:
+                    parti.append(p)
             restanti: list[str] = []
             intento_stato = False
             for parte in parti:
@@ -532,8 +607,18 @@ class GeoNamesResolver:
                         # Georgia e altre collisioni admin/paese restano admin
                         # quando il contesto contiene una localita' separata.
                         if len(parti) > 1 and not resto and self._stati(parte):
-                            restanti.append(parte)
-                            continue
+                            esito, stato_sigla = self._sigla_e_paese(
+                                parte, candidato["country"], parti)
+                            if esito is not True:
+                                if (esito is False and stato_row is None and stato_sigla is not None
+                                        and len(parti) == 2):
+                                    stato_row = stato_sigla
+                                    intento_stato = True
+                                    codice = stato_sigla["country"]
+                                    paese_row = self._paese(codice)
+                                else:
+                                    restanti.append(parte)
+                                continue
                         # «Nederland, CO»: il nome del paese e' anche una citta'
                         # e un altro pezzo e' uno stato di QUELL'altro paese.
                         if len(parti) > 1 and not resto and self._omonimo_con_stato(
