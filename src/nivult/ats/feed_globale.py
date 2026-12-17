@@ -28,8 +28,9 @@ from datetime import datetime, timezone
 import httpx
 import psycopg
 
-from .runner import ATS_DSN
 from .adapters import senza_nulli
+from .company_names import pulisci, sql_nome_valido
+from .runner import ATS_DSN
 
 log = logging.getLogger("nivult.ats.feed_globale")
 
@@ -101,15 +102,29 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                     # mantiene, ma intanto l'offerta è gia' nostra
                     if tenant not in tenant_visti:
                         tenant_visti.add(tenant)
-                        r2 = conn.execute("""
-                            INSERT INTO ats_companies
-                              (platform_id, slug, company_name, country,
-                               discovered_from)
-                            VALUES ('smartrecruiters', %s, %s, %s, 'feed')
-                            ON CONFLICT (platform_id, slug) DO NOTHING""",
-                            (tenant, (j.get("company") or {}).get("name")
-                             or tenant, paese.upper()))
-                        stats["tenant_nuovi"] += r2.rowcount
+                        nome_feed = pulisci((j.get("company") or {}).get("name"))
+                        if nome_feed:
+                            r2 = conn.execute(f"""
+                                INSERT INTO ats_companies
+                                  (platform_id, slug, company_name, country,
+                                   discovered_from)
+                                VALUES ('smartrecruiters', %s, %s, %s, 'feed')
+                                ON CONFLICT (platform_id, slug) DO UPDATE SET
+                                  company_name = EXCLUDED.company_name
+                                WHERE NOT {sql_nome_valido('ats_companies.company_name')}
+                                RETURNING (xmax = 0) AS inserito""",
+                                (tenant, nome_feed, paese.upper()))
+                            if r2.fetchone()[0]:
+                                stats["tenant_nuovi"] += 1
+                        else:
+                            r2 = conn.execute("""
+                                INSERT INTO ats_companies
+                                  (platform_id, slug, company_name, country,
+                                   discovered_from)
+                                VALUES ('smartrecruiters', %s, NULL, %s, 'feed')
+                                ON CONFLICT (platform_id, slug) DO NOTHING""",
+                                (tenant, paese.upper()))
+                            stats["tenant_nuovi"] += r2.rowcount
 
                     dt = None
                     rd = j.get("releasedDate")

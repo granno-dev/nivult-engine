@@ -566,12 +566,12 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             az["_ukg_meta"] = _leggi_meta_ukg(adapter, az["slug"])
                     else:
                         jobs = adapter.jobs(az["slug"])
-                    from .company_names import nome_da_url
+                    from .company_names import nome_da_url, nome_valido
                     nome_url = nome_da_url(az.get("company_name"))
                     if nome_url:
                         az["_company_meta"] = {"company_name": nome_url,
                                                "company_name_source": "domain"}
-                    elif az["platform_id"] != "ukg" and not (az.get("company_name") or "").strip():
+                    elif az["platform_id"] != "ukg" and not nome_valido(az.get("company_name")):
                         try:
                             from .company_names import board_url, nome_da_html, nome_unico
                         except ImportError:
@@ -579,7 +579,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         else:
                             nome = nome_unico([j.raw for j in jobs])
                             fonte = "raw" if nome else None
-                            if not nome and not az.get("company_name_source"):
+                            if not nome and (not az.get("company_name_source")
+                                             or not nome_valido(az.get("company_name"))):
                                 url = board_url(az["platform_id"], az["slug"])
                                 if az["platform_id"] == "workday" and az.get("wd_server"):
                                     url = (f"https://{az['slug']}.{az['wd_server']}.myworkdayjobs.com/"

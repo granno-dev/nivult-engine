@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from . import enums
 from .backfill import attendi
+from .company_names import sql_nome_valido
 from .riscoperta import _ATS_HOST
 
 SOURCE_TYPES = enums.SOURCE_TYPES
@@ -13,17 +14,25 @@ PUBLIC_BOARD_PLATFORMS = frozenset({
 STAFFING_PLATFORMS = frozenset({"agenzie"})
 STAFFING_JSONLD = frozenset({"randstad.de", "actief.be"})
 
-COMPANY_SQL = """CASE WHEN co.source_type = 'aggregator'
-    THEN NULLIF(btrim(j.raw->'company'->>'name'), '')
-    ELSE COALESCE(NULLIF(btrim(co.company_name), ''),
-                  NULLIF(btrim(j.raw->'company'->>'name'), ''),
-                  NULLIF(btrim(j.raw->'hiringOrganization'->>'name'), ''),
-                  NULLIF(btrim(j.raw->'_jobposting'->'hiringOrganization'->>'name'), ''),
-                  NULLIF(btrim(j.raw->'employer'->>'name'), ''),
-                  NULLIF(btrim(j.raw->'entreprise'->>'nom'), ''),
-                  NULLIF(btrim(j.raw->>'firma'), ''),
-                  NULLIF(btrim(j.raw->>'company_name'), ''),
-                  NULLIF(btrim(j.raw->>'Company_Name'), '')) END"""
+_NOME_VALIDO_COLONNE = tuple(
+    sql_nome_valido(col) + f" THEN NULLIF(btrim({col}), '') END"
+    for col in (
+        "co.company_name",
+        "j.raw->'company'->>'name'",
+        "j.raw->'hiringOrganization'->>'name'",
+        "j.raw->'_jobposting'->'hiringOrganization'->>'name'",
+        "j.raw->'employer'->>'name'",
+        "j.raw->'entreprise'->>'nom'",
+        "j.raw->>'firma'",
+        "j.raw->>'company_name'",
+        "j.raw->>'Company_Name'",
+    )
+)
+COMPANY_SQL = (
+    "CASE WHEN co.source_type = 'aggregator'\n"
+    "    THEN CASE WHEN " + _NOME_VALIDO_COLONNE[1] + "\n"
+    "    ELSE COALESCE(CASE WHEN " + ",\n                  CASE WHEN ".join(_NOME_VALIDO_COLONNE) + ") END"
+)
 SOURCE_TYPE_SQL = """COALESCE(co.source_type, CASE
     WHEN j.platform_id IN ('francetravail','bundesanstellung','arbetsformedlingen',
                            'eures','nav','mycareersfuture','epraca','nva')

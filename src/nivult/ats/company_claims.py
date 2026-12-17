@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .company_names import nome_valido
 from .company_resolution import (
     PDL_MERGE_MARKER,
     WIKIDATA_MERGE_MARKER,
@@ -192,6 +193,11 @@ def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, An
         if number < 0:
             raise ValueError("headcount negativo")
         return "number", number, {"number": number}
+    if attribute in {"trade_name", "legal_name"}:
+        text = str(value).strip()
+        if not nome_valido(text):
+            raise ValueError(f"nome datore non valido ({attribute}): {text[:60]!r}")
+        return "text", text, {"text": text}
     if attribute == "primary_domain":
         key, evidence = domain_key(value)
         if not key:

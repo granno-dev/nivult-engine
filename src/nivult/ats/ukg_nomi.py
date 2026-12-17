@@ -6,26 +6,15 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .company_names import nome_valido, pulisci
+
 _SPORCO = re.compile(
     r"(?:/|jobboard|https?://)|^[A-Z]{2,4}[0-9]{3,4}|"
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-_GENERICI = frozenset({
-    "retail stores opportunities", "external careers", "current openings",
-    "job opportunities", "careers", "employment opportunities", "opportunities",
-    "jobs", "job board", "career site", "work with us", "join us", "home",
-})
-_PREFISSI = (
-    "Opportunities with ", "Careers at ", "Jobs at ", "Careers with ",
-    "Employment opportunities at ", "Job opportunities at ",
-)
-_SUFFISSI = (
-    " Employment Opportunities", " Job Opportunities", " Career Opportunities",
-    " Opportunities", " Careers", " Jobs", " Job Board", " Career Site",
-)
 
 
 def nome_sporco(nome: str | None) -> bool:
-    return not nome or not nome.strip() or bool(_SPORCO.search(nome.strip()))
+    return not nome_valido(nome) or bool(_SPORCO.search(nome.strip()))
 
 
 def nome_da_slug(slug: str | None) -> str | None:
@@ -38,19 +27,9 @@ def pulisci_nome(nome: str | None) -> str | None:
     if not nome:
         return None
     n = re.sub(r"\s+", " ", nome).strip(" \t\r\n-|–—")
-    if n.casefold() in _GENERICI:
+    if not n or _SPORCO.search(n):
         return None
-    for prefisso in _PREFISSI:
-        if n.lower().startswith(prefisso.lower()):
-            n = n[len(prefisso):].strip()
-            break
-    for suffisso in _SUFFISSI:
-        if n.lower().endswith(suffisso.lower()):
-            n = n[:-len(suffisso)].strip()
-            break
-    if not n or n.casefold() in _GENERICI or nome_sporco(n):
-        return None
-    return n
+    return pulisci(n)
 
 
 def _dominio(url: str | None) -> str | None:
