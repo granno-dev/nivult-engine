@@ -230,6 +230,17 @@ class _FakeConn:
         if "ASC LIMIT 1" in sql:
             ids = [r[0] for r in self.db.jobs]
             return _FakeResult([(min(ids) if ids else None, max(ids) if ids else None)])
+        if "pg_export_snapshot()" in sql:
+            return _FakeResult([("00000003-0000042A-1",)])
+        if "ORDER BY id LIMIT %s OFFSET %s" in sql:
+            limite, offset = params[-2], params[-1]
+            if "FROM ats_companies" in sql:
+                ids = [r[esporta._I_COMPANY_ID] for r in self.db.companies]
+            elif "expired_at IS NOT NULL" in sql:
+                ids = [r[0] for r in self.db.scadute]
+            else:
+                ids = [r[0] for r in self.db.jobs]
+            return _FakeResult([(i,) for i in ids[offset:offset + limite]])
         return _FakeResult([])
 
 
@@ -566,8 +577,142 @@ def test_script_parita_guardie_senza_db(tmp_path, monkeypatch):
     import verifica_parita_parallelo as vp
     monkeypatch.delenv("ATS_DATABASE_URL", raising=False)
     assert vp.main(["--dir", "/opt/nivult/exports/parita", "--lock", str(tmp_path / "l")]) == 2
+    assert vp.main(["--dir", str(tmp_path / "out"), "--lock", str(tmp_path / "l")]) == 2
+
+    piena = tmp_path / "piena"
+    piena.mkdir()
+    (piena / "non-toccare.txt").write_text("dato altrui")
+    monkeypatch.setenv("ATS_DATABASE_URL", "dsn-finto")
+    assert vp.main(["--dir", str(piena), "--lock", str(tmp_path / "l")]) == 2
+    assert (piena / "non-toccare.txt").read_text() == "dato altrui"
+
     lock = tmp_path / "export.lock"
     with lock.open("w") as occupato:
         esporta.fcntl.flock(occupato, esporta.fcntl.LOCK_EX | esporta.fcntl.LOCK_NB)
         assert vp.main(["--dir", str(tmp_path / "out"), "--lock", str(lock)]) == 2
     assert not (tmp_path / "out").exists()
+
+
+def test_export_reale_con_lock_occupato_esce_0_senza_esportare(tmp_path, monkeypatch, caplog):
+    import verifica_parita_parallelo as vp
+    lock = tmp_path / "nivult-export.lock"
+    fd = vp._acquisisci_lock_esclusivo(str(lock))
+    assert fd is not None
+    try:
+        monkeypatch.setattr(esporta, "LOCK_PATH", str(lock))
+        chiamate = []
+        monkeypatch.setattr(esporta, "attive", lambda *a, **k: chiamate.append(1))
+        with caplog.at_level("INFO", logger="nivult.ats.esporta"):
+            assert esporta.main(["--attive"]) == 0
+        assert chiamate == []
+        assert "export già in corso: questo lancio si ferma" in caplog.text
+    finally:
+        os.close(fd)
+
+
+def _prepara_vp_su_fake(banco, monkeypatch, tmp_path):
+    import verifica_parita_parallelo as vp
+    db, _radice = banco
+    monkeypatch.setattr(vp.psycopg, "connect", db.connect)
+    monkeypatch.setenv("ATS_DATABASE_URL", "dsn-finto")
+    out = tmp_path / "prova-parita"
+    lock = tmp_path / "nivult-export.lock"
+    chiamate = {"attive": [], "aziende": [], "scadute": []}
+    attive_reale, aziende_reale, scadute_reale = esporta.attive, esporta.aziende, esporta.scadute
+
+    def attive_spy(dsn, *a, workers=None, intervallo=None, **k):
+        chiamate["attive"].append((workers, intervallo))
+        return attive_reale(dsn, *a, workers=workers, intervallo=intervallo, **k)
+
+    def aziende_spy(dsn, *a, workers=None, intervallo=None, **k):
+        chiamate["aziende"].append((workers, intervallo))
+        return aziende_reale(dsn, *a, workers=workers, intervallo=intervallo, **k)
+
+    def scadute_spy(dsn, giorni=None, *a, workers=None, intervallo=None, **k):
+        chiamate["scadute"].append((workers, giorni, intervallo))
+        return scadute_reale(dsn, giorni, *a, workers=workers, intervallo=intervallo, **k)
+
+    monkeypatch.setattr(esporta, "attive", attive_spy)
+    monkeypatch.setattr(esporta, "aziende", aziende_spy)
+    monkeypatch.setattr(esporta, "scadute", scadute_spy)
+    return vp, db, out, lock, chiamate
+
+
+def test_script_parita_4w_prima_secondo_intervallo_ed_extra(banco, monkeypatch, capsys):
+    vp, db, out, lock, chiamate = _prepara_vp_su_fake(banco, monkeypatch, banco[1])
+    rc = vp.main([
+        "--dir", str(out), "--righe", "100", "--offset", "10", "--workers", "4",
+        "--lock", str(lock), "--righe-scadute", "30", "--righe-aziende", "10"])
+    assert rc == 0
+    i1 = (db.jobs[10][0], db.jobs[110][0])
+    i2 = (db.jobs[110][0], db.jobs[-1][0])
+    assert chiamate["attive"] == [(4, i1), (1, i1), (4, i2)]
+    assert [w for w, _ in chiamate["aziende"]] == [4, 1]
+    assert chiamate["aziende"][0][1] == chiamate["aziende"][1][1]
+    assert [(w, g) for w, g, _ in chiamate["scadute"]] == [(4, 7), (1, 7)]
+    assert chiamate["scadute"][0][2] == chiamate["scadute"][1][2]
+    assert any("ROLLBACK" in q for q, _ in db.queries)
+
+    out_testo = capsys.readouterr().out
+    assert "TENUTO per tutta la prova" in out_testo
+    assert "SPEEDUP attive prudente" in out_testo and "realistico" in out_testo
+    assert "PARITA' OK" in out_testo
+    assert "fotografia rilasciata" in out_testo
+    assert "Cartella di prova rimossa" in out_testo
+    assert not out.exists()
+    fd = vp._acquisisci_lock_esclusivo(str(lock))
+    assert fd is not None, "lock non rilasciato a fine corsa"
+    os.close(fd)
+
+
+def test_script_parita_salta_extra_e_conserva(banco, monkeypatch, capsys):
+    vp, _db, out, lock, chiamate = _prepara_vp_su_fake(banco, monkeypatch, banco[1])
+    rc = vp.main([
+        "--dir", str(out), "--righe", "60", "--offset", "0", "--workers", "4",
+        "--lock", str(lock), "--salta-extra", "--conserva"])
+    assert rc == 0
+    assert chiamate["aziende"] == [] and chiamate["scadute"] == []
+    assert [w for w, _ in chiamate["attive"]] == [4, 1, 4]
+    assert out.exists() and list(out.glob("attive-*/*.jsonl.gz"))
+    assert "--conserva" in capsys.readouterr().out
+
+
+def test_script_parita_timeout_rilascia_snapshot_lock_e_cartella(banco, monkeypatch, capsys):
+    vp, db, out, lock, _chiamate = _prepara_vp_su_fake(banco, monkeypatch, banco[1])
+
+    def lenta(*_a, **_k):
+        time.sleep(10)
+        raise AssertionError("non doveva finire prima del timeout")
+
+    monkeypatch.setattr(vp, "_corri_attive", lenta)
+    rc = vp.main([
+        "--dir", str(out), "--righe", "60", "--offset", "0", "--workers", "4",
+        "--lock", str(lock), "--timeout-minuti", "0.01"])
+    assert rc == 2
+    assert any("ROLLBACK" in q for q, _ in db.queries)
+    assert not out.exists()
+    fd = vp._acquisisci_lock_esclusivo(str(lock))
+    assert fd is not None
+    os.close(fd)
+    assert "limite massimo di durata superato" in capsys.readouterr().err
+
+
+def test_script_parita_differenza_esce_1_e_pulisce(banco, monkeypatch, capsys):
+    vp, _db, out, lock, _chiamate = _prepara_vp_su_fake(banco, monkeypatch, banco[1])
+    reale = vp._corri_attive
+    viste = []
+
+    def alterata(*a, **k):
+        res = reale(*a, **k)
+        viste.append(res)
+        if len(viste) == 2:
+            res = {**res, "sha256": "0" * 64}
+        return res
+
+    monkeypatch.setattr(vp, "_corri_attive", alterata)
+    rc = vp.main([
+        "--dir", str(out), "--righe", "60", "--offset", "0", "--workers", "4",
+        "--lock", str(lock), "--salta-extra"])
+    assert rc == 1
+    assert "PARITA' FALLITA" in capsys.readouterr().out
+    assert not out.exists()
