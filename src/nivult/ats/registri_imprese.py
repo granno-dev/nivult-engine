@@ -66,7 +66,7 @@ def _combacia(nome: str, candidati: list[str],
     delle chiamate: stretto e' l'unico comportamento rimasto."""
     del stretto  # 17/12/2026: la soglia morbida e' stata rimossa
     core = _norm(re.sub(r"^(careers?|jobs)\s+", "", nome,
-                        flags=re.I))
+                        flags=re.IGNORECASE))
     if len(core) < 4:
         return False
     for cand in candidati:
@@ -74,6 +74,21 @@ def _combacia(nome: str, candidati: list[str],
         if cn and cn == core:
             return True
     return False
+
+
+def _scegli_unico(coppie: list[tuple[str, object]]) -> object | None:
+    """Guardia anti-omonimi (17/12/2026, seconda stretta): se la ricerca
+    dell'adapter restituisce piu' di UN candidato attivo col nocciolo esatto,
+    niente match (Joko, Horace, Field, Renault). Il nome esatto da solo non
+    distingue due societa' attive omonime. Deduplica per identificativo di
+    registro (lo stesso ente puo' comparire due volte nella risposta)."""
+    unici = {}
+    for ident, val in coppie:
+        if ident:
+            unici.setdefault(str(ident), val)
+    if len(unici) != 1:
+        return None
+    return next(iter(unici.values()))
 
 
 # ── NACE Rev.2, divisioni (prime 2 cifre) -> etichetta inglese ──────
@@ -172,7 +187,7 @@ def _fr(cli: httpx.Client, nome: str):
     # francesi hanno decine di unita' legali col medesimo nome, e la
     # prima del motore di ricerca puo' essere una filiale minuscola
     # (visto: Bureau Veritas -> 14 dipendenti).
-    migliore = None
+    attivi = []
     for ris in r.json().get("results", []):
         # 16/12/2026 (compliance SIRENE, doc recherche-entreprises.api.gouv.fr/docs/):
         # solo unita' legali con diffusione completa ('O'), attive ('A') e
@@ -210,9 +225,10 @@ def _fr(cli: httpx.Client, nome: str):
         cand = (_nace(ris.get("activite_principale")),
                 fascia[1] if fascia else None,
                 fascia[0] if fascia else None, scheda)
-        if migliore is None or (cand[1] or -1) > (migliore[1] or -1):
-            migliore = cand
-    return migliore
+        attivi.append((ris.get("siren") or "", cand))
+    # 17/12/2026: mai piu' «vince chi ha piu' dipendenti» fra omonime
+    # (Bureau Veritas / Joko / Horace): >1 attivo col nocciolo esatto = niente match.
+    return _scegli_unico(attivi)
 
 
 def _num(v):
@@ -226,7 +242,10 @@ def _no(cli: httpx.Client, nome: str):
     r = cli.get("https://data.brreg.no/enhetsregisteret/api/enheter",
                 params={"navn": nome, "size": 3})
     r.raise_for_status()
+    attivi = []
     for ris in (r.json().get("_embedded") or {}).get("enheter", []):
+        if ris.get("konkurs") or ris.get("underAvvikling"):
+            continue
         if not _combacia(nome, [ris.get("navn")]):
             continue
         cod = (ris.get("naeringskode1") or {}).get("kode")
@@ -237,17 +256,18 @@ def _no(cli: httpx.Client, nome: str):
             legal_form_code=forma.get("kode"), legal_form=forma.get("beskrivelse"),
             street=", ".join(ind.get("adresse") or []) or None, postal_code=ind.get("postnummer"),
             city=ind.get("poststed"), region=ind.get("kommune"), country=ind.get("landkode") or "NO",
-            founded=ris.get("stiftelsesdato"), website=ris.get("hjemmeside"),
-            status="inactive" if ris.get("konkurs") or ris.get("underAvvikling") else "active")
-        return (_nace(cod), ris.get("antallAnsatte"), None, scheda)
-    return None
+            founded=ris.get("stiftelsesdato"), website=ris.get("hjemmeside"), status="active")
+        attivi.append((ris.get("organisasjonsnummer") or "",
+                       (_nace(cod), ris.get("antallAnsatte"), None, scheda)))
+    return _scegli_unico(attivi)
 
 
 def _fi(cli: httpx.Client, nome: str):
     r = cli.get("https://avoindata.prh.fi/opendata-ytj-api/v3/companies",
                 params={"name": nome, "page": 1})
     r.raise_for_status()
-    for ris in r.json().get("companies", [])[:3]:
+    attivi = []
+    for ris in r.json().get("companies", [])[:10]:
         nomi = [n.get("name") for n in ris.get("names", [])]
         if not _combacia(nome, nomi):
             continue
@@ -270,12 +290,13 @@ def _fi(cli: httpx.Client, nome: str):
             citta = next((po.get("city") for po in a.get("postOffices") or [] if po.get("languageCode") in ("1", "3")), citta)
             if a.get("type") == 1:      # 1 = sede, 2 = postale
                 break
-        scheda = _scheda(legal_name=nomi[0] if nomi else None, registro_id=ris.get("businessId", {}).get("value") if isinstance(ris.get("businessId"), dict) else ris.get("businessId"),
+        bid = ris.get("businessId", {}).get("value") if isinstance(ris.get("businessId"), dict) else ris.get("businessId")
+        scheda = _scheda(legal_name=nomi[0] if nomi else None, registro_id=bid,
                          legal_form_code=forma_cod, legal_form=forma, street=via, postal_code=cap, city=citta,
                          country="FI", founded=ris.get("registrationDate"), website=ris.get("website"))
         # il codice YTJ e' TOL 2008 = NACE con cifre in piu'
-        return (_nace(mbl.get("type")), None, None, scheda)
-    return None
+        attivi.append((bid or "", (_nace(mbl.get("type")), None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 def _dk(cli: httpx.Client, nome: str):
@@ -331,7 +352,7 @@ _FORME_ES = [
 def _forma_es(nome_legale: str) -> str | None:
     coda = (nome_legale or "").upper().rstrip()
     for sigla, estesa in _FORME_ES:
-        if coda.endswith(sigla) or coda.endswith(sigla.replace(".", "")):
+        if coda.endswith((sigla, sigla.replace(".", ""))):
             return estesa
     return None
 
@@ -342,6 +363,7 @@ def _es(cli: httpx.Client, nome: str):
     if r.status_code == 404:
         return None            # non trovata: e' un esito, si marca
     r.raise_for_status()       # 429 (quota del giorno): trasporto, non esito
+    attivi = []
     for it in r.json().get("items", []):
         if not _combacia(nome, [it.get("name")]):
             continue
@@ -354,8 +376,8 @@ def _es(cli: httpx.Client, nome: str):
                          status="active")
         # CNAE-2009 e' armonizzato con NACE Rev.2 a livello di divisione:
         # la stessa mappa delle due cifre vale per entrambi
-        return (_nace(it.get("cnae_code")), None, None, scheda)
-    return None
+        attivi.append((it.get("cif") or "", (_nace(it.get("cnae_code")), None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Regno Unito: Companies House (22/09/2026) ─────────────────────────
@@ -382,7 +404,8 @@ def _chiave_env(nome: str) -> str | None:
         return v.strip()
     for f in ("/opt/nivult/engine/.env", "/opt/nivult/.env"):
         try:
-            m = re.search(rf"^{nome}=(.*)$", open(f).read(), re.M)
+            with open(f, encoding="utf-8") as fh:
+                m = re.search(rf"^{nome}=(.*)$", fh.read(), re.MULTILINE)
             if m:
                 return m.group(1).strip().strip('"')
         except OSError:
@@ -402,30 +425,30 @@ def _gb(cli: httpx.Client, nome: str):
         r = cli.get("https://api.company-information.service.gov.uk/search/companies",
                     params={"q": nome, "items_per_page": 5}, auth=auth)
     r.raise_for_status()
-    for it in r.json().get("items", []):
-        if it.get("company_status") not in (None, "active", "open"):
-            continue
-        if not _combacia(nome, [it.get("title")]):
-            continue
-        num = it.get("company_number")
-        ind = it.get("address") or {}
-        settore = None
-        if num:
-            time.sleep(0.6)
-            d = cli.get(f"https://api.company-information.service.gov.uk/company/{num}", auth=auth)
-            if d.status_code == 200:
-                j = d.json()
-                sic = (j.get("sic_codes") or [None])[0]
-                settore = _nace(sic) if sic else None
-                ind = j.get("registered_office_address") or ind
-        via = ", ".join(x for x in (ind.get("premises"), ind.get("address_line_1"), ind.get("address_line_2")) if x) or None
-        scheda = _scheda(legal_name=it.get("title"), registro_id=num, legal_form_code=it.get("company_type"),
-                         legal_form=_TIPI_GB.get(it.get("company_type") or "", it.get("company_type")),
-                         street=via, postal_code=ind.get("postal_code"), city=ind.get("locality"), region=ind.get("region"),
-                         country="GB", founded=it.get("date_of_creation"),
-                         status="active" if it.get("company_status") in ("active", "open") else it.get("company_status"))
-        return (settore, None, None, scheda)
-    return None
+    attivi = [it for it in r.json().get("items", [])
+              if it.get("company_status") in (None, "active", "open")
+              and _combacia(nome, [it.get("title")])]
+    it = _scegli_unico([(x.get("company_number") or "", x) for x in attivi])
+    if it is None:
+        return None
+    num = it.get("company_number")
+    ind = it.get("address") or {}
+    settore = None
+    if num:
+        time.sleep(0.6)
+        d = cli.get(f"https://api.company-information.service.gov.uk/company/{num}", auth=auth)
+        if d.status_code == 200:
+            j = d.json()
+            sic = (j.get("sic_codes") or [None])[0]
+            settore = _nace(sic) if sic else None
+            ind = j.get("registered_office_address") or ind
+    via = ", ".join(x for x in (ind.get("premises"), ind.get("address_line_1"), ind.get("address_line_2")) if x) or None
+    scheda = _scheda(legal_name=it.get("title"), registro_id=num, legal_form_code=it.get("company_type"),
+                     legal_form=_TIPI_GB.get(it.get("company_type") or "", it.get("company_type")),
+                     street=via, postal_code=ind.get("postal_code"), city=ind.get("locality"), region=ind.get("region"),
+                     country="GB", founded=it.get("date_of_creation"),
+                     status="active" if it.get("company_status") in ("active", "open") else it.get("company_status"))
+    return (settore, None, None, scheda)
 
 
 # ── Cechia: ARES (22/09/2026), senza chiave: sede, forma, fondazione, NACE ─
@@ -439,7 +462,10 @@ def _cz(cli: httpx.Client, nome: str):
     r = cli.post("https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/ekonomicke-subjekty/vyhledat",
                  json={"obchodniJmeno": nome, "pocet": 5})
     r.raise_for_status()
+    attivi = []
     for e in r.json().get("ekonomickeSubjekty", []):
+        if e.get("datumZaniku"):
+            continue
         if not _combacia(nome, [e.get("obchodniJmeno")]):
             continue
         sede = e.get("sidlo") or {}
@@ -449,9 +475,9 @@ def _cz(cli: httpx.Client, nome: str):
         scheda = _scheda(legal_name=e.get("obchodniJmeno"), registro_id=e.get("ico"), legal_form_code=forma,
                          legal_form=_FORME_CZ.get(forma or ""), street=via, postal_code=str(sede.get("psc") or "") or None,
                          city=sede.get("nazevObce"), region=sede.get("nazevKraje"), country=sede.get("kodStatu") or "CZ",
-                         founded=e.get("datumVzniku"), status="inactive" if e.get("datumZaniku") else "active")
-        return (_nace(nace) if nace else None, None, None, scheda)
-    return None
+                         founded=e.get("datumVzniku"), status="active")
+        attivi.append((e.get("ico") or "", (_nace(nace) if nace else None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Slovacchia: RPO (22/09/2026), senza chiave: sede e fondazione dalla
@@ -459,7 +485,10 @@ def _cz(cli: httpx.Client, nome: str):
 def _sk(cli: httpx.Client, nome: str):
     r = cli.get("https://api.statistics.sk/rpo/v1/search", params={"fullName": nome, "onlyActive": "true"})
     r.raise_for_status()
+    attivi = []
     for e in r.json().get("results", []):
+        if e.get("termination"):
+            continue
         nomi = [n.get("value") for n in e.get("fullNames", []) if not n.get("validTo")]
         if not _combacia(nome, [n for n in nomi if n]):
             continue
@@ -477,15 +506,16 @@ def _sk(cli: httpx.Client, nome: str):
                 settore = (act.get("economicActivityDescription") or act.get("value")) if isinstance(act, dict) else None
                 if isinstance(settore, dict):
                     settore = settore.get("value")
-        except Exception:                        # noqa: BLE001
+        except Exception:                        # noqa: BLE001, S110
             pass
         via = " ".join(str(x) for x in (ind.get("street"), ind.get("buildingNumber")) if x) or None
         scheda = _scheda(legal_name=nomi[0] if nomi else None, registro_id=ico, legal_form_code=forma_cod, legal_form=forma,
                          street=via, postal_code=(ind.get("postalCodes") or [None])[0],
                          city=(ind.get("municipality") or {}).get("value"), country="SK",
-                         founded=e.get("establishment"), status="inactive" if e.get("termination") else "active")
-        return (settore[:80] if isinstance(settore, str) else None, None, None, scheda)
-    return None
+                         founded=e.get("establishment"), status="active")
+        attivi.append((ico or str(e.get("id") or ""),
+                       (settore[:80] if isinstance(settore, str) else None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Austria: FinAPU Firmenbuch (01/10/2026) ─────────────────────────────
@@ -511,6 +541,7 @@ def _at(cli: httpx.Client, nome: str):
                                       "withName": True},
                    "offset": 0}})
     r.raise_for_status()
+    attivi = []
     for ris in r.json().get("results") or []:
         if not _combacia(nome, [ris.get("name") or ""]):
             continue
@@ -521,7 +552,7 @@ def _at(cli: httpx.Client, nome: str):
                                           "params": {"fnr": ris.get("fnr")}})
             if det.status_code == 200:
                 d = det.json() or {}
-        except Exception:                        # noqa: BLE001
+        except Exception:                        # noqa: BLE001, S110
             pass
         rf = d.get("rechtsform") or {}
         forma = rf.get("code") or ris.get("rechtsform")
@@ -529,6 +560,8 @@ def _at(cli: httpx.Client, nome: str):
         via = " ".join(str(x) for x in (adr.get("strasse"), adr.get("hausnr"))
                        if x and x != "Unknown") or None
         stato = d.get("status") or ris.get("status")
+        if stato not in (None, "", "active"):
+            continue
         scheda = _scheda(
             legal_name=d.get("bezeichnung") or ris.get("name"),
             registro_id=ris.get("fnr"),
@@ -540,10 +573,10 @@ def _at(cli: httpx.Client, nome: str):
             region=d.get("sitz") or ris.get("sitz"),
             country="AT",
             founded=d.get("initDate") or ris.get("initDate"),
-            status="active" if stato == "active" else "inactive")
+            status="active")
         # il Firmenbuch non porta ne' settore (NACE) ne' dipendenti
-        return (None, None, None, scheda)
-    return None
+        attivi.append((ris.get("fnr") or "", (None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Belgio: KBO/BCE (22/09/2026) ─────────────────────────────────────
@@ -568,20 +601,17 @@ def _be(cli: httpx.Client, nome: str):
                           (chiave, chiave + " %")).fetchall()
     except psycopg.errors.UndefinedTable:
         return None
-    # fra le omonime vince l'attiva con NACE e sede; i nomi si confrontano
-    # tutti (sociale, commerciale, abbreviazione)
-    righe.sort(key=lambda r: (r[1] != "AC", r[11] is None, r[7] is None))
+    attivi = []
     for numero, stato, fcod, forma, inizio, nome_reg, nomi, via, civico, cap, comune, nace in righe:
-        if not (fcod or "").strip():
+        if stato != "AC" or not (fcod or "").strip():
             continue
         if not _combacia(nome, [nome_reg] + [x for x in (nomi or "").split(" | ") if x]):
             continue
         scheda = _scheda(legal_name=nome_reg, registro_id=numero, legal_form_code=fcod, legal_form=forma,
                          street=" ".join(x for x in (via, civico) if x) or None, postal_code=cap, city=comune,
-                         country="BE", founded=inizio.isoformat() if inizio else None,
-                         status="active" if stato == "AC" else "inactive")
-        return (_nace(nace) if nace else None, None, None, scheda)
-    return None
+                         country="BE", founded=inizio.isoformat() if inizio else None, status="active")
+        attivi.append((numero, (_nace(nace) if nace else None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Canada: Corporations Canada (22/09/2026), tabella locale ca_imprese
@@ -612,17 +642,18 @@ def _ca(cli: httpx.Client, nome: str):
                           (chiave, chiave + " %")).fetchall()
     except psycopg.errors.UndefinedTable:
         return None
-    righe.sort(key=lambda r: (r[4] != "Active", r[6] is None))
+    attivi = []
     for numero, nome_reg, nome2, legge, stato, ann, via, citta, prov, paese, cap in righe:
+        if stato != "Active":
+            continue
         if not _combacia(nome, [x for x in (nome_reg, nome2) if x]):
             continue
         scheda = _scheda(legal_name=nome_reg, registro_id=numero, legal_form_code=legge,
                          legal_form=_LEGGI_CA.get(legge or "", legge), street=via or None, postal_code=cap,
                          city=citta, region=prov, country=paese or "CA",
-                         founded=ann.isoformat() if ann else None,
-                         status="active" if stato == "Active" else "inactive")
-        return (None, None, None, scheda)
-    return None
+                         founded=ann.isoformat() if ann else None, status="active")
+        attivi.append((numero, (None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 # ── Australia: ABN Lookup (23/09/2026) ─────────────────────────────
@@ -633,7 +664,7 @@ def _ca(cli: httpx.Client, nome: str):
 # fondazione NON c'e': il campo Gst e' la registrazione IVA, non la
 # costituzione — non si scambia per quella.
 def _jsonp(t: str):
-    m = re.match(r"^callback\((.*)\)\s*$", t, re.S)
+    m = re.match(r"^callback\((.*)\)\s*$", t, re.DOTALL)
     return json.loads(m.group(1)) if m else {}
 
 
@@ -663,6 +694,7 @@ def _au(cli: httpx.Client, nome: str):
                  ("Entity Name", "Business Name")]
     altri = [c for c in candidati if c.get("NameType") not in
              ("Entity Name", "Business Name")]
+    attivi = []
     for cand in (preferiti + altri)[:8]:
         if not _prefisso(nome, cand.get("Name")):
             continue
@@ -683,8 +715,8 @@ def _au(cli: httpx.Client, nome: str):
                          postal_code=j.get("AddressPostcode"),
                          region=j.get("AddressState"), country="AU",
                          status="active")
-        return (None, None, None, scheda)
-    return None
+        attivi.append((str(j.get("Abn") or cand.get("Abn") or ""), (None, None, None, scheda)))
+    return _scegli_unico(attivi)
 
 
 class _Edgar:
@@ -794,6 +826,119 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None,
     return True
 
 
+# ── Cancello UK/FR: prova indipendente GIA' in casa (17/12/2026) ──────
+# Dopo il NO-GO sul censimento UK/FR (prove circolari: sede/CAP/anno letti
+# dalla stessa scheda CH/SIRENE che dovevano verificare), per GB e FR il
+# nome esatto + candidato attivo unico NON basta piu': serve almeno una
+# prova indipendente gia' presente in Postgres, senza chiamate esterne.
+# Fonti ammesse in casa: PDL (pdl_locality / pdl_founded), sede da offerte/
+# sito/ATS/cctld (aziende_dettagli.hq_da non di registro nazionale), schede
+# aziende_registro non CH/SIRENE (es. GLEIF legato per dominio/nome+paese).
+# NON verificabili in SQL vivo: A1/A3 (estratto sito non persistito in DB),
+# A4 (Wikidata P-ID non in tabella) e A2 (RegistrationAuthorityEntityID di
+# GLEIF non salvato in aziende_registro): il batch stock le usa da file.
+_FONTI_REGISTRO_NAZIONALI = frozenset({
+    "companies_house", "sirene", "kbo", "brreg", "prh", "cvr", "ares", "rpo",
+    "borme_openmercantil", "finapu", "corporations_canada", "abn_lookup", "edgar",
+})
+_CAP_DOM_UK = frozenset({
+    "WC2H9JQ", "N17GU", "EC2A4NE", "EC1V2NX", "W1W7LT", "E10SG", "EC1N8PA",
+    "EC2A4DB", "EC2M4RB", "SE19SG", "WC1H9JG", "WC1X8RP", "N16STL", "SW1Y4LB",
+})
+_CITTA_B2_ESCLUSE = frozenset({"london", "londra", "greater london", "paris", "parigi"})
+
+
+def _piega_citta(s: str) -> str:
+    import unicodedata
+    s = "".join(c for c in unicodedata.normalize("NFKD", s or "")
+                if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", s.lower())).strip()
+
+
+def _cap_ukfr(paese: str, cap: str) -> str:
+    c = re.sub(r"[^A-Z0-9]", "", (cap or "").upper())
+    if paese == "FR":
+        return c[:5] if re.fullmatch(r"\d{5}", c) else ""
+    return c if re.fullmatch(r"[A-Z]{1,2}\d[A-Z0-9]?\d[A-Z]{2}", c) else ""
+
+
+def _paese_sede_ok(cc: str, paese: str) -> bool:
+    cc = (cc or "").strip().upper()
+    if not cc:
+        return True
+    if paese == "GB":
+        return cc in {"GB", "UK", "UNITED KINGDOM", "GREAT BRITAIN", "ENGLAND",
+                      "SCOTLAND", "WALES", "NORTHERN IRELAND"}
+    return cc in {"FR", "FRA", "FRANCE"}
+
+
+def _anno4(v) -> int | None:
+    m = re.match(r"^\s*((?:18|19|20)\d{2})", str(v or ""))
+    return int(m.group(1)) if m else None
+
+
+def _valuta_prove_ukfr(paese: str, scheda: dict, pdl: dict,
+                       dettagli: list[dict], reg_indip: list[dict]) -> str | None:
+    citta_s = _piega_citta(scheda.get("city") or "")
+    cap_s = _cap_ukfr(paese, scheda.get("postal_code") or "")
+    anno_s = _anno4(scheda.get("founded"))
+    sedi = [d for d in dettagli if d.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
+    sedi += [r for r in reg_indip if r.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
+
+    if cap_s and not (paese == "GB" and cap_s in _CAP_DOM_UK):
+        for d in sedi:
+            if not _paese_sede_ok(d.get("country"), paese):
+                continue
+            cap_d = _cap_ukfr(paese, d.get("zipcode") or d.get("postal_code") or "")
+            if cap_d and cap_d == cap_s:
+                return f"B1:{d['fonte']}"
+    if citta_s and citta_s not in _CITTA_B2_ESCLUSE:
+        if _paese_sede_ok(pdl.get("pdl_country"), paese) \
+                and _piega_citta(pdl.get("pdl_locality") or "") == citta_s:
+            return "B2:pdl_locality"
+        for d in sedi:
+            if _paese_sede_ok(d.get("country"), paese) \
+                    and _piega_citta(d.get("city") or "") == citta_s:
+                return f"B2:{d['fonte']}"
+    if anno_s:
+        an_pdl = _anno4(pdl.get("pdl_founded"))
+        if an_pdl and abs(an_pdl - anno_s) <= 1:
+            return "B3:pdl_founded"
+        for r in reg_indip:
+            if r.get("fonte") in _FONTI_REGISTRO_NAZIONALI:
+                continue
+            an_r = _anno4(r.get("founded"))
+            if an_r and abs(an_r - anno_s) <= 1:
+                return f"B3:{r['fonte']}"
+    return None
+
+
+def prova_indipendente_ukfr(c, company_id, pid: str, slug: str,
+                            paese: str, scheda: dict) -> str | None:
+    """Legge SOLO tabelle locali gia' popolate (nessuna chiamata di rete)."""
+    pdl_row = c.execute(
+        "SELECT pdl_locality, pdl_country, pdl_founded FROM ats_companies "
+        "WHERE platform_id = %s AND slug = %s", (pid, slug)).fetchone()
+    pdl = {"pdl_locality": pdl_row[0], "pdl_country": pdl_row[1],
+           "pdl_founded": pdl_row[2]} if pdl_row else {}
+    dettagli = []
+    if _tabella_ce(c, "aziende_dettagli"):
+        d = c.execute(
+            "SELECT hq_city, hq_zipcode, hq_country, hq_da FROM aziende_dettagli "
+            "WHERE company_id = %s", (company_id,)).fetchone()
+        if d and (d[0] or d[1]) and (d[3] or "").strip().lower() not in _FONTI_REGISTRO_NAZIONALI:
+            dettagli.append({"city": d[0], "zipcode": d[1], "country": d[2],
+                             "fonte": (d[3] or "dettagli").strip().lower()})
+    reg_indip = [
+        {"fonte": r[0], "city": r[1], "postal_code": r[2], "country": r[3], "founded": r[4]}
+        for r in c.execute(
+            "SELECT fonte, city, postal_code, country, founded FROM aziende_registro "
+            "WHERE company_id = %s AND fonte <> ALL(%s)",
+            (company_id, sorted(_FONTI_REGISTRO_NAZIONALI))).fetchall()
+    ]
+    return _valuta_prove_ukfr(paese, scheda, pdl, dettagli, reg_indip)
+
+
 def arricchisci(dsn: str, limite: int = 1000,
                 paesi: list[str] | None = None, rifai: bool = False) -> dict:
     """`rifai`: ripassa le aziende GIA' trovate in un registro ma senza
@@ -854,6 +999,13 @@ def arricchisci(dsn: str, limite: int = 1000,
             settore = dip = fascia = scheda = None
             if esito:
                 settore, dip, fascia, scheda = (tuple(esito) + (None,))[:4]
+            if paese in ("GB", "FR") and scheda:
+                prova = prova_indipendente_ukfr(c, cid, pid, slug, paese, scheda)
+                if prova:
+                    stats["ukfr_prova_indipendente"] = stats.get("ukfr_prova_indipendente", 0) + 1
+                else:
+                    stats["ukfr_bocciate_senza_prova"] = stats.get("ukfr_bocciate_senza_prova", 0) + 1
+                    settore = dip = fascia = scheda = None
             if settore or dip is not None:
                 stats["trovate"] += 1
                 stats["settore"] += 1 if settore else 0
