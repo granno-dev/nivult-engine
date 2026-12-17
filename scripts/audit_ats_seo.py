@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VETRINA_SEO_DEFAULT = Path(os.environ.get(
+    "NIVULT_VETRINA_SEO_DIR", "/mnt/HC_Volume_106941692/vetrina-seo"))
 LD_RX = re.compile(r'<script type="application/ld\+json">\s*(.*?)\s*</script>', re.DOTALL)
 PRE_RX = re.compile(r"<pre[^>]*>(.*?)</pre>", re.DOTALL)
 REST_RX = re.compile(r"(?<![^\W_])REST(?:\s+API|ful)?(?![^\W_])")
@@ -60,10 +63,16 @@ def _jsonld(text: str) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Audit statico delle pagine SEO Nivult")
-    parser.add_argument("--vetrina", type=Path, default=ROOT / "vetrina")
+    parser.add_argument("--vetrina", type=Path, default=VETRINA_SEO_DEFAULT,
+                        help="vetrina generata da verificare (default: "
+                             "/mnt/HC_Volume_106941692/vetrina-seo o NIVULT_VETRINA_SEO_DIR)")
     parser.add_argument("--dati", type=Path, default=ROOT / "dati" / "seo")
     args = parser.parse_args()
     root = args.vetrina
+    if not root.is_dir():
+        print(f"FAIL vetrina SEO non trovata: {root} — lancia prima nivult.ats.pagine_seo",
+              file=sys.stderr)
+        return 1
     failures: list[str] = []
 
     def check(condition: bool, message: str) -> None:

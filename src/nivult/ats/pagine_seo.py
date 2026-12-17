@@ -15,10 +15,19 @@ due metà che non si mescolano:
 editoriale, la piattaforma è attiva, e ha almeno --min-attive offerte vive
 (default 500). Gli HTML ATS che non superano il giro vengono rimossi.
 
-**Idempotente e solo scrittura di vetrina/.** Il modulo non tocca il DB
-(sole SELECT) e riscrive ogni volta gli stessi file. --dry-run stampa senza
-scrivere. --offline non apre database, conserva i dati ATS già committati e
-rigenera soltanto contenuti editoriali, wrapper HTML e sitemap statiche.
+**Idempotente e fuori dal repo.** Il modulo non tocca il DB in scrittura
+(sole SELECT) e non scrive più in `vetrina/` del repo: genera in
+`/mnt/HC_Volume_106941692/vetrina-seo` (`--vetrina` o `NIVULT_VETRINA_SEO_DIR`),
+leggendo le pagine statiche da `--vetrina-base` (default `vetrina/` del repo,
+sola lettura). La generazione avviene in una directory di staging sorella e
+viene pubblicata con uno scambio atomico solo a giro riuscito: se fallisce,
+la generazione precedente resta intatta e `/opt/nivult/engine/vetrina` non
+si sporca. --dry-run stampa senza scrivere. --offline non apre database,
+conserva i dati ATS già presenti e rigenera soltanto contenuti editoriali,
+wrapper HTML e sitemap statiche. --solo-stats aggiorna solo `index.html` e
+`llms.txt` nella `--vetrina` indicata (usato da `pubblica-vetrina.sh` sul
+checkout fresco di `origin/main`, così le modifiche manuali su `main` non
+vengono mai sovrascritte da una copia stantia).
 
     .venv/bin/python -m nivult.ats.pagine_seo --dry-run
     .venv/bin/python -m nivult.ats.pagine_seo
@@ -35,9 +44,10 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -53,6 +63,11 @@ log = logging.getLogger("nivult.ats.pagine_seo")
 SITO = "https://nivult.com"
 RADICE = Path(__file__).resolve().parents[3]
 TRUTH_TABLE_PATH = RADICE / "dati" / "seo" / "truth_table.json"
+VETRINA_SEO_DEFAULT = Path(os.environ.get(
+    "NIVULT_VETRINA_SEO_DIR", "/mnt/HC_Volume_106941692/vetrina-seo"))
+_GENERAZIONE_FILE = ".generazione.json"
+_IGNORE_STAGING = (".vetrina-seo.build-*", ".vetrina-seo.old-*",
+                   ".build-*", ".old-*", _GENERAZIONE_FILE)
 
 
 def carica_truth_table(percorso: Path | None = None) -> dict:
@@ -2055,27 +2070,42 @@ def genera_sitemap_editoriali(vetrina: Path, voci_jb: list[dict],
         max((lm for _, lm in sito if lm), default=None), dry_run)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(
-        prog="python -m nivult.ats.pagine_seo",
-        description="Genera le pagine SEO della vetrina con dati live oppure offline.")
-    ap.add_argument("--min-attive", type=int, default=500,
-                    help="soglia minima di offerte attive per pubblicare una pagina ATS")
-    ap.add_argument("--vetrina", type=Path, default=RADICE / "vetrina",
-                    help="cartella della vetrina (default: vetrina/ del repo)")
-    ap.add_argument("--dati", type=Path, default=RADICE / "dati" / "seo",
-                    help="cartella dei file editoriali (default: dati/seo/)")
-    ap.add_argument("--solo", metavar="SLUG",
-                    help="genera solo questa piattaforma ATS (debug, niente pulizia orfani)")
-    ap.add_argument("--offline", action="store_true",
-                    help="nessun DB: rigenera editoriali e conserva i dati ATS committati")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="stampa il riepilogo senza scrivere file")
-    args = ap.parse_args()
-    if args.offline and args.solo:
-        ap.error("--offline e --solo sono incompatibili")
+def _semina_vetrina(base: Path, target: Path, staging: Path, *,
+                    preserva_generate: bool) -> None:
+    if base.resolve() == target.resolve() or staging.resolve().is_relative_to(base.resolve()):
+        raise ValueError("--vetrina deve essere fuori da --vetrina-base (che resta in sola lettura)")
+    if preserva_generate and (target / "ats").is_dir():
+        shutil.copytree(target, staging, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(*_IGNORE_STAGING))
+        ignore = shutil.ignore_patterns(
+            *_IGNORE_STAGING, "ats", "job-board", "solutions", "sitemap*.xml")
+    elif preserva_generate:
+        ignore = shutil.ignore_patterns(*_IGNORE_STAGING)
+    else:
+        ignore = shutil.ignore_patterns(
+            *_IGNORE_STAGING, "ats", "job-board", "solutions", "sitemap*.xml")
+    shutil.copytree(base, staging, dirs_exist_ok=True, ignore=ignore)
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+def _scambia_vetrina(staging: Path, target: Path) -> None:
+    vecchia = target.with_name(f".{target.name}.old-{os.getpid()}")
+    if vecchia.exists():
+        shutil.rmtree(vecchia)
+    spostata = False
+    if target.exists():
+        os.replace(target, vecchia)
+        spostata = True
+    try:
+        os.replace(staging, target)
+    except BaseException:
+        if spostata and not target.exists():
+            os.replace(vecchia, target)
+        raise
+    if spostata:
+        shutil.rmtree(vecchia, ignore_errors=True)
+
+
+def _genera(args, target: Path) -> int:
     editoriali_jb = carica_editoriali(args.dati, "jobboards.json")
     soluzioni = carica_editoriali(args.dati, "solutions.json")
 
@@ -2087,13 +2117,13 @@ def main() -> int:
                  or carica_truth_table(truth_path))
         fonti_truth = ((truth.get("facts") or {}).get("ats_sources_live") or {}).get("value")
         fonti_effettive = int(fonti_truth or config_jb["source_count"])
-        genera_editoriali(args.vetrina, editoriali_jb, soluzioni,
+        genera_editoriali(target, editoriali_jb, soluzioni,
                           fonti_effettive, args.dry_run)
-        aggiornati = rinfresca_ats_statici(args.vetrina, args.dry_run,
+        aggiornati = rinfresca_ats_statici(target, args.dry_run,
                                            fonti=fonti_effettive)
-        aggiorna_homepage_e_llms(args.vetrina, truth, args.dry_run)
-        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
-                                  _lastmod_ats_esistente(args.vetrina), args.dry_run)
+        aggiorna_homepage_e_llms(target, truth, args.dry_run)
+        genera_sitemap_editoriali(target, list(editoriali_jb.values()),
+                                  _lastmod_ats_esistente(target), args.dry_run)
         print(f"\n{'DRY-RUN: ' if args.dry_run else ''}offline — "
               f"{len(editoriali_jb)} job board, {len(soluzioni)} soluzioni, "
               f"{aggiornati} wrapper ATS aggiornati; dati ATS invariati")
@@ -2149,29 +2179,39 @@ def main() -> int:
         altri = [pubblicate[(i + 1 + k) % len(pubblicate)]
                  for k in range(min(8, len(pubblicate) - 1))] \
             if len(pubblicate) > 1 else []
-        _scrivi(args.vetrina / "ats" / p.get("public_slug", p["slug"]) / "index.html",
+        _scrivi(target / "ats" / p.get("public_slug", p["slug"]) / "index.html",
                 pagina_ats(p, p["misure"], p["editoriale"], altri, fonti), args.dry_run)
 
     if not args.solo:
-        _scrivi(args.vetrina / "ats" / "index.html",
+        _scrivi(target / "ats" / "index.html",
                 pagina_hub_ats(pubblicate, fonti, totale_reale), args.dry_run)
-        rimossi = pulisci_orfani_ats(args.vetrina, pubblicate, args.dry_run)
+        rimossi = pulisci_orfani_ats(target, pubblicate, args.dry_run)
         for slug in rimossi:
             log.info("rimosso ATS orfano: %s", slug)
-        genera_editoriali(args.vetrina, editoriali_jb, soluzioni, fonti, args.dry_run)
-        aggiorna_homepage_e_llms(args.vetrina, truth, args.dry_run)
+        genera_editoriali(target, editoriali_jb, soluzioni, fonti, args.dry_run)
+        aggiorna_homepage_e_llms(target, truth, args.dry_run)
         urls_ats = [(f"{SITO}/ats/", lastmod_dati)]
         for p in pubblicate:
             m = p["misure"]
             urls_ats.append((f"{SITO}/ats/{p.get('public_slug', p['slug'])}/",
                              m.ultimo.date().isoformat() if m.ultimo else None))
-        _scrivi(args.vetrina / "sitemap-ats.xml", sitemap_urlset(urls_ats), args.dry_run)
-        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
+        _scrivi(target / "sitemap-ats.xml", sitemap_urlset(urls_ats), args.dry_run)
+        genera_sitemap_editoriali(target, list(editoriali_jb.values()),
                                   lastmod_dati, args.dry_run)
-        robots = args.vetrina / "robots.txt"
+        robots = target / "robots.txt"
         if not robots.exists():
             _scrivi(robots, "User-agent: *\nAllow: /\n\n"
                     f"Sitemap: {SITO}/sitemap.xml\n", args.dry_run)
+
+    if not args.dry_run and not args.solo:
+        adesso = datetime.now(UTC)
+        (target / _GENERAZIONE_FILE).write_text(json.dumps({
+            "date": adesso.date().isoformat(),
+            "generated_at": adesso.isoformat(),
+            "ats_pages": len(pubblicate),
+            "job_boards": len(editoriali_jb),
+            "solutions": len(soluzioni),
+        }, indent=1) + "\n", encoding="utf-8")
 
     print(f"\n{'DRY-RUN: ' if args.dry_run else ''}pagine SEO — "
           f"{len(pubblicate)} ATS pubblicate, {len(editoriali_jb)} job board, "
@@ -2181,6 +2221,71 @@ def main() -> int:
               f"{_n(p['misure'].aziende)} aziende")
     for slug, motivo in saltate:
         print(f"  ✗ {slug}: {motivo}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="python -m nivult.ats.pagine_seo",
+        description="Genera le pagine SEO fuori dal repo con dati live oppure offline.")
+    ap.add_argument("--min-attive", type=int, default=500,
+                    help="soglia minima di offerte attive per pubblicare una pagina ATS")
+    ap.add_argument("--vetrina", type=Path, default=VETRINA_SEO_DEFAULT,
+                    help="cartella di output (default: /mnt/HC_Volume_106941692/vetrina-seo "
+                         "o NIVULT_VETRINA_SEO_DIR)")
+    ap.add_argument("--vetrina-base", type=Path, default=RADICE / "vetrina",
+                    help="vetrina statica di base in sola lettura (default: vetrina/ del repo)")
+    ap.add_argument("--dati", type=Path, default=RADICE / "dati" / "seo",
+                    help="cartella dei file editoriali (default: dati/seo/)")
+    ap.add_argument("--solo", metavar="SLUG",
+                    help="genera solo questa piattaforma ATS (debug, niente pulizia orfani)")
+    ap.add_argument("--solo-stats", action="store_true",
+                    help="aggiorna solo index.html e llms.txt in --vetrina dal manifest export")
+    ap.add_argument("--offline", action="store_true",
+                    help="nessun DB: rigenera editoriali e conserva i dati ATS esistenti")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="stampa il riepilogo senza scrivere file")
+    args = ap.parse_args(argv)
+    if args.offline and args.solo:
+        ap.error("--offline e --solo sono incompatibili")
+    if args.solo_stats and (args.offline or args.solo):
+        ap.error("--solo-stats non si combina con --offline o --solo")
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.solo_stats:
+        manifest = leggi_manifest_export()
+        truth = (sincronizza_truth_da_manifest(manifest, args.dati / "truth_table.json")
+                 or carica_truth_table(args.dati / "truth_table.json"))
+        if not truth:
+            log.error("truth_table.json mancante in %s", args.dati)
+            return 1
+        aggiorna_homepage_e_llms(args.vetrina, truth, args.dry_run)
+        return 0
+
+    if args.dry_run:
+        return _genera(args, args.vetrina)
+
+    target = args.vetrina.resolve()
+    base = args.vetrina_base.resolve()
+    if target == base or target.is_relative_to(base):
+        log.error("--vetrina (%s) deve stare fuori da --vetrina-base (%s), che resta intatta",
+                  target, base)
+        return 2
+    if not base.is_dir():
+        log.error("--vetrina-base %s non esiste", base)
+        return 2
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.build-", dir=target.parent))
+    try:
+        _semina_vetrina(base, target, staging,
+                        preserva_generate=bool(args.offline or args.solo))
+        rc = _genera(args, staging)
+        if rc != 0:
+            return rc
+        _scambia_vetrina(staging, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    print(f"vetrina SEO aggiornata in {target} (base statica invariata: {base})")
     return 0
 
 
