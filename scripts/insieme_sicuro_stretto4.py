@@ -19,9 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from insieme_sicuro_stretto3 import BASE, DIAG, scrivi_gz_deterministico, sha256_file  # noqa: E402
-
-from nivult.ats.geonames import configura_snapshot, resolver_globale  # noqa: E402
+from insieme_sicuro_stretto3 import BASE, DIAG, scrivi_gz_deterministico, sha256_file
+from nivult.ats.geonames import configura_snapshot, resolver_globale
 
 spec = importlib.util.spec_from_file_location(
     "ripara_paese_stati", ROOT / "scripts/migrazioni/2026-12-14/ripara_paese_stati.py")
