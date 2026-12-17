@@ -13,7 +13,6 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from nivult.ats.company_names import (
-    nome_candidato,
     nome_sql_permissivo,
     nome_uscita,
     nome_valido,
@@ -55,7 +54,7 @@ def test_regola_unica_in_uscita():
         valori, _ = _complete_row(riga, {1: (None, None, None, None, None)},
                                   {(p, s): (nome, None, None)}, {}, {})
         veloce = nome_uscita(valori[4], p, s)
-        classico = nome_uscita(nome if nome_candidato(nome, p, s) else None, p, s)
+        classico = nome_uscita(nome if nome_sql_permissivo(nome) else None, p, s)
         assert veloce == classico, (nome, p, s)
 
 
@@ -84,24 +83,21 @@ CASI_CONTESTO = CASI + [
     ("Careers Portal", "SmartRecruiters", "acme"), ("Hiring", "jsonld", "x.de")]
 
 
-def _primo(valori, p, s):
-    return next((v for v in valori if nome_candidato(v, p, s)), None)
-
-
 def test_segnaposto_non_copre_il_nome_successivo():
-    from nivult.ats.export_fast import _complete_row
-    for live, raw, p, s, atteso in [("iCIMS Careers Portal", "Bosch Group", "icims", "careers-bosch", "Bosch Group"),
-                                    ("Internal", "Acme", "icims", "careers-x", "Acme"),
-                                    ("na", "Acme", "greenhouse", "acme", "Acme")]:
+    from nivult.ats.export_fast import CLEANER_VERSION, _complete_row
+    for live, raw, p, s, atteso in [("Internal", "Acme", "icims", "careers-x", "Acme"),
+                                    ("na", "Acme", "greenhouse", "acme", "Acme"),
+                                    # residuo dichiarato (nomi10): «iCIMS Careers Portal» e'
+                                    # un candidato valido senza contesto e copre «Bosch Group»;
+                                    # col contesto esce vuoto, mai un nome sbagliato.
+                                    ("iCIMS Careers Portal", "Bosch Group", "icims", "careers-bosch", None)]:
         riga = [None] * 62
         riga[0], riga[2], riga[3], riga[52] = 1, p, s, raw
         riga[53:57] = [None] * 4
-        from nivult.ats.export_fast import CLEANER_VERSION
         riga[57], riga[58], riga[59], riga[60], riga[61] = 1, CLEANER_VERSION, 1, False, 1   # sidecar pulito
         valori, _ = _complete_row(riga, {}, {(p, s): (live, None, None)}, {}, {})
-        assert valori[4] == atteso and nome_uscita(valori[4], p, s) == atteso, (live, raw)
-    assert not nome_candidato("na", "icims", "x") and not nome_candidato("internal", "icims", "x")
-    assert nome_candidato("Internal", None, None)
+        assert valori[4] == (atteso or live) and nome_uscita(valori[4], p, s) == atteso, (live, raw)
+    assert not nome_sql_permissivo("na") and not nome_sql_permissivo("internal")
 
 
 def test_scrittori_nome_rispettano_ripara():
@@ -165,22 +161,24 @@ def test_piano_toglie_svuotate_col_nome_nel_raw(tmp_path):
     assert scarti == {"jsonld/a.de": "nome_valido_nel_raw"}
 
 
-def test_sql_con_contesto_uguale_allo_specchio(conn):
+def test_candidato_company_sql_uguale_allo_specchio(conn):
+    """COMPANY_SQL (co.company_name come candidato) sceglie come nome_sql_permissivo."""
+    from nivult.ats.source_type import COMPANY_SQL
+    q = ("SELECT " + COMPANY_SQL + " FROM (SELECT %(p)s::text platform_id, %(s)s::text slug,"
+         " '{}'::jsonb raw) j, (SELECT %(n)s::text company_name, NULL::text source_type) co")
     for nome, p, s in CASI_CONTESTO + [(" Home ", "icims", "x"), ("N/A", "icims", "x"), ("", "x", "y")]:
-        sql = conn.execute("SELECT coalesce(" + sql_nome_valido("%(n)s::text", "%(p)s::text", "%(s)s::text")
-                           + ", false)", {"n": nome, "p": p, "s": s}).fetchone()[0]
-        assert sql == nome_candidato(nome, p, s), (nome, p, s)
+        got = conn.execute(q, {"p": p, "s": s, "n": nome}).fetchone()[0]
+        assert (got is not None) == nome_sql_permissivo(nome), (nome, p, s)
 
 
 def test_company_sql_sceglie_il_nome_valido(conn):
     from nivult.ats.source_type import COMPANY_SQL
     q = ("SELECT " + COMPANY_SQL + " FROM (SELECT %(p)s::text platform_id, %(s)s::text slug,"
          " %(raw)s::jsonb raw) j, (SELECT %(n)s::text company_name, NULL::text source_type) co")
-    for n, raw, p, s, atteso in [("iCIMS Careers Portal", "Bosch Group", "icims", "careers-bosch", "Bosch Group"),
-                                 ("Internal", "Acme", "icims", "careers-x", "Acme"),
+    for n, raw, p, s, atteso in [("Internal", "Acme", "icims", "careers-x", "Acme"),
                                  ("Accenture Federal Services", "Accenture", "workday", "afs", "Accenture Federal Services")]:
         got = conn.execute(q, {"p": p, "s": s, "n": n, "raw": json.dumps({"company": {"name": raw}})}).fetchone()[0]
-        assert got == atteso, (n, got)
+        assert nome_uscita(got, p, s) == atteso, (n, got)
 
 
 def _semina_lock(conn, tmp_path):
@@ -222,7 +220,8 @@ def test_interrotto_fra_commit_e_registro(conn, tmp_path, monkeypatch, tipo):
         rip.esegui(conn, righe, verso="applica", scrivi=True, registro=f)
     monkeypatch.setattr(rip, "_annota", vero)
     n = len(Path(r).read_text(encoding="utf-8").splitlines())
-    assert n == 3                                     # int t0, app t0, int t1
+    # int t0, app t0, int t1 (+ app t1 se l'interruzione cade dopo la scritta applicata)
+    assert n == (4 if tipo == "applicata" else 3)
     monkeypatch.setenv("ATS_DATABASE_URL", DSN)
     assert rip.main(["--annulla", "--registro", r, "--sha256", rip.sha256_file(r),
                      "--attese", str(n), "--conferma"]) == 0

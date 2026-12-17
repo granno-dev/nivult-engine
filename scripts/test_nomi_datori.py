@@ -264,9 +264,10 @@ def test_parita_export_fast_rifiuta_qid_e_segnaposto_come_sql():
 
     companies[("smartrecruiters", "boschgroup")] = ("iCIMS Careers Portal", "direct", None)
     row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
-    # nomi9: come COMPANY_SQL il candidato si sceglie col contesto dell'account:
-    # «iCIMS Careers Portal» su un account altrui non copre «Bosch Group».
-    assert _u(row) == "Bosch Group"
+    # nomi7/10: come COMPANY_SQL il candidato e' il primo non vuoto senza contesto;
+    # «iCIMS Careers Portal» su un account altrui esce vuoto, non «Bosch Group»
+    # (residuo dichiarato).
+    assert _u(row) is None
 
     misses["job"] = ("Q2649115", "iCIMS Careers Portal", "d" * 100, None, None)
     row, _ = _cr(_row_fast(clean=False), misses, companies, {}, {})
@@ -290,10 +291,9 @@ def test_parita_export_fast_rifiuta_qid_e_segnaposto_come_sql():
 def test_company_sql_e_leggero_e_usa_il_guardiano_su_ogni_candidato():
     assert COMPANY_SQL.count("!~ '^Q[0-9]{4,}$'") == 10
     assert COMPANY_SQL.count("jobboard") >= 10
-    # nomi9: col contesto dell'account i rami rari (fornitori, portali) usano
-    # regexp_replace dentro CASE WHEN <lista>: solo sui pochi nomi in lista.
-    assert "translate(" not in COMPANY_SQL and "EXISTS" not in COMPANY_SQL
-    assert len(COMPANY_SQL) < 60_000, len(COMPANY_SQL)
+    assert "replace(" not in COMPANY_SQL and "translate(" not in COMPANY_SQL
+    assert "EXISTS" not in COMPANY_SQL and "regexp_replace" not in COMPANY_SQL
+    assert len(COMPANY_SQL) < 20_000, len(COMPANY_SQL)
 
 
 def test_sql_e_sempre_piu_permissivo_di_python_nei_rami_di_testo():

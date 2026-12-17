@@ -15,7 +15,7 @@ STAFFING_PLATFORMS = frozenset({"agenzie"})
 STAFFING_JSONLD = frozenset({"randstad.de", "actief.be"})
 
 _NOME_VALIDO_COLONNE = tuple(
-    sql_nome_valido(col, "j.platform_id", "j.slug") + f" THEN NULLIF(btrim({col}), '') END"
+    sql_nome_valido(col) + f" THEN NULLIF(btrim({col}), '') END"
     for col in (
         "co.company_name",
         "j.raw->'company'->>'name'",
