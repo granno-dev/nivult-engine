@@ -16,6 +16,9 @@ dell'annuncio, scadenze oneste, e l'ATS usato da ogni azienda (il
 
 Lettura keyset a blocchi in autocommit: memoria limitata senza trattenere
 lo xmin di autovacuum. File .jsonl.gz datati + link "-ultimo" stabile.
+Con NIVULT_EXPORT_WORKERS=N (>1) attive/aziende/scadute leggono in N processi
+su intervalli disgiunti della stessa chiave e concatenano i membri gzip in
+ordine; default 1 = percorso seriale invariato.
 """
 from __future__ import annotations
 
@@ -38,6 +41,14 @@ from nivult.ats.aziende_dettagli import dipendenti
 from nivult.ats.aziende_pdl import DATASET as PDL_DATASET
 from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
+from nivult.ats.export_parallel import (
+    concatena_gzip,
+    confini_intervalli,
+    esegui_parallelo,
+    rimuovi_file,
+    somma_contatori,
+    workers_da_env,
+)
 from nivult.ats.export_quality import (
     InvariantError,
     aggiorna_indice,
@@ -280,6 +291,10 @@ def _acquisisci_lock() -> int | None:
 
 def _chiudi(percorso: str, f, righe: int) -> None:
     f.close()
+    _pubblica_file(percorso, righe)
+
+
+def _pubblica_file(percorso: str, righe: int) -> None:
     os.replace(percorso + ".tmp", percorso)
     stabile = percorso.rsplit("-", 3)[0] + "-ultimo.jsonl.gz"
     tmp = stabile + ".tmp"
@@ -352,6 +367,68 @@ def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
         if len(righe) < limite or massimo is not None:
             break
         dopo = righe[-1][indice_id]
+
+
+def _where_attive() -> str:
+    return f"""j.expired_at IS NULL
+               AND {escludi_sql("j.platform_id")}
+               AND NOT EXISTS (SELECT 1 FROM ats_jobs d
+                                WHERE d.duplicate_key = j.duplicate_key
+                                  AND d.expired_at IS NULL
+                                  AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
+                                      < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))"""
+
+
+def _copertura_attive_vuota() -> dict[str, int]:
+    return {k: 0 for k in ("salary_observed", "salary_estimate",
+                           "description", "language", "category",
+                           "country", "skills", "employment_type",
+                           "seniority", "remote",
+                           "technologies", "summary", "benefits",
+                           "shift_schedule", "work_hours",
+                           "management_level", "valid_through",
+                           "state", "geo", "job_sources",
+                           "department", "salary_text")}
+
+
+def _aggiorna_copertura_attiva(copertura: dict, riga: dict,
+                               source_type_n: dict[str, int] | None = None) -> None:
+    copertura["salary_observed"] += bool(riga["has_salary"])
+    copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
+    copertura["description"] += bool(riga.get("description"))
+    copertura["salary_text"] += bool(riga.get("salary_text"))
+    if source_type_n is not None:
+        st = riga.get("source_type") or "direct"
+        source_type_n[st] = source_type_n.get(st, 0) + 1
+    for chiave, campo in (("language", "language"), ("category", "category"),
+                          ("country", "country"), ("employment_type", "employment_type"),
+                          ("seniority", "seniority"), ("remote", "remote"),
+                          ("valid_through", "valid_through"), ("state", "state"),
+                          ("geo", "geo"), ("department", "department"),
+                          ("management_level", "management_level"),
+                          ("shift_schedule", "shift_schedule"), ("work_hours", "work_hours")):
+        copertura[chiave] += riga.get(campo) is not None
+    for chiave, campo in (("skills", "skills"), ("technologies", "technologies"),
+                          ("summary", "summary"), ("benefits", "benefits"),
+                          ("job_sources", "job_sources")):
+        copertura[chiave] += bool(riga.get(campo))
+
+
+def _vetrina_riga_attiva(riga: dict, soglia_24h: dt.datetime,
+                         vet_paesi: set, vet_piattaforme: set) -> int:
+    if riga.get("country"):
+        vet_paesi.add(riga["country"])
+    if riga.get("ats"):
+        vet_piattaforme.add(riga["ats"])
+    fs = riga.get("first_seen")
+    if fs:
+        if not isinstance(fs, dt.datetime):
+            fs = dt.datetime.combine(fs, dt.time.min, tzinfo=dt.UTC)
+        elif fs.tzinfo is None:
+            fs = fs.replace(tzinfo=dt.UTC)
+        if fs >= soglia_24h:
+            return 1
+    return 0
 
 
 def _benchmark(conn) -> dict:
@@ -469,11 +546,16 @@ def _vetrina_merge(campi: dict) -> None:
 def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
            fast: bool | None = None, page_size: int = 10000,
            selection_ids: list | None = None, snapshot: str | None = None,
-           index_now=None):
+           index_now=None, workers: int | None = None,
+           intervallo: tuple | None = None, now_ref: dt.datetime | None = None):
     imposta_indice_now(index_now)
     fast = os.environ.get("NIVULT_EXPORT_FAST") == "1" if fast is None else fast
     if fast and campione:
         raise ValueError("il fast path campione richiede selection_ids")
+    if workers is None:
+        workers = workers_da_env()
+    if campione is not None or selection_ids is not None or fast:
+        workers = 1
     # 09/10/2026: l'export e' morto a META' per DiskFull — la query
     # principale riversa diversi GB di temporanei in pgdata (volume) e il
     # file da ~6 GB finisce in exports (root). Il preflight misura i due
@@ -490,6 +572,10 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
                 f"sul volume e ~9 GB di file su root). Liberare spazio e "
                 f"rilanciare: l'export NON parte a meta'.")
+    if workers > 1:
+        return _attive_parallela(
+            dsn, return_index=return_index, snapshot=snapshot, index_now=index_now,
+            workers=workers, intervallo=intervallo, now_ref=now_ref)
     percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""), fast=fast)
     n = 0
     # i contatori della vetrina si accumulano nel passaggio che c'e' gia':
@@ -497,16 +583,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
     vet_paesi: set = set()
     vet_piattaforme: set = set()
     vet_nuove = 0
-    soglia_24h = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
-    copertura = {k: 0 for k in ("salary_observed", "salary_estimate",
-                                "description", "language", "category",
-                                "country", "skills", "employment_type",
-                                "seniority", "remote",
-                                "technologies", "summary", "benefits",
-                                "shift_schedule", "work_hours",
-                                "management_level", "valid_through",
-                                "state", "geo", "job_sources",
-                                "department", "salary_text")}
+    soglia_24h = (now_ref or dt.datetime.now(dt.UTC)) - dt.timedelta(days=1)
+    copertura = _copertura_attive_vuota()
     source_type_n: dict[str, int] = {}
     indice = indice_nuovo()
     inizio = time.monotonic()
@@ -514,18 +592,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
 
     def scrivi(riga: dict, serialized: bytes | None = None, indicizza: bool = True) -> None:
         nonlocal n, vet_nuove, ultimo_avanzamento
-        if riga.get("country"):
-            vet_paesi.add(riga["country"])
-        if riga.get("ats"):
-            vet_piattaforme.add(riga["ats"])
-        fs = riga.get("first_seen")
-        if fs:
-            if not isinstance(fs, dt.datetime):
-                fs = dt.datetime.combine(fs, dt.time.min, tzinfo=dt.UTC)
-            elif fs.tzinfo is None:
-                fs = fs.replace(tzinfo=dt.UTC)
-            if fs >= soglia_24h:
-                vet_nuove += 1
+        vet_nuove += _vetrina_riga_attiva(riga, soglia_24h, vet_paesi, vet_piattaforme)
         if serialized is not None:
             if serialized:
                 f.write(serialized)
@@ -543,24 +610,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                          "%.1f MB (%.1f MB/min)", n, n / secondi, mb,
                          60 * mb / secondi)
                 ultimo_avanzamento = adesso
-        copertura["salary_observed"] += bool(riga["has_salary"])
-        copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
-        copertura["description"] += bool(riga.get("description"))
-        copertura["salary_text"] += bool(riga.get("salary_text"))
-        st = riga.get("source_type") or "direct"
-        source_type_n[st] = source_type_n.get(st, 0) + 1
-        for chiave, campo in (("language", "language"), ("category", "category"),
-                              ("country", "country"), ("employment_type", "employment_type"),
-                              ("seniority", "seniority"), ("remote", "remote"),
-                              ("valid_through", "valid_through"), ("state", "state"),
-                              ("geo", "geo"), ("department", "department"),
-                              ("management_level", "management_level"),
-                              ("shift_schedule", "shift_schedule"), ("work_hours", "work_hours")):
-            copertura[chiave] += riga.get(campo) is not None
-        for chiave, campo in (("skills", "skills"), ("technologies", "technologies"),
-                              ("summary", "summary"), ("benefits", "benefits"),
-                              ("job_sources", "job_sources")):
-            copertura[chiave] += bool(riga.get(campo))
+        _aggiorna_copertura_attiva(copertura, riga, source_type_n)
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         if snapshot:
@@ -575,13 +625,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        where = f"""j.expired_at IS NULL
-               AND {escludi_sql("j.platform_id")}
-               AND NOT EXISTS (SELECT 1 FROM ats_jobs d
-                                WHERE d.duplicate_key = j.duplicate_key
-                                  AND d.expired_at IS NULL
-                                  AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
-                                      < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))"""
+        where = _where_attive()
         filtri_campione = f"""
                AND j.country ~ '^[A-Za-z]{{2}}$'
                AND j.posted_at IS NOT NULL
@@ -592,6 +636,9 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         if selection_ids is not None:
             filtri_campione += " AND j.id=ANY(%s)"
             params = (selection_ids,)
+        if intervallo is not None:
+            filtri_campione += " AND j.id >= %s AND j.id <= %s"
+            params = (*params, intervallo[0], intervallo[1])
         if fast_sql:
             for output, indice_parziale, records in stream_fast(
                     dsn, selection_ids, bench, proiezione, snapshot=snapshot):
@@ -624,6 +671,17 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             conn.execute("COMMIT")
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
+    _scrivi_manifest_attive(percorso, n, sorgente, source_type_n, copertura, campione)
+    if not campione:
+        _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
+                        "piattaforme": len(vet_piattaforme),
+                        "nuove_24h": vet_nuove})
+    return (n, percorso + ".indice.json.gz") if return_index else n
+
+
+def _scrivi_manifest_attive(percorso: str, n: int, sorgente: SorgenteTecnologie,
+                            source_type_n: dict[str, int], copertura: dict,
+                            campione: int | None) -> None:
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
     # seri pubblicano i fill-rate; i buchi dichiarati sono un argomento
     # di vendita, quelli scoperti dal cliente sono un rimborso.
@@ -642,10 +700,127 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
     os.replace(f"{CARTELLA}/{nome_manifest}.json.tmp",
                f"{CARTELLA}/{nome_manifest}.json")
     log.info("manifest: %s", manifest["coverage"])
-    if not campione:
-        _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
-                        "piattaforme": len(vet_piattaforme),
-                        "nuove_24h": vet_nuove})
+
+
+def _worker_attive(task: dict) -> dict:
+    sorgente = SorgenteTecnologie(**task["sorgente"])
+    imposta_indice_now(task["index_now"])
+    copertura = _copertura_attive_vuota()
+    source_type_n: dict[str, int] = {}
+    indice = indice_nuovo()
+    vet_paesi: set = set()
+    vet_piattaforme: set = set()
+    vet_nuove = 0
+    n = 0
+    inizio = time.monotonic()
+    ultimo_avanzamento = inizio
+    part_path = task["part_path"]
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        conn.execute("SET enable_mergejoin = off")
+        blocchi = _blocchi_keyset(
+            conn, task["select"], "WHERE " + task["where"], task["params"], chiave="j.id")
+        with gzip.open(part_path, "wt", encoding="utf-8", compresslevel=1) as f:
+            for blocco in blocchi:
+                for r in blocco:
+                    riga = _riga_attiva(
+                        r, task["bench"], task["proiezione"], technology_source=sorgente.nome)
+                    vet_nuove += _vetrina_riga_attiva(
+                        riga, task["soglia_24h"], vet_paesi, vet_piattaforme)
+                    f.write(_riga(**riga))
+                    aggiorna_indice(indice, riga)
+                    n += 1
+                    _aggiorna_copertura_attiva(copertura, riga, source_type_n)
+                    if n % 2000 == 0:
+                        adesso = time.monotonic()
+                        if adesso - ultimo_avanzamento >= 60:
+                            log.info("attive worker %d avanzamento: %d righe, %.0f righe/s",
+                                     task["indice"], n, n / (adesso - inizio))
+                            ultimo_avanzamento = adesso
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    return {"n": n, "copertura": copertura, "source_type_n": source_type_n,
+            "vet_paesi": vet_paesi, "vet_piattaforme": vet_piattaforme,
+            "vet_nuove": vet_nuove, "indice": indice,
+            "secondi": round(time.monotonic() - inizio, 3)}
+
+
+def _attive_parallela(dsn: str, *, return_index: bool, snapshot: str | None,
+                      index_now, workers: int, intervallo: tuple | None,
+                      now_ref: dt.datetime | None = None):
+    os.makedirs(CARTELLA, exist_ok=True)
+    percorso = f"{CARTELLA}/offerte-attive-{RUN_DATE}-{RUN_ID}.jsonl.gz"
+    riferimento = now_ref or dt.datetime.now(dt.UTC)
+    soglia_24h = riferimento - dt.timedelta(days=1)
+    indice_now = index_now if index_now is not None else riferimento
+    inizio = time.monotonic()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
+        sorgente = sorgente_tecnologie(conn)
+        bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
+        if intervallo is None:
+            intervalli = confini_intervalli(conn, "ats_jobs", "j.id", workers)
+        else:
+            intervalli = confini_intervalli(
+                conn, "ats_jobs", "j.id", workers,
+                minimo=intervallo[0], massimo=intervallo[1])
+    select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
+    where = _where_attive()
+    parti = []
+    tasks = []
+    for inter in intervalli:
+        range_sql, range_params = inter.filtro_sql("j.id")
+        part_path = f"{percorso}.part-{inter.indice:03d}.gz"
+        parti.append(part_path)
+        tasks.append({
+            "indice": inter.indice, "dsn": dsn, "snapshot": snapshot,
+            "select": select_attive, "where": where + range_sql,
+            "params": (*range_params,), "sorgente": {
+                "nome": sorgente.nome, "motivo_fallback": sorgente.motivo_fallback,
+                "canonici_pubblicati": sorgente.canonici_pubblicati},
+            "bench": bench, "proiezione": proiezione,
+            "soglia_24h": soglia_24h, "index_now": indice_now, "part_path": part_path,
+        })
+    try:
+        parziali = esegui_parallelo(_worker_attive, tasks)
+        n = 0
+        copertura = _copertura_attive_vuota()
+        source_type_n: dict[str, int] = {}
+        vet_paesi: set = set()
+        vet_piattaforme: set = set()
+        vet_nuove = 0
+        indice = indice_nuovo()
+        for idx, p in enumerate(parziali):
+            n += p["n"]
+            somma_contatori(copertura, p["copertura"])
+            somma_contatori(source_type_n, p["source_type_n"])
+            vet_paesi |= p["vet_paesi"]
+            vet_piattaforme |= p["vet_piattaforme"]
+            vet_nuove += p["vet_nuove"]
+            merge_indice(indice, p["indice"])
+            log.info("attive worker %d concluso: %d righe in %.1fs", idx, p["n"], p["secondi"])
+        concatena_gzip(parti, percorso + ".tmp")
+        rimuovi_file(parti)
+        scrivi_indice(percorso + ".indice.json.gz", indice)
+        _pubblica_file(percorso, n)
+    except BaseException:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        raise
+    _scrivi_manifest_attive(percorso, n, sorgente, source_type_n, copertura, None)
+    _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
+                    "piattaforme": len(vet_piattaforme),
+                    "nuove_24h": vet_nuove})
+    log.info("attive parallele (%d worker): %d righe in %.1fs",
+             workers, n, time.monotonic() - inizio)
     return (n, percorso + ".indice.json.gz") if return_index else n
 
 
@@ -821,7 +996,35 @@ def riga_azienda_da_record(r, canon: dict, cancello=None) -> tuple[dict, set[str
     return riga, provenienze
 
 
-def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None) -> int:
+def _worker_aziende(task: dict) -> dict:
+    archivio_chiavi = task["archivio_chiavi"]
+    arricchite = {}
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        blocchi = _blocchi_keyset(
+            conn, AZIENDE_SELECT.format(join_campione=""),
+            task["where"], task["params"], chiave="ac.id")
+        for blocco in blocchi:
+            for r in blocco:
+                key = f"{r[0]}\0{r[1]}"
+                if key in archivio_chiavi:
+                    arricchite[key] = r
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    return {"arricchite": arricchite}
+
+
+def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None, *,
+            workers: int | None = None, snapshot: str | None = None,
+            intervallo: tuple | None = None) -> int:
+    if workers is None:
+        workers = workers_da_env()
+    if campione is not None:
+        workers = 1
     percorso, f = _apri("aziende-segnali" + ("-campione" if campione else ""))
     if indice_path is None:
         indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
@@ -840,16 +1043,45 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
                AND richieste.slug = ac.slug"""
         parametri = ([c[0] for c in coppie], [c[1] for c in coppie])
     with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
         cancello = CancelloPdl.da_connessione(conn)
-        blocchi = _blocchi_keyset(
-            conn, AZIENDE_SELECT.format(join_campione=join_campione),
-            f"WHERE {escludi_sql('ac.platform_id')}", parametri, chiave="ac.id")
-        arricchite = {}
-        for blocco in blocchi:
-            for r in blocco:
-                key = f"{r[0]}\0{r[1]}"
-                if key in archivio:
-                    arricchite[key] = r
+        where_az = f"WHERE {escludi_sql('ac.platform_id')}"
+        if workers > 1:
+            if intervallo is None:
+                intervalli = confini_intervalli(conn, "ats_companies", "ac.id", workers)
+            else:
+                intervalli = confini_intervalli(
+                    conn, "ats_companies", "ac.id", workers,
+                    minimo=intervallo[0], massimo=intervallo[1])
+            chiavi = frozenset(archivio)
+            tasks = []
+            for inter in intervalli:
+                range_sql, range_params = inter.filtro_sql("ac.id")
+                tasks.append({
+                    "dsn": dsn, "snapshot": snapshot, "where": where_az + range_sql,
+                    "params": range_params, "archivio_chiavi": chiavi})
+            arricchite = {}
+            for parziale in esegui_parallelo(_worker_aziende, tasks):
+                arricchite.update(parziale["arricchite"])
+        else:
+            if intervallo is not None:
+                where_az += " AND ac.id >= %s AND ac.id <= %s"
+                parametri = (*parametri, intervallo[0], intervallo[1])
+            blocchi = _blocchi_keyset(
+                conn, AZIENDE_SELECT.format(join_campione=join_campione),
+                where_az, parametri, chiave="ac.id")
+            arricchite = {}
+            for blocco in blocchi:
+                for r in blocco:
+                    key = f"{r[0]}\0{r[1]}"
+                    if key in archivio:
+                        arricchite[key] = r
+        if snapshot:
+            conn.execute("COMMIT")
 
     for key, canon in archivio.items():
         if canon["ats"] in PIATTAFORME_ESCLUSE_PUBBLICO:
@@ -1020,7 +1252,98 @@ def esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     raise AssertionError("unreachable")
 
 
-def scadute(dsn: str, giorni: int | None = None) -> int:
+_SELECT_SCADUTE = """
+                SELECT id, title, platform_id, slug, url, country, city,
+                       lang, seniority, posted_at, expired_at,
+                       COALESCE(created_at, posted_at, fetched_at)
+                  FROM ats_jobs"""
+
+
+def _riga_scaduta(r) -> str:
+    return _riga(
+        id=str(r[0]), title=pulito(r[1]), ats=r[2], company_slug=r[3],
+        url=r[4], country=r[5], city=r[6], language=r[7],
+        seniority=r[8], posted_at=r[9], closed_at=r[10],
+        first_seen=r[11])
+
+
+def _worker_scadute(task: dict) -> dict:
+    n = 0
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        blocchi = _blocchi_keyset(
+            conn, _SELECT_SCADUTE, task["where"], task["params"], chiave="id")
+        with gzip.open(task["part_path"], "wt", encoding="utf-8", compresslevel=1) as f:
+            for blocco in blocchi:
+                for r in blocco:
+                    f.write(_riga_scaduta(r))
+                    n += 1
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    return {"n": n}
+
+
+def _scadute_parallela(dsn: str, giorni: int | None, *, workers: int,
+                       snapshot: str | None, intervallo: tuple | None) -> int:
+    os.makedirs(CARTELLA, exist_ok=True)
+    percorso = f"{CARTELLA}/offerte-chiuse-{RUN_DATE}-{RUN_ID}.jsonl.gz"
+    filtro = ("AND expired_at > now() - make_interval(days => %s)"
+              if giorni else "")
+    params = (giorni,) if giorni else ()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
+        with conn.cursor() as cur:
+            cur.execute(f"""SELECT count(*),
+                                  count(*) FILTER (WHERE expired_at >=
+                                     now() - make_interval(days => 1))
+                             FROM ats_jobs WHERE expired_at IS NOT NULL
+                               AND {escludi_sql('platform_id')}""")
+            storico_tot, chiuse_oggi_db = cur.fetchone()
+        if intervallo is None:
+            intervalli = confini_intervalli(conn, "ats_jobs", "id", workers)
+        else:
+            intervalli = confini_intervalli(
+                conn, "ats_jobs", "id", workers,
+                minimo=intervallo[0], massimo=intervallo[1])
+    where_base = f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}"
+    parti = []
+    tasks = []
+    for inter in intervalli:
+        range_sql, range_params = inter.filtro_sql("id")
+        part_path = f"{percorso}.part-{inter.indice:03d}.gz"
+        parti.append(part_path)
+        tasks.append({
+            "dsn": dsn, "snapshot": snapshot, "where": where_base + range_sql,
+            "params": (*params, *range_params), "part_path": part_path})
+    try:
+        parziali = esegui_parallelo(_worker_scadute, tasks)
+        n = sum(p["n"] for p in parziali)
+        concatena_gzip(parti, percorso + ".tmp")
+        rimuovi_file(parti)
+        _pubblica_file(percorso, n)
+    except BaseException:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        raise
+    _vetrina_merge({"chiuse_storico": storico_tot,
+                    "chiuse_24h": chiuse_oggi_db})
+    return n
+
+
+def scadute(dsn: str, giorni: int | None = None, *, workers: int | None = None,
+            snapshot: str | None = None, intervallo: tuple | None = None) -> int:
+    if workers is None:
+        workers = workers_da_env()
+    if workers > 1:
+        return _scadute_parallela(
+            dsn, giorni, workers=workers, snapshot=snapshot, intervallo=intervallo)
     percorso, f = _apri("offerte-chiuse")
     filtro = ("AND expired_at > now() - make_interval(days => %s)"
               if giorni else "")
@@ -1028,6 +1351,11 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
     chiuse_24h = 0
     soglia_24h = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
     with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
         # 09/10/2026: i contatori della vetrina NON possono venire dal
         # conteggio del file — il giro notturno scrive solo le chiuse
         # degli ultimi 7 giorni (--giorni), e lo storico si misura sul
@@ -1040,23 +1368,20 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
                              FROM ats_jobs WHERE expired_at IS NOT NULL
                                AND {escludi_sql('platform_id')}""")
             storico_tot, chiuse_oggi_db = cur.fetchone()
-        blocchi = _blocchi_keyset(conn, """
-                SELECT id, title, platform_id, slug, url, country, city,
-                       lang, seniority, posted_at, expired_at,
-                       COALESCE(created_at, posted_at, fetched_at)
-                  FROM ats_jobs""",
-            f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}",
-            (giorni,) if giorni else (), chiave="id")
+        where_sc = f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}"
+        params = (giorni,) if giorni else ()
+        if intervallo is not None:
+            where_sc += " AND id >= %s AND id <= %s"
+            params = (*params, intervallo[0], intervallo[1])
+        blocchi = _blocchi_keyset(conn, _SELECT_SCADUTE, where_sc, params, chiave="id")
         for blocco in blocchi:
             for r in blocco:
-                f.write(_riga(
-                    id=str(r[0]), title=pulito(r[1]), ats=r[2], company_slug=r[3],
-                    url=r[4], country=r[5], city=r[6], language=r[7],
-                    seniority=r[8], posted_at=r[9], closed_at=r[10],
-                    first_seen=r[11]))
+                f.write(_riga_scaduta(r))
                 n += 1
                 if r[10] and r[10] >= soglia_24h:
                     chiuse_24h += 1
+        if snapshot:
+            conn.execute("COMMIT")
     _chiudi(percorso, f, n)
     _vetrina_merge({"chiuse_storico": storico_tot,
                     "chiuse_24h": chiuse_oggi_db})
