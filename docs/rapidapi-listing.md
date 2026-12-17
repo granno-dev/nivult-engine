@@ -6,7 +6,7 @@ Customer-facing overview and technical documentation for the RapidAPI listing. E
 
 ## 1. LONG DESCRIPTION
 
-Query **6.3M+ active job postings** and **72,000+ company records** across **240+ countries and territories**. The maintained Nivult index covers **66 source platforms**, including ATS and public employment sources, with daily refreshes and closed-posting detection.
+Query **5.8M+ active job postings** and **72,000+ company records** across **240+ countries and territories**. The maintained Nivult index covers **60+ source platforms**, including ATS and public employment sources, with daily refreshes and closed-posting detection.
 
 Search records from **Workday, Greenhouse, Lever, Ashby, SmartRecruiters, iCIMS, SAP SuccessFactors**, and other supported sources. The API queries the existing index; it does not scrape employer sites on demand.
 
@@ -29,7 +29,7 @@ For **Daily Delta feeds, paid filtered JSONL exports, more than 50K–100K credi
 
 **Spotlight 1 — Maintained global coverage**
 
-Access 6.3M+ active postings from 72,000+ company records across 240+ countries and territories. Sources include employer source platforms, career sites, staffing sources, and public employment portals.
+Access 5.8M+ active postings from 72,000+ company records across 240+ countries and territories. Sources include employer source platforms, career sites, staffing sources, and public employment portals.
 
 **Spotlight 2 — Filters for precise slices**
 

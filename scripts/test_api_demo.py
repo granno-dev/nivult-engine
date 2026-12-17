@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import duckdb
+import httpx
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from nivult.api_clienti import dati, demo, opensearch, v1, vivo
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO
 from nivult.rate_limit import SlidingWindowRateLimiter
 
 
@@ -19,6 +23,76 @@ def _all_keys(value):
     if isinstance(value, list):
         return {key for item in value for key in _all_keys(item)}
     return set()
+
+
+def _parse_ts(value):
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(str(value))
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _os_matches(doc, clause):
+    if "term" in clause:
+        field, expected = next(iter(clause["term"].items()))
+        value = doc.get(field)
+        values = value if isinstance(value, list) else [value]
+        return str(expected).casefold() in {
+            str(v).casefold() for v in values if v is not None}
+    if "terms" in clause:
+        field, expected = next(iter(clause["terms"].items()))
+        value = doc.get(field)
+        values = value if isinstance(value, list) else [value]
+        folded = {str(v).casefold() for v in values if v is not None}
+        return bool(folded & {str(v).casefold() for v in expected})
+    if "exists" in clause:
+        value = doc.get(clause["exists"]["field"])
+        return value is not None and value != ""
+    if "range" in clause:
+        field, bounds = next(iter(clause["range"].items()))
+        value = _parse_ts(doc.get(field))
+        if value is None:
+            return False
+        if "gte" in bounds and value < _parse_ts(bounds["gte"]):
+            return False
+        return not ("lt" in bounds and value >= _parse_ts(bounds["lt"]))
+    if "match_phrase" in clause:
+        field, expected = next(iter(clause["match_phrase"].items()))
+        return str(expected).casefold() in str(doc.get(field) or "").casefold()
+    if "multi_match" in clause:
+        spec = clause["multi_match"]
+        terms = str(spec["query"]).casefold().split()
+        for name in spec["fields"]:
+            value = doc.get(name.split("^", 1)[0])
+            haystack = (" ".join(str(v) for v in value) if isinstance(value, list)
+                        else str(value or ""))
+            if all(term in haystack.casefold() for term in terms):
+                return True
+        return False
+    raise AssertionError(f"unsupported fake OpenSearch clause: {clause}")
+
+
+def _fake_opensearch_handler(docs, calls):
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((request.url.path, body))
+        query = body["query"]["bool"]
+        matched = [
+            doc for doc in docs
+            if all(_os_matches(doc, c) for c in query.get("filter", []))
+            and not any(_os_matches(doc, c) for c in query.get("must_not", []))
+            and all(_os_matches(doc, c) for c in query.get("must", []))
+        ]
+        matched.sort(key=lambda d: d.get("id") or "", reverse=True)
+        matched.sort(
+            key=lambda d: (_parse_ts(d.get("posted_at")) is not None,
+                           _parse_ts(d.get("posted_at")) or datetime.min.replace(tzinfo=UTC)),
+            reverse=True)
+        fields = body["_source"]
+        hits = [{"_source": {k: doc[k] for k in fields if doc.get(k) is not None}}
+                for doc in matched[:body["size"]]]
+        return httpx.Response(200, json={"timed_out": False, "hits": {"hits": hits}})
+    return handler
 
 
 @pytest.fixture
@@ -37,6 +111,7 @@ def live_demo(tmp_path, monkeypatch):
         )
     """)
     now = datetime.now(UTC).replace(microsecond=0)
+    os_docs = []
     bands = [("201-500", 250), ("11-50", 25), ("1001-5000", 2500),
              ("501-1000", 750)]
     for i in range(1, 10):
@@ -83,6 +158,7 @@ def live_demo(tmp_path, monkeypatch):
              "Data & Analytics", "mid", "en",
              "remote" if i % 2 == 0 else "onsite", technologies,
              posted.replace(tzinfo=None)])
+        os_docs.append(job_raw)
     bad_companies = [
         ("Portal", "jsonld", "portal", "jobtarget.com", 10),
         ("Government", "mycareersfuture", "government", "gov.sg", 10),
@@ -165,6 +241,22 @@ def live_demo(tmp_path, monkeypatch):
                  [json.dumps(bad_job), "bad-job", "Bad Portal Job", "Portal", "jsonld",
                   "portal", "DE", "Berlin", "Data & Analytics", "mid", "en", "onsite", ["SAP"],
                   now.replace(tzinfo=None)])
+    os_docs.append(bad_job)
+    for platform in sorted(PIATTAFORME_ESCLUSE_PUBBLICO):
+        os_docs.append({
+            "id": f"excluded-{platform}", "title": "Excluded Source Engineer",
+            "company": f"Excluded {platform}", "company_slug": f"excluded-{platform}",
+            "company_domain": f"{platform}.example", "country": "DE", "ats": platform,
+            "source_type": "direct", "technologies": ["Python", "Snowflake"],
+            "posted_at": now.isoformat(),
+        })
+    os_docs.append({
+        "id": "staffing-postfilter", "title": "Staffing Python Engineer",
+        "company": "ManpowerGroup", "company_slug": "manpowergroup",
+        "company_domain": "manpowergroup-careers.example", "country": "DE", "ats": "greenhouse",
+        "source_type": "direct", "technologies": ["Python", "Snowflake"],
+        "posted_at": now.isoformat(),
+    })
     conn.close()
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps({"date": "2026-11-30"}))
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
@@ -172,21 +264,26 @@ def live_demo(tmp_path, monkeypatch):
     monkeypatch.setenv("NIVULT_TRUSTED_PROXY_IPS", "testclient")
     dati.apri(str(path))
 
-    def fake_opensearch_jobs(filters, limit):
-        rows, has_more, _ = dati.demo_jobs(filters, limit)
-        return rows, has_more
-
-    monkeypatch.setattr(opensearch, "demo_jobs", fake_opensearch_jobs)
+    os_calls = []
+    os_client = httpx.Client(
+        base_url="http://fake-opensearch",
+        transport=httpx.MockTransport(_fake_opensearch_handler(os_docs, os_calls)))
+    opensearch.configura_client(os_client)
     demo.clear_cache()
     v1._demo_rate_limiter.clear()
     app = FastAPI()
     app.include_router(v1.router)
     client = TestClient(app)
-    yield client
-    client.close()
-    demo.clear_cache()
-    v1._demo_rate_limiter.clear()
-    dati.apri(str(path))
+    client.os_calls = os_calls
+    try:
+        yield client
+    finally:
+        opensearch.configura_client(None)
+        os_client.close()
+        client.close()
+        demo.clear_cache()
+        v1._demo_rate_limiter.clear()
+        dati.apri(str(path))
 
 
 def test_zero_click_companies_are_real_sanitized_and_capped(live_demo):
@@ -458,8 +555,9 @@ def test_opensearch_demo_query_is_bounded_direct_and_source_limited(monkeypatch)
     def client():
         yield object()
 
-    def call(_client, _path, body):
+    def call(_client, _path, body, timeout=None):
         captured.update(body)
+        captured["http_timeout"] = timeout
         return {"hits": {"hits": []}}
 
     monkeypatch.setattr(opensearch, "_http_client", client)
@@ -467,17 +565,20 @@ def test_opensearch_demo_query_is_bounded_direct_and_source_limited(monkeypatch)
     rows, has_more = opensearch.demo_jobs({"q": "python", "technologies": ["sap"]}, 5)
     assert rows == [] and has_more is False
     assert captured["size"] == 6 and captured["track_total_hits"] is False
+    assert captured["timeout"] == opensearch.DEMO_SEARCH_TIMEOUT
+    assert captured["http_timeout"] == opensearch.DEMO_TIMEOUT
     assert "description" not in captured["_source"]
     query = captured["query"]["bool"]
     assert {"terms": {"ats": sorted(dati.DEMO_DIRECT_ATS)}} in query["filter"]
     assert {"term": {"source_type": "direct"}} in query["filter"]
     assert {"exists": {"field": "company"}} in query["filter"]
     assert {"exists": {"field": "company_domain"}} in query["filter"]
+    assert {"terms": {"ats": sorted(PIATTAFORME_ESCLUSE_PUBBLICO)}} in query["must_not"]
     assert {"match_phrase": {"company": "manpower"}} in query["must_not"]
     assert {"match_phrase": {"company": "kelly services"}} in query["must_not"]
     assert query["must"][0]["multi_match"]["fields"] == [
         "title^2", "company", "company_domain", "technologies"]
-    assert len(query["must_not"]) == 1 + len(dati.DEMO_STAFFING_MARKERS)
+    assert len(query["must_not"]) == 2 + len(dati.DEMO_STAFFING_MARKERS)
 
 
 def test_opensearch_post_filter_removes_staffing_and_generic_company_labels(monkeypatch):
@@ -485,7 +586,7 @@ def test_opensearch_post_filter_removes_staffing_and_generic_company_labels(monk
     def client():
         yield object()
 
-    def call(_client, _path, _body):
+    def call(_client, _path, _body, timeout=None):
         return {"hits": {"hits": [
             {"_source": {"id": "1", "company": "ManpowerGroup", "company_domain": "manpower.com"}},
             {"_source": {"id": "2", "company": "Job Listings at Prime Group Holdings",
@@ -566,8 +667,9 @@ def test_recency_maps_to_posted_after(live_demo):
         demo.normalize_filters("jobs", {"recency": "90d"})
 
 
-def test_snapshot_demos_use_limit_plus_one_without_count(monkeypatch):
+def test_demo_tecnologie_uses_vectorized_sql_without_lambda_and_caches(live_demo, monkeypatch):
     statements = []
+    real_conn = dati._conn
 
     class Result:
         def fetchall(self):
@@ -579,11 +681,171 @@ def test_snapshot_demos_use_limit_plus_one_without_count(monkeypatch):
             return Result()
 
     monkeypatch.setattr(dati, "_conn", lambda: Connection())
-    assert dati.demo_companies({}, 5)[1] is False
-    assert dati.demo_jobs({}, 5)[1] is False
-    assert len(statements) == 2
-    assert all("count(" not in sql.lower() for sql in statements)
-    assert all("LIMIT 6" in sql for sql in statements)
+    assert dati.demo_tecnologie("SAP") == {"esempi": [], "altre": False}
+    assert len(statements) == 1
+    sql = statements[0].lower()
+    assert "lambda" not in sql and "list_filter" not in sql
+    assert "count(" not in sql and "from offerte" not in sql
+    assert "limit 24" in sql
+    assert not hasattr(dati, "demo_jobs") and not hasattr(dati, "demo_companies")
+    monkeypatch.setattr(dati, "_conn", real_conn)
+
+    first = live_demo.get("/v1/demo/technologies?q=SAP")
+    assert first.status_code == 200
+    calls = []
+
+    def counted(q):
+        calls.append(q)
+        return {"esempi": [{"country": "DE", "industry": "Software", "technologies": [q]}],
+                "altre": True}
+
+    monkeypatch.setattr(dati, "demo_tecnologie", counted)
+    second = live_demo.get("/v1/demo/technologies?q=sap")
+    third = live_demo.get("/v1/demo/technologies?q=Python")
+    assert second.status_code == third.status_code == 200
+    assert calls == ["Python"]
+
+
+def test_demo_jobs_technology_and_q_never_touch_duckdb_and_stay_under_300ms(
+        live_demo, monkeypatch):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+    monkeypatch.setattr(vivo, "demo_technology_adoption", lambda technologies: [])
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("DuckDB must not be used by /v1/demo/jobs")
+
+    monkeypatch.setattr(dati, "_conn", forbidden)
+    for params in ({"technology": "Python"}, {"technology": "Snowflake"},
+                   {"q": "Python"}, {"q": "Data Engineer", "technology": "SAP,Python"}):
+        demo.clear_cache()
+        before = len(live_demo.os_calls)
+        started = time.perf_counter()
+        response = live_demo.get("/v1/demo/jobs", params=params)
+        elapsed = (time.perf_counter() - started) * 1000
+        assert response.status_code == 200, response.text
+        assert len(live_demo.os_calls) == before + 1
+        assert elapsed < 300, f"{params} took {elapsed:.1f} ms"
+        assert all(row["title"] != "Bad Portal Job" for row in response.json()["data"])
+
+
+def test_demo_jobs_field_parity_cap_and_snapshot_date(live_demo, monkeypatch):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+    monkeypatch.setattr(vivo, "demo_technology_adoption", lambda technologies: [{
+        "technology": "Python", "job_count": 12, "mention_count": 18,
+        "first_verified_at": None, "last_verified_at": None}])
+    response = live_demo.get("/v1/demo/jobs?technology=Python")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count_page"] == len(payload["data"]) == 5
+    assert payload["has_more"] is True
+    assert payload["meta"]["source"] == "opensearch_direct"
+    assert payload["meta"]["snapshot_date"] == "2026-11-30"
+    assert payload["meta"]["technology_adoption"][0]["job_count"] == 12
+    allowed = {
+        "title", "company", "company_domain", "company_logo_url", "country", "city",
+        "ats", "source_type", "technologies", "posted_at", "last_seen_at",
+        "work_mode", "remote_scope",
+    }
+    for row in payload["data"]:
+        assert set(row) <= allowed
+        assert {"title", "company", "technologies"} <= set(row)
+        assert row["technologies"] and len(row["technologies"]) <= 5
+
+
+def test_demo_jobs_excluded_sources_and_staffing_never_leak(live_demo, monkeypatch):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+    monkeypatch.setattr(vivo, "demo_technology_adoption", lambda technologies: [])
+    payload = live_demo.get("/v1/demo/jobs?technology=Python&limit=5").json()
+    names = {row["company"] for row in payload["data"]}
+    assert "ManpowerGroup" not in names
+    assert not any(name.startswith("Excluded ") for name in names)
+    assert not any(row["ats"] in PIATTAFORME_ESCLUSE_PUBBLICO for row in payload["data"])
+    assert all(row["ats"] in dati.DEMO_DIRECT_ATS for row in payload["data"])
+
+
+@pytest.mark.parametrize("failure", ["connect", "timeout", "timed_out_flag", "http_503"])
+def test_demo_jobs_opensearch_unavailable_fails_fast_without_duckdb(
+        live_demo, monkeypatch, failure):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+    monkeypatch.setattr(vivo, "demo_technology_adoption", lambda technologies: [])
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("DuckDB fallback is forbidden when OpenSearch fails")
+
+    monkeypatch.setattr(dati, "_conn", forbidden)
+    if failure == "timed_out_flag":
+        def handler(_request):
+            return httpx.Response(200, json={"timed_out": True, "hits": {"hits": []}})
+    elif failure == "http_503":
+        def handler(_request):
+            return httpx.Response(503, json={"error": "unavailable"})
+    elif failure == "connect":
+        def handler(request):
+            raise httpx.ConnectError("connection refused", request=request)
+    else:
+        def handler(request):
+            raise httpx.ReadTimeout("slow OpenSearch", request=request)
+
+    os_client = httpx.Client(
+        base_url="http://fake-opensearch", transport=httpx.MockTransport(handler))
+    opensearch.configura_client(os_client)
+    try:
+        started = time.perf_counter()
+        response = live_demo.get("/v1/demo/jobs?technology=Python")
+        elapsed = (time.perf_counter() - started) * 1000
+    finally:
+        opensearch.configura_client(None)
+        os_client.close()
+    assert response.status_code == 503
+    assert response.json()["detail"] in (
+        "demo temporarily unavailable", "demo query timed out; narrow the filters or retry")
+    assert elapsed < 300
+    assert opensearch.DEMO_TIMEOUT.read <= 1.0
+    assert opensearch.DEMO_TIMEOUT.connect <= 0.5
+
+
+def test_demo_jobs_adoption_timeout_does_not_fail_open_search_results(live_demo, monkeypatch):
+    monkeypatch.setenv("DEMO_WAVE3_FILTERS_ENABLED", "1")
+
+    def slow_adoption(_technologies):
+        raise psycopg.errors.QueryCanceled("statement timeout")
+
+    monkeypatch.setattr(vivo, "demo_technology_adoption", slow_adoption)
+    started = time.perf_counter()
+    response = live_demo.get("/v1/demo/jobs?technology=Python")
+    elapsed = (time.perf_counter() - started) * 1000
+    assert response.status_code == 200
+    assert response.json()["count_page"] == 5
+    assert response.json()["meta"]["technology_adoption"] == []
+    assert elapsed < 300
+
+
+def test_vivo_demo_technology_adoption_query_is_correlated_and_bounded(monkeypatch):
+    statements = []
+    timeouts = []
+
+    class Result:
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append((sql, params))
+            return Result()
+
+    @contextmanager
+    def connection(statement_timeout_ms=None):
+        timeouts.append(statement_timeout_ms)
+        yield Connection()
+
+    monkeypatch.setattr(vivo, "_conn", connection)
+    assert vivo.demo_technology_adoption(["Python"]) == []
+    assert timeouts == [800]
+    sql, params = statements[0]
+    assert "LEFT JOIN LATERAL" in sql
+    assert "WHERE al.technology_id = c.technology_id" in sql
+    assert "GROUP BY al.technology_id" not in sql
+    assert params == {"names": ["python"]}
 
 
 def test_wave3_uses_existing_cursor_for_has_more_without_count(monkeypatch):

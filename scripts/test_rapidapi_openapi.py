@@ -37,6 +37,8 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
         errors.append(f"{path}: {value!r} not in {schema['enum']!r}")
     types = schema.get("type")
     if types is not None:
+        if value is None and schema.get("nullable") is True:
+            return errors
         allowed = [types] if isinstance(types, str) else types
         checks = {
             "object": lambda v: isinstance(v, dict),
@@ -230,3 +232,30 @@ def test_rapidapi_usage_and_error_schemas():
     assert validate({"detail": "rate limit exceeded"}, SCHEMAS["ErrorResponse"]) == []
     assert validate({"detail": [{"loc": ["query", "limit"], "msg": "too small"}]},
                     SCHEMAS["ValidationErrorResponse"]) == []
+
+
+def test_published_spec_shape_for_rapidapi():
+    # La copia pubblicata su RapidAPI e' OpenAPI 3.0.3 senza security scheme
+    # (il gateway gestisce l'auth) e senza esempi precompilati nei parametri,
+    # perche' RapidAPI li usa come valori di test.
+    assert SPEC["openapi"] == "3.0.3"
+    assert "security" not in SPEC
+    assert "securitySchemes" not in SPEC.get("components", {})
+
+    def walk(node, path="$"):
+        if isinstance(node, dict):
+            if "in" in node and "name" in node:
+                assert "example" not in node, \
+                    f"{path}: esempio precompilato nel parametro {node['name']!r}"
+            for key, child in node.items():
+                assert not (key == "type" and isinstance(child, list)), \
+                    f"{path}: type a lista (OpenAPI 3.0.3 usa nullable: true)"
+                walk(child, f"{path}.{key}")
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                walk(child, f"{path}[{index}]")
+        elif isinstance(node, str):
+            assert "DEMO_" not in node, f"{path}: DEMO_ nei testi"
+            assert "FastAPI" not in node, f"{path}: FastAPI nei testi"
+
+    walk(SPEC)
