@@ -1935,3 +1935,68 @@ def test_giro14_saltate_cumulate_fra_i_giri_e_atteso_solo_a_giro_completo(ats_ve
     pr = _prova(ats_vero, tmp_path, voci, nome="g.piano", piano=piano)
     assert pr["conteggi"].get("gia_applicata") == 23 and "da_scrivere" not in pr["conteggi"], pr
 
+
+
+def test_giro15_riapplica_rifiutata_con_annullamento_parziale(ats_vero, tmp_path, monkeypatch):
+    import psycopg
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    voci = _molte(ats_vero, 6, base=0xd100)
+    o, piano = _lotti(ats_vero, tmp_path, voci, "p.piano")
+    ids = [v["job_id"] for v in voci]
+    # annullamento interrotto dalla finestra: zero righe annullate
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a: False)
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-00:01",
+                            st=Counter(), t0=0.0, batch=o["batch_id"])
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    # annullamento parziale: una riga chiusa a mano, cosi' il batch ha annullate E aperte
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        c.execute("UPDATE ats_jobs_geo_repair_audit SET rolled_back_at = now() "
+                  "WHERE job_id = %s::uuid", (ids[0],))
+    def us():
+        return _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
+                  ids)[0][0]
+    prima = us()
+    with pytest.raises(SystemExit) as e:
+        ripara_mod.applica_piano(ats_vero, piano[0], piano[1], conferma=True,
+                                 cursore=str(tmp_path / "p.piano"), lotto=10, pausa_ms=0,
+                                 controlla_ambiente=False, riapplica_dopo_annullamento=True)
+    assert "--annulla --conferma --batch" in str(e.value) and o["batch_id"] in str(e.value)
+    assert us() == prima
+    assert _q(ats_vero, "SELECT count(DISTINCT batch_id) FROM ats_jobs_geo_repair_audit")[0][0] == 1
+    # completato l'annullamento: passa con batch nuovo
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                            finestra="00:00-23:00", cursore=str(tmp_path / "p"), batch=o["batch_id"])
+    assert out["completo"] is True
+    w = ripara_mod.applica_piano(ats_vero, piano[0], piano[1], conferma=True,
+                                 cursore=str(tmp_path / "p.piano"), lotto=10, pausa_ms=0,
+                                 controlla_ambiente=False, riapplica_dopo_annullamento=True)
+    assert w["batch_id"] != o["batch_id"] and "ATTENZIONE" not in w["prossimo_passo"], w
+
+
+def test_giro15_non_ripristinabili_richiedono_opzione_e_si_riportano(ats_vero, tmp_path, monkeypatch):
+    import psycopg
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    voci = _molte(ats_vero, 6, base=0xd200)
+    o, piano = _lotti(ats_vero, tmp_path, voci, "q.piano")
+    ids = [v["job_id"] for v in voci]
+    # una riga: il vivo cambia dopo la riparazione (non ripristinabile)
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        c.execute("UPDATE ats_jobs SET city = 'Cambiata Dopo' WHERE id = %s::uuid", (ids[0],))
+    ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                      finestra="00:00-23:00", cursore=str(tmp_path / "q"), batch=o["batch_id"])
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit "
+              "WHERE batch_id = %s::uuid AND rolled_back_at IS NULL", o["batch_id"])[0][0] == 1
+    kw = {"conferma": True, "cursore": str(tmp_path / "q.piano"), "lotto": 10, "pausa_ms": 0,
+          "controlla_ambiente": False, "riapplica_dopo_annullamento": True}
+    with pytest.raises(SystemExit) as e:
+        ripara_mod.applica_piano(ats_vero, piano[0], piano[1], **kw)
+    assert "--accetta-non-ripristinate" in str(e.value)
+    w = ripara_mod.applica_piano(ats_vero, piano[0], piano[1], accetta_non_ripristinate=True, **kw)
+    assert w["batch_id"] != o["batch_id"] and "1 righe" in w["prossimo_passo"], w

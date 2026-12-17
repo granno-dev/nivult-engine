@@ -1955,7 +1955,8 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                   cursore: str, lotto: int = LOTTO_PIANO, pausa_ms: int = 100,
                   finestra: str = "08:00-22:30", ripristina_marcatori: bool = True,
                   controlla_ambiente: bool = True, ricomincia_prova: bool = False,
-                  riapplica_dopo_annullamento: bool = False) -> dict:
+                  riapplica_dopo_annullamento: bool = False,
+                  accetta_non_ripristinate: bool = False) -> dict:
     """Applica (o in dry-run confronta) un piano congelato. Ogni differenza fra
     vivo e piano -> riga saltata e contata per motivo, mai ricalcolo libero."""
     if not 10 <= lotto <= 500:
@@ -1983,6 +1984,7 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
         raise SystemExit("Snapshot GeoNames non configurato (NIVULT_GEONAMES_SNAPSHOT)")
     st: Counter = Counter()
     batch_id = cur.get("batch_id") or str(uuid.uuid4())
+    non_ripristinate = 0
     t0 = time.time()
     conn = psycopg.connect(dsn, autocommit=True)
     try:
@@ -2011,6 +2013,32 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                         f"Il batch {cur['batch_id']} del cursore ha {annullate} righe "
                         "ANNULLATE: il piano non si riapplica per sbaglio. Per riscriverlo "
                         "apposta usare --riapplica-dopo-annullamento (nuovo batch).")
+                aperte = [str(r[0]) for r in conn.execute(
+                    f"SELECT job_id FROM {TABELLA_AUDIT} WHERE batch_id = %s::uuid "
+                    "AND rolled_back_at IS NULL", (cur["batch_id"],)).fetchall()]
+                if aperte:
+                    # annullamento parziale: le righe ancora ripristinabili (o con
+                    # job sparito, che l'annulla chiude) vanno completate prima
+                    ripristinabili = {str(r[0]) for r in conn.execute(
+                        SQL_ROLLBACK_IDONEE, (aperte,)).fetchall()}
+                    presenti = {str(r[0]) for r in conn.execute(
+                        "SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[])",
+                        (aperte,)).fetchall()}
+                    da_completare = [j for j in aperte
+                                     if j in ripristinabili or j not in presenti]
+                    if da_completare:
+                        raise SystemExit(
+                            f"Il batch {cur['batch_id']} ha ancora {len(aperte)} righe di audit "
+                            f"APERTE ({len(da_completare)} ancora annullabili): annullamento "
+                            "parziale. Completarlo prima con --annulla --conferma --batch "
+                            f"{cur['batch_id']}; nessuna riga toccata.")
+                    if not accetta_non_ripristinate:
+                        raise SystemExit(
+                            f"Il batch {cur['batch_id']} ha {len(aperte)} righe di audit aperte "
+                            "NON ripristinabili (il vivo e' cambiato dopo la riparazione). "
+                            "Per riapplicare lo stesso accettandole usare anche "
+                            "--accetta-non-ripristinate; nessuna riga toccata.")
+                    non_ripristinate = len(aperte)
                 batch_id = str(uuid.uuid4())
                 cur["indice"] = 0
                 cur["ritenta"] = []
@@ -2096,6 +2124,10 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
         prossimo = ("GIRO NON COMPLETO (finestra chiusa o righe rinviate): nessun atteso "
                     "gia_applicata da verificare. Riprendere ripetendo lo stesso comando "
                     "--conferma con lo stesso --cursore; la prova si fa solo a giro completo.")
+    if non_ripristinate:
+        prossimo += (f" ATTENZIONE: {non_ripristinate} righe del batch precedente restano "
+                     "aperte nell'audit, non ripristinabili (accettate con "
+                     "--accetta-non-ripristinate).")
     log.info(prossimo)
     return {"modalita": "piano_conferma", "batch_id": batch_id, "conteggi": dict(st),
             "righe": len(voci), "passate_ritenta": passate,
@@ -2145,6 +2177,9 @@ def main(argv=None) -> int:
     ap.add_argument("--riapplica-dopo-annullamento", action="store_true",
                     help="con --piano --conferma: consente di riscrivere un piano il cui "
                     "batch e' stato annullato (genera un batch nuovo)")
+    ap.add_argument("--accetta-non-ripristinate", action="store_true",
+                    help="con --riapplica-dopo-annullamento: accetta righe aperte del batch "
+                    "vecchio solo non ripristinabili (il vivo e' cambiato)")
     ap.add_argument("--batch", default=None, help="con --annulla --conferma: l'unico "
                     "batch da annullare (senza --conferma: elenco dei batch aperti)")
     args = ap.parse_args(argv)
@@ -2167,7 +2202,8 @@ def main(argv=None) -> int:
                             pausa_ms=args.pausa_ms, finestra=args.finestra,
                             ripristina_marcatori=args.ripristina_marcatori,
                             ricomincia_prova=args.ricomincia_prova,
-                            riapplica_dopo_annullamento=args.riapplica_dopo_annullamento)
+                            riapplica_dopo_annullamento=args.riapplica_dopo_annullamento,
+                            accetta_non_ripristinate=args.accetta_non_ripristinate)
         print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         return 0
     if not nella_finestra(dt.datetime.now(dt.UTC), args.finestra):
