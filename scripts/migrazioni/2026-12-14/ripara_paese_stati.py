@@ -57,7 +57,11 @@ Così copre anche i falsi finiti fuori dai 44 sospetti (es. `München, DE`->US,
 Prerequisito per --conferma: migrazione 0137 applicata
 (`ats_jobs_geo_repair_audit`). Lotti 1.000–2.000 (default 1.000) con
 `ORDER BY id FOR UPDATE SKIP LOCKED`, connessione dedicata e commit per lotto,
-cursore su file per riprendere, audit ON CONFLICT per idempotenza.
+cursore su file per riprendere, audit ON CONFLICT per idempotenza. Nel lotto
+`SET LOCAL synchronous_commit = 'off'`: niente attesa fsync a ogni commit
+(durata stimata dimezzata); a parita' di WAL un crash subito dopo il commit
+perde al piu' l'ack, non i record gia' scritti (durabilita' ripristinata dal
+commit successivo o dal checkpoint).
 
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py [--dry-run]
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --conferma
@@ -916,6 +920,11 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                 for tentativo in range(5):
                     try:
                         with conn.transaction():
+                            # Giro 6: niente attesa fsync a commit di lotto
+                            # (vale solo per questo lotto; il dry-run non
+                            # arriva mai qui). WAL identico, replica N5 non
+                            # toccata: al massimo perde l'ack del commit.
+                            conn.execute("SET LOCAL synchronous_commit = 'off'")
                             sbloccate = {str(r[0]) for r in conn.execute(
                                 SQL_LOCK_LOTTO, (ids,)).fetchall()}
                             scrivibili = [p for p in preparati if p["job_id"] in sbloccate]

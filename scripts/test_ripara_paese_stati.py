@@ -580,3 +580,108 @@ def test_giro5_geo_precalcolata_e_cache_serve_equivalenti(monkeypatch):
         assert chiamate == [(True, "München, DE", "US")]
     finally:
         configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_giro6_set_local_synchronous_commit_solo_nel_lotto_conferma(
+        monkeypatch, tmp_path):
+    configura_snapshot(SNAPSHOT_REALE)
+    statements = []
+
+    class _RigheTx:
+        def __init__(self, righe):
+            self._righe = righe
+            self.rowcount = len(righe)
+
+        def fetchall(self):
+            return self._righe
+
+        def fetchone(self):
+            return self._righe[0] if self._righe else None
+
+    class _Tx:
+        def __enter__(self):
+            statements.append(("BEGIN", None))
+            return self
+
+        def __exit__(self, *exc):
+            statements.append(("COMMIT", None))
+            return False
+
+    id_x = "11111111-1111-1111-1111-111111111111"
+    r = _riga(profiled_at=None, tec_v1_at=None)
+    tupla = tuple(r[k] for k in [
+        "id", "platform_id", "slug", "location", "city", "country",
+        "geoname_id", "geo_status", "geo_snapshot_version", "remote_scope",
+        "dq_version", "dq_normalized_at", "content_updated_at", "raw",
+        "profiled_at", "tec_v1_at", "detail_job_id", "state", "postal_code",
+        "latitude", "longitude", "geo_da"])
+
+    class _Conn:
+        info = type("Info", (), {
+            "transaction_status": ripara_mod.psycopg.pq.TransactionStatus.IDLE})
+
+        def execute(self, sql, params=None):
+            statements.append((sql, params))
+            if sql.startswith("SET "):
+                return _RigheTx([])
+            if "to_regclass" in sql:
+                return _RigheTx([("ats_jobs_geo_repair_audit",)])
+            if "j.id >" in sql:
+                if params[0] != "00000000-0000-0000-0000-000000000000":
+                    return _RigheTx([])
+                return _RigheTx([(id_x, "jsonld", "Albuquerque, New Mexico",
+                                  None, "MX")])
+            if "FOR UPDATE" in sql:
+                return _RigheTx([(id_x,)])
+            if "j.id = ANY(%s::uuid[])" in sql:
+                return _RigheTx([tupla])
+            if "UPDATE ats_jobs" in sql and "SET country" in sql:
+                return _RigheTx([(1,)])
+            if "UPDATE ats_jobs" in sql and "SET profiled_at" in sql:
+                return _RigheTx([(1,)])
+            if "UPDATE offerte_dettagli" in sql:
+                return _RigheTx([(1,)])
+            if "INSERT INTO" in sql:
+                return _RigheTx([(1,)])
+            raise AssertionError(sql[:80])
+
+        def transaction(self):
+            return _Tx()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ripara_mod.psycopg, "connect", lambda *a, **k: _Conn())
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "_riepilogo_aziende_e_ponte", lambda *a: {})
+    monkeypatch.setattr(ripara_mod, "stima_wal_gb", lambda *a: {})
+    monkeypatch.setattr(ripara_mod, "_puo_vacuum", lambda *a: False)
+    try:
+        out = ripara_mod.ripara("postgresql://finto", conferma=True, pausa_ms=0,
+                                cursore=str(tmp_path / "cursore.json"),
+                                finestra="00:00-23:00")
+        assert out["conteggi"]["riparate"] == 1
+    finally:
+        configura_snapshot(None)
+
+    sqls = [s for s, _p in statements]
+    idx_set = [i for i, s in enumerate(sqls)
+               if "SET LOCAL synchronous_commit" in s]
+    assert len(idx_set) == 1, sqls
+    i_set = idx_set[0]
+    assert sqls[i_set - 1] == "BEGIN"
+    assert any("UPDATE ats_jobs" in s and "SET country" in s
+               for s in sqls[i_set:])
+    assert any(s == "COMMIT" for s in sqls[i_set:])
+
+    statements.clear()
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        ripara_mod.ripara("postgresql://finto", pausa_ms=0,
+                          cursore=str(tmp_path / "cursore2.json"))
+    finally:
+        configura_snapshot(None)
+    assert not any("SET LOCAL synchronous_commit" in s for s, _p in statements)
