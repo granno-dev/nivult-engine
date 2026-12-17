@@ -91,7 +91,7 @@ _dati.demo_stats = lambda: {
     "coverage": {"country": 100.0}, "company_coverage": {"country": 96.0},
     "export_date": "2026-09-23", "jobs_rows": 7, "companies_rows": 2,
 }
-_dati.demo_tecnologie = lambda q: {"esempi": [AZIENDE["acme"]], "altre": 1}
+_dati.demo_tecnologie = lambda q: {"esempi": [AZIENDE["acme"]], "altre": True}
 _dati.stream_export_senza_pii = dati_reali.stream_export_senza_pii
 _vivo.offerte = _offerte
 _vivo.rivela_offerta = lambda offerta_id: next(
@@ -388,27 +388,32 @@ prova("dettaglio azienda", r.status_code == 200 and r.json()["technologies"] == 
 r = client.get("/v1/coverage", headers=H)
 prova("coverage invariata", r.status_code == 200 and r.json()["marca"] == "banco")
 corpo_cov = r.json()
-prova("coverage doppio nome companies/aziende",
-      corpo_cov["aziende"] == corpo_cov["companies"] == {"country": 96.0})
+prova("coverage solo chiave inglese companies",
+      corpo_cov["companies"] == {"country": 96.0} and "aziende" not in corpo_cov)
 r = client.get("/v1/coverage", headers=RH)
-prova("coverage RapidAPI doppio nome companies/aziende",
-      r.status_code == 200 and r.json()["aziende"] == r.json()["companies"])
+prova("coverage RapidAPI solo chiave inglese companies",
+      r.status_code == 200 and r.json()["companies"] == {"country": 96.0}
+      and "aziende" not in r.json())
 r = client.get("/v1/demo/stats")
 corpo_stats = r.json()
-coppie_stats = [
-    ("jobs", "offerte"), ("companies", "aziende"), ("countries", "paesi"),
-    ("platforms", "piattaforme"), ("new_24h", "nuove_24h"),
-    ("changes_24h", "cambiamenti_24h"), ("closed_total", "chiuse_storico"),
-    ("coverage", "copertura"), ("company_coverage", "copertura_aziende"),
+chiavi_stats = [
+    "jobs", "companies", "countries", "platforms", "new_24h", "changes_24h",
+    "closed_total", "coverage", "company_coverage",
 ]
-prova("demo/stats doppio nome su tutte le chiavi rinominate (anche annidate)",
+vecchie_stats = [
+    "offerte", "aziende", "paesi", "piattaforme", "nuove_24h",
+    "cambiamenti_24h", "chiuse_storico", "copertura", "copertura_aziende",
+]
+prova("demo/stats solo chiavi inglesi, senza alias italiani temporanei",
       r.status_code == 200
-      and all(corpo_stats[it] == corpo_stats[en] for en, it in coppie_stats))
+      and all(k in corpo_stats for k in chiavi_stats)
+      and all(k not in corpo_stats for k in vecchie_stats))
 r = client.get("/v1/demo/technologies", params={"q": "python"})
 corpo_tec = r.json()
-prova("demo/technologies doppio nome has_more/altre e notice/campione",
-      r.status_code == 200 and corpo_tec["altre"] == corpo_tec["has_more"]
-      and corpo_tec["campione"] == corpo_tec["notice"])
+prova("demo/technologies solo has_more/notice, senza altre/campione",
+      r.status_code == 200 and corpo_tec["has_more"] is True
+      and "notice" in corpo_tec and "altre" not in corpo_tec
+      and "campione" not in corpo_tec)
 r_legacy = client.get("/v1/demo/tecnologie", params={"q": "python"})
 prova("legacy demo/tecnologie risponde come demo/technologies",
       r_legacy.status_code == 200 and r_legacy.json() == corpo_tec)
