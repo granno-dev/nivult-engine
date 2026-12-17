@@ -93,7 +93,32 @@ SIGLE = {
     "2M St NE, Washington, D.C.": "US",
     "317 Commercial St. NE, Albuquerque NM 87102": "US",
     "Nederland, CO": "US", "Nederland, Texas": "US",
+    # CAP USA dopo nome o sigla di stato: US vince
+    "Patterson, New Jersey 07501": "US", "Scotch Plains,New Jersey 07076": "US",
+    "Middletown Township,New Jersey 07748": "US", "Providence, New Jersey 07504": "US",
+    "Petersburg VA 23803, VA": "US", "Bensenville IL 60106": "US", "Bangor ME 04401": "US",
+    "FCC Terre Haute 4700 Bureau Road South IN 47802": "US",
+    "14902 Grant Street, Unit 120, Thornton CO 80023": "US",
+    "Nevada City CA 95959, CA": "US",
+    "9815 Roosevelt Blvd, Northeast Philadelphia, PA 19115": "US",
+    "250 Worcester Rd Framingham, MA 01702": "US",
+    "PCSO Administration - 971 Jason Lopez Circle Bldg C, Phoenix, AZ 85001": "US",
+    "Dallas, TX / Bellevue, WA / Sunnyvale, CA": "US",
+    "Maryland Heights, MO": "US", "Ozone Park, Queens 11420": "US", "LA, CA": "US",
+    "2260 Watson Way  Vista, CA 92083": "US",
+    "1668 S. Garfield Ave. 2nd Floor, Alhambra, CA 91801": "US",
+    "2M St NE, Washington, District of Columbia": "US",
+    "701 South Sixth Street, TN": "US", "US DC 9th St NW": "US",
+    # CAP tedeschi e dichiarazione esplicita di un altro paese
+    "Walldorf, DE, 69190": "DE", "Bielefeld, DE, 33617": "DE", "Walldorf DE 69190": "DE",
+    "Paris, TX 75460, France": "FR",
+    # casi richiesti
+    "Charlotte, NC": "US", "Barcelona, ES": "ES", "Vitória, ES, BR": "BR",
+    "Toronto, ON, CA": "CA", "Chennai, TN, IN 600113": "IN", "Riyadh, SA": "SA",
+    "Malmö, SE": "SE", "Saint Helier Jersey": "JE", "Vatican City": "VA",
 }
+# caso davvero ambiguo: citta' omonima di una USA molto piu' grande, resta vuoto
+AMBIGUI = ["Brooks, CA", "Montrose, CA", "Bridgeport, CA"]
 
 
 @pytest.mark.parametrize("localita,iso", list(SIGLE.items()))
@@ -101,6 +126,23 @@ def test_sigle_snapshot(localita, iso):
     geonames.configura_snapshot(SNAPSHOT)
     try:
         assert paese_da_localita(localita) == iso
+    finally:
+        geonames.configura_snapshot(None)
+
+
+@pytest.mark.parametrize("localita", AMBIGUI)
+def test_sigla_ambigua_non_diventa_paese_piccolo(localita):
+    geonames.configura_snapshot(SNAPSHOT)
+    try:
+        assert paese_da_localita(localita) is None
+    finally:
+        geonames.configura_snapshot(None)
+
+
+def test_indirizzo_senza_paese_non_diventa_isola():
+    geonames.configura_snapshot(SNAPSHOT)
+    try:
+        assert paese_da_localita("3 SHENTON WAY") is None
     finally:
         geonames.configura_snapshot(None)
 

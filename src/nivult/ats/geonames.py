@@ -336,6 +336,7 @@ class GeoNamesResolver:
         self.percorso = os.fspath(percorso)
         self._conn: sqlite3.Connection | None = None
         self._errore = False
+        self._us_cache: tuple[dict, re.Pattern] | None = None
 
     @property
     def version(self) -> str:
@@ -528,6 +529,17 @@ class GeoNamesResolver:
         for altra in parti:
             if altra is parte:
                 continue
+            # «Vitória, ES, BR»: un'altra parte e' il paese della suddivisione
+            esplicito = self._paese(altra)
+            if esplicito is not None:
+                della_sigla = [st for st in stati if st["country"] == esplicito["country"]]
+                if len(della_sigla) == 1:
+                    return False, della_sigla[0]
+                if not della_sigla and esplicito["country"] != paese:
+                    return False, None
+        for altra in parti:
+            if altra is parte:
+                continue
             pc = self._pop_citta(altra, paese)
             ps, scelto, doppio = None, None, False
             for st in stati:
@@ -541,12 +553,16 @@ class GeoNamesResolver:
             if pc is None and ps is None:
                 continue
             stato = None if doppio else scelto
+            # omonima di una citta' USA molto piu' grande (Brooks, CA): ambiguo
+            pus = (self._pop_citta(altra, "US")
+                   if pc is not None and any(st["country"] == "US" for st in stati) else None)
+            paese_ok = pus is None or pc >= SOGLIA_POPOLAZIONE_SIGLA * pus
             if ps is None:
-                return True, None
+                return (True, None) if paese_ok else (None, None)
             if pc is None:
                 return False, stato
             if pc >= SOGLIA_POPOLAZIONE_SIGLA * max(ps, 1):
-                return True, None
+                return (True, None) if paese_ok else (None, None)
             if ps >= SOGLIA_POPOLAZIONE_SIGLA * max(pc, 1):
                 return False, stato
             return None, None
@@ -567,8 +583,80 @@ class GeoNamesResolver:
         except (OSError, sqlite3.Error):
             return self._unresolved()
 
+    def _us(self) -> tuple[dict[str, sqlite3.Row], re.Pattern]:
+        if self._us_cache is None:
+            righe = self._connection().execute(
+                "SELECT * FROM luoghi WHERE tipo='admin1' AND country='US'").fetchall()
+            codici = {r["admin1"]: r for r in righe}
+            nomi = sorted((r["nome"] for r in righe), key=len, reverse=True)
+            alt = "|".join([f"(?i:{'|'.join(re.escape(n) for n in nomi)})",
+                            "|".join(sorted(codici, key=len, reverse=True))])
+            rx = re.compile(rf"(?<![A-Za-z])({alt})\s+(\d{{5}})(?:-\d{{4}})?(?!\d)")
+            self._us_cache = (codici, rx)
+        return self._us_cache
+
+    def _altro_paese_esteso(self, testo: str) -> bool:
+        """True se una parte nomina per esteso un paese diverso dagli USA."""
+        for p in re.split(r"[,/|]+", testo):
+            p = _CAP_FINALE.sub("", p).strip()
+            if len(p) <= 3 or self._stati(p, "US"):
+                continue
+            riga = self._paese(p)
+            if riga is not None and riga["country"] != "US":
+                return True
+        return False
+
+    def _correzione_us(self, testo: str, base: GeoResult | None) -> GeoResult | None:
+        """Correzioni USA su un risultato non-USA: stato/nome + CAP a 5 cifre,
+        «District of Columbia», sedi multiple tutte USA. None = nessuna correzione."""
+        codici, rx = self._us()
+        if self._altro_paese_esteso(testo):
+            return None
+        for m in rx.finditer(testo):
+            etichetta = m.group(1)
+            if etichetta in codici:
+                riga = codici[etichetta]
+            else:
+                riga = next((r for r in codici.values()
+                             if r["nome"].lower() == etichetta.lower()), None)
+            if riga is None:
+                continue
+            if etichetta in codici and self._paese(etichetta) is not None:
+                # sigla anche paese ISO: se la citta' che precede e' del paese e non dello stato, resta
+                citta = re.split(r"[,/|]", testo[:m.start()])[-1].strip()
+                pc = self._pop_citta(citta, etichetta) if citta else None
+                if pc is not None and self._pop_citta(citta, "US", etichetta) is None:
+                    continue
+            return self._state_result(riga)
+        if any(re.sub(r"\s+", " ", p).strip().lower() == "district of columbia"
+               for p in re.split(r"[,/|]+", testo)):
+            return self._state_result(codici["DC"])
+        sedi = [x.strip() for x in re.split(r"\s*[/|]\s*", testo) if x.strip()]
+        if len(sedi) >= 2:
+            esiti = [self._resolve_base(x) for x in sedi]
+            for i, sede in enumerate(sedi):
+                altre = esiti[:i] + esiti[i + 1:]
+                m = re.search(r",\s*([A-Z]{2})\s*$", sede)
+                if (m and m.group(1) in codici and all(
+                        e is not None and e.country == "US" for e in altre)):
+                    return self._state_result(codici[m.group(1)])
+        return None
+
     def resolve(self, location: str | None = None, *, country: str | None = None,
                 state: str | None = None, city: str | None = None) -> GeoResult | None:
+        base = self._resolve_base(location, country=country, state=state, city=city)
+        if (location and not (country or state or city)
+                and (base is None or base.country != "US")):
+            try:
+                corretto = self._correzione_us(_REMOTE.sub(" ", str(location)), base)
+            except (OSError, sqlite3.Error):
+                corretto = None
+            if corretto is not None:
+                return corretto
+        return base
+
+    def _resolve_base(self, location: str | None = None, *, country: str | None = None,
+                      state: str | None = None, city: str | None = None) -> GeoResult | None:
         if not any(v and str(v).strip() for v in (location, country, state, city)):
             return None
         testo = str(location or "")
@@ -590,14 +678,21 @@ class GeoNamesResolver:
                 codice = stato_row["country"]
                 paese_row = self._paese(codice)
             parti = []
+            indirizzo_scartato = False
             for p in re.split(r"[,/|():]+", testo):
                 if _INDIRIZZO.match(p):
+                    indirizzo_scartato = True
                     continue
-                p = _CARD_DOPO_STRADA.sub(r"\1", p)
+                p = _CARD_DOPO_STRADA.sub(
+                    lambda m: m.group(1) if m.group(1)[0].isdigit() else "", p)
                 p = _CARD_INIZIO.sub("", p)
                 p = _CAP_FINALE.sub("", p).strip()
                 if p:
                     parti.append(p)
+            if (indirizzo_scartato and len(parti) == 1 and not country and not state
+                    and parti[0] in self._us()[0]):
+                # «701 South Sixth Street, TN»: via americana + sigla di stato
+                return self._state_result(self._us()[0][parti[0]], remote_scope)
             restanti: list[str] = []
             intento_stato = False
             for parte in parti:
@@ -637,6 +732,11 @@ class GeoNamesResolver:
                         parte, lambda t, codice=codice: self._stato(t, codice))
                     if ripetuto is not None:
                         if ripetuto["geonameid"] != stato_row["geonameid"]:
+                            # «Maryland Heights, MO», «LA, CA»: la parte e' una
+                            # citta' dello stato gia' scelto, non un secondo stato
+                            if self._citta(parte, codice, stato_row) is not None:
+                                residue.append(parte)
+                                continue
                             return self._unresolved(remote_scope)
                         if resto:
                             residue.append(resto)
@@ -669,6 +769,13 @@ class GeoNamesResolver:
                     if trovata is None:
                         continue
                     if citta_row is not None and citta_row["geonameid"] != trovata["geonameid"]:
+                        if (stato_row is None and citta_row["country"] == trovata["country"]
+                                and citta_row["admin1"] == trovata["admin1"]):
+                            # «Ozone Park, Queens»: due citta' dello stesso stato
+                            # -> lo stato, senza scegliere la citta'
+                            stato_row = self._stato(citta_row["admin1"], citta_row["country"])
+                            if stato_row is not None:
+                                return self._state_result(stato_row, remote_scope)
                         return self._unresolved(remote_scope)
                     citta_row = trovata
             if citta_row is not None:
