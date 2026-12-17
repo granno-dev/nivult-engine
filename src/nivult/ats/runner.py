@@ -157,13 +157,15 @@ def _meta_nome_azienda(az: dict, jobs, client) -> dict | None:
             url = (f"https://{slug}.{az['wd_server']}.myworkdayjobs.com/"
                    f"{az.get('wd_instance') or ''}")
         if url:
+            # Il marcatore 'unresolved' solo su una risposta 200 senza nome:
+            # su 5xx, 429, timeout si riprova al giro dopo (come in main).
             try:
                 r = client.get(url)
-                nome = nome_da_html(r.text, pid, slug) if r.status_code == 200 else None
+                if r.status_code == 200:
+                    nome = nome_da_html(r.text, pid, slug)
+                    fonte = "board" if nome else "unresolved"
             except Exception as exc:  # noqa: BLE001
                 log.debug("metadata azienda non letti %s/%s: %s", pid, slug, exc)
-            # Anche su non-200 o eccezione: il marcatore ferma la richiesta al giro dopo.
-            fonte = "board" if nome else "unresolved"
     if nome or fonte == "unresolved":
         return {"company_name": nome, "company_name_source": fonte}
     return None
@@ -173,8 +175,8 @@ _FONTI_NOME_CHIUSE = ("unresolved", "board")
 
 
 def _ukg_da_leggere(az: dict, sporco: bool) -> bool:
-    """La bacheca UKG si legge una volta sola: dopo un tentativo (anche senza
-    nome, anche in errore) il marcatore `company_name_source` ferma la richiesta,
+    """La bacheca UKG si legge una volta sola: dopo una risposta 200 (anche senza
+    nome) il marcatore `company_name_source` ferma la richiesta; un errore no,
     come nel percorso generico. Una riparazione rivista ('ripara:') non si rimette."""
     fonte = az.get("company_name_source") or ""
     if fonte.startswith("ripara:") or fonte in _FONTI_NOME_CHIUSE:
@@ -182,13 +184,15 @@ def _ukg_da_leggere(az: dict, sporco: bool) -> bool:
     return bool(sporco or not az.get("site_domain"))
 
 
-def _leggi_meta_ukg(adapter, slug: str) -> dict:
+def _leggi_meta_ukg(adapter, slug: str) -> dict | None:
+    """None su errore (5xx, 429, timeout: `raise_for_status`): nessun marcatore,
+    si riprova al giro dopo. 'unresolved' solo su una risposta 200 senza nome."""
     from .ukg_nomi import leggi_board
     try:
         meta = dict(leggi_board(adapter.client, slug))
     except Exception as exc:  # noqa: BLE001 - mai perdere le offerte gia' lette
         log.debug("bacheca UKG non letta %s: %s", slug, exc)
-        meta = {"company_name": None, "site_domain": None, "board_name": None}
+        return None
     meta["company_name_source"] = "board" if meta.get("company_name") else "unresolved"
     return meta
 
@@ -675,7 +679,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                             "company_name=COALESCE(%s, company_name), "
                             "site_domain=COALESCE(site_domain,%s), "
                             "company_name_source=%s "
-                            "WHERE platform_id=%s AND slug=%s",
+                            "WHERE platform_id=%s AND slug=%s "
+                            "AND NOT starts_with(coalesce(company_name_source, ''), 'ripara:')",
                             (meta["company_name"],
                              normalize_company_domain(meta["site_domain"]),
                              meta.get("company_name_source") or "unresolved",
@@ -687,7 +692,8 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         cur.execute(
                             "UPDATE ats_companies SET "
                             "company_name=COALESCE(%s, company_name), "
-                            "company_name_source=%s WHERE platform_id=%s AND slug=%s",
+                            "company_name_source=%s WHERE platform_id=%s AND slug=%s "
+                            "AND NOT starts_with(coalesce(company_name_source, ''), 'ripara:')",
                             (meta["company_name"], meta["company_name_source"],
                              az["platform_id"], az["slug"]))
                     conn.commit()

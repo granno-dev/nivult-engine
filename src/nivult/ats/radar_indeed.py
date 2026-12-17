@@ -328,7 +328,9 @@ def _registra(db, c: dict, azienda: str | None, iso: str, url: str, stats: dict)
         ins = db.execute("""INSERT INTO ats_companies (platform_id, slug, company_name, country, discovered_from, wd_server, wd_instance)
                             VALUES (%s, %s, %s, %s, %s, %s, %s)
                             ON CONFLICT (platform_id, slug) DO UPDATE SET
-                              company_name = COALESCE(ats_companies.company_name, EXCLUDED.company_name),
+                              company_name = CASE WHEN NOT starts_with(coalesce(ats_companies.company_name_source, ''), 'ripara:')
+                                THEN COALESCE(ats_companies.company_name, EXCLUDED.company_name)
+                                ELSE ats_companies.company_name END,
                               wd_server = COALESCE(ats_companies.wd_server, EXCLUDED.wd_server),
                               wd_instance = COALESCE(ats_companies.wd_instance, EXCLUDED.wd_instance)
                             RETURNING (xmax = 0)""",

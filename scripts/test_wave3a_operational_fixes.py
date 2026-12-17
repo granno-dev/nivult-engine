@@ -275,7 +275,7 @@ def test_ukg_metadata_usa_leggi_board_esistente(monkeypatch):
     assert calls == [(adapter.client, "board-guid")]
 
 
-def test_ukg_bacheca_senza_nome_o_in_errore_non_si_rilegge(monkeypatch):
+def test_ukg_bacheca_senza_nome_non_si_rilegge_in_errore_si(monkeypatch):
     adapter = SimpleNamespace(client=object())
 
     def senza_nome(client, slug):
@@ -284,7 +284,10 @@ def test_ukg_bacheca_senza_nome_o_in_errore_non_si_rilegge(monkeypatch):
     def in_errore(client, slug):
         raise RuntimeError("503")
 
-    for fn in (senza_nome, in_errore):
+    # 5xx/429/timeout: nessun marcatore, si riprova al giro dopo
+    monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", in_errore)
+    assert runner._leggi_meta_ukg(adapter, "board-guid") is None
+    for fn in (senza_nome,):
         monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", fn)
         meta = runner._leggi_meta_ukg(adapter, "board-guid")
         assert meta["company_name"] is None and meta["company_name_source"] == "unresolved"

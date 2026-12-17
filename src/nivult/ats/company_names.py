@@ -317,6 +317,46 @@ def nome_sql_permissivo(valore) -> bool:
         and "http://" not in low and "https://" not in low and "jobboard" not in low
 
 
+def _py_e_vendor(slug: str) -> bool:
+    """Specchio di `_sql_e_vendor`."""
+    host = re.sub(r"^www\.", "", slug.split("/", 1)[0].strip(" ").lower())
+    basi = sorted({b for _, (_d, bs) in _FORNITORI_COMPACT.items() for b in bs})
+    domini = sorted({d for _, (ds, _b) in _FORNITORI_COMPACT.items() for d in ds})
+    return bool(re.search("(^|[^a-z0-9])(" + "|".join(basi) + ")[0-9]*([^a-z0-9]|$)", host)
+                or re.search(r"(^|\.)(" + "|".join(re.escape(d) for d in domini) + ")$", host)
+                or re.sub(r"[^a-z0-9]", "", host) in basi)
+
+
+def nome_candidato(valore, platform_id: str | None, slug: str | None) -> bool:
+    """Specchio Python ESATTO di `sql_nome_valido(col, platform, slug)`: la
+    scelta del candidato di `COMPANY_SQL` (export classico, vivo) e
+    dell'export veloce. Un segnaposto («iCIMS Careers Portal», «Internal»)
+    non copre il nome valido della colonna successiva."""
+    if not isinstance(valore, str):
+        return False
+    b = valore.strip(" ")
+    low = b.lower()
+    if not b or QID_RX.fullmatch(b) or (low in _GENERICI_SQL and low not in _GENERICI_AMBIGUI) \
+            or "http://" in low or "https://" in low or "jobboard" in low:
+        return False
+    if platform_id is None:
+        return True
+    if low in _GENERICI_AMBIGUI:
+        return False
+    nello_t = slug is not None and low in slug.lower()
+    if platform_id in _PIATTAFORME_UKG_ICIMS and low in _TITOLI_UKG_ICIMS and not nello_t:
+        return False
+    condivisa = platform_id.strip(" ").lower() in _PIATTAFORME_CONDIVISE
+    if condivisa and (low in _CONTESTUALI or low in _FORNITORI_COMPACT):
+        if slug is None or not slug.strip(" "):
+            return True
+        k = re.sub(r"[^a-z0-9]", "", low)
+        if _py_e_vendor(slug) or k in re.sub(r"[^a-z0-9]", "", slug.lower()):
+            return True
+        return low not in _CONTESTUALI and slug.strip(" ").lower() == "career"
+    return True
+
+
 def nome_uscita(valore, platform_id: str | None, slug: str | None):
     """UNICA regola in uscita (export classico, export veloce, API vivo): il
     candidato scelto dal SQL passa il giudizio completo col contesto

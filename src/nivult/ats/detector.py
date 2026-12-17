@@ -401,8 +401,9 @@ def _registra_azienda(dsn: str, piattaforma: str, slug: str,
                    wd_server, wd_instance)
                 VALUES (%s, %s, %s, %s, 'detector', %s, %s)
                 ON CONFLICT (platform_id, slug) DO UPDATE SET
-                  company_name = COALESCE(ats_companies.company_name,
-                                          EXCLUDED.company_name),
+                  company_name = CASE WHEN NOT starts_with(coalesce(ats_companies.company_name_source, ''), 'ripara:')
+                      THEN COALESCE(ats_companies.company_name, EXCLUDED.company_name)
+                      ELSE ats_companies.company_name END,
                   -- BUG storico: senza queste due righe, se lo slug era gia'
                   -- censito (dall'archivio, nudo) i parametri Workday del
                   -- detector venivano BUTTATI e il tenant restava

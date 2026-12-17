@@ -181,7 +181,8 @@ def da_board(dsn: str, limite: int = 400) -> dict:
                 stats["esaminati"] += 1
                 c.execute(
                     "UPDATE ats_companies SET logo_url=%s, logo_checked_at=now(), "
-                    "company_name=coalesce(company_name, %s) "
+                    "company_name=CASE WHEN NOT starts_with(coalesce(company_name_source, ''), 'ripara:') "
+                    "THEN coalesce(company_name, %s) ELSE company_name END "
                     "WHERE platform_id=%s AND slug=%s", (logo, nome, pid, slug))
                 if logo:
                     stats["trovati"] += 1

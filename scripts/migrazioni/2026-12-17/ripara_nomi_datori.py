@@ -11,11 +11,17 @@ Tre passi, ognuno da riga di comando:
 2. `--piano P --sha256 H --attese N [--conferma --registro R]`: sha e conteggio si
    verificano PRIMA di connettersi. Ogni riga e' una transazione: lock, rilettura,
    confronto col «prima»; se anche un solo valore e' diverso la riga intera
-   (nome, claim, company_domains) si salta e si conta. Il registro dichiara solo
-   le righe committate; `<registro>.meta.json` ne porta sha e conteggio.
-3. `--annulla --registro R --sha256 H --attese N [--conferma]`: rimette il «prima»
-   solo dove il valore vivo e' ancora il «dopo»; riattiva SOLO i claim revocati da
-   quel giro. A secco conta davvero (stesse letture, nessuna scrittura).
+   (nome, claim, company_domains) si salta e si conta. Un errore del DB su una
+   riga (lock, deadlock, timeout) salta e conta quella riga, mai l'uscita.
+   Il registro si scrive riga per riga con fsync: `intenzione` prima del commit,
+   `applicata` dopo; `<registro>.meta.json` (sha, righe) solo a fine giro.
+3. `--annulla --registro R --sha256 H --attese N [--conferma]` (N = righe del
+   registro): rimette il «prima» solo dove il valore vivo e' ancora il «dopo»;
+   un'`intenzione` senza `applicata` (giro interrotto fra commit e registro) si
+   decide sul valore vivo: se e' ancora il «prima» non e' mai stata committata.
+   Riattiva SOLO i claim revocati da quel giro. A secco conta davvero.
+`--raw` (estratto account -> nomi grezzi) toglie dal piano le righe svuotate il
+cui raw porta un nome valido per la regola: il crawler lo rimetterebbe.
 
 Non tocca mai `id`, `platform_id`, `slug`, `golden_id`. Il nome nuovo non viene
 mai scritto su un dominio vecchio giudicato sbagliato.
@@ -32,7 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "src"))
-from nivult.ats.company_names import nome_valido
+from nivult.ats.company_names import nome_valido, pulisci
 from nivult.domain_guard import normalize_company_domain
 
 SORGENTE = "ripara:nomi-1217"
@@ -60,8 +66,10 @@ def _scrivi_con_meta(percorso: str, righe: list[dict], extra: dict) -> dict:
     return meta
 
 
-def carica_verificato(percorso: str, sha: str, attese: int) -> list[dict]:
-    """sha256 e conteggio (argomento e meta) devono combaciare: niente DB prima."""
+def carica_verificato(percorso: str, sha: str, attese: int,
+                      meta_obbligatoria: bool = True) -> list[dict]:
+    """sha256 e conteggio (argomento e meta) devono combaciare: niente DB prima.
+    Il registro di un giro interrotto non ha meta: valgono sha e righe date."""
     if not percorso or not os.path.isfile(percorso):
         raise SystemExit(f"STOP: file assente {percorso!r}")
     vero = sha256_file(percorso)
@@ -71,14 +79,29 @@ def carica_verificato(percorso: str, sha: str, attese: int) -> list[dict]:
         righe = [json.loads(x) for x in f if x.strip()]
     meta_p = percorso + ".meta.json"
     meta = json.loads(Path(meta_p).read_text(encoding="utf-8")) if os.path.isfile(meta_p) else {}
-    if len(righe) != attese or meta.get("righe") != attese or meta.get("sha256") != sha:
+    meta_ok = (not meta and not meta_obbligatoria) or (
+        meta.get("righe") == attese and meta.get("sha256") == sha)
+    if len(righe) != attese or not meta_ok:
         raise SystemExit(f"STOP: conteggio {len(righe)}/meta {meta.get('righe')} "
                          f"diverso dalle {attese} attese")
     return righe
 
 
 # ---------------------------------------------------------------- 1. piano
-def genera_piano(azioni_csv: str, stato_jsonl: str) -> tuple[list[dict], dict]:
+def _raw_validi(raw_jsonl: str | None) -> dict[str, list]:
+    if not raw_jsonl:
+        return {}
+    out = {}
+    for linea in Path(raw_jsonl).read_text(encoding="utf-8").split("\n"):
+        if linea.strip():
+            r = json.loads(linea)
+            out[r["account"]] = r.get("raw") or []
+    return out
+
+
+def genera_piano(azioni_csv: str, stato_jsonl: str,
+                 raw_jsonl: str | None = None) -> tuple[list[dict], dict]:
+    raw = _raw_validi(raw_jsonl)
     stato = {}
     for linea in Path(stato_jsonl).read_text(encoding="utf-8").split("\n"):
         if linea.strip():
@@ -98,6 +121,10 @@ def genera_piano(azioni_csv: str, stato_jsonl: str) -> tuple[list[dict], dict]:
             scarti[acc] = "stato_diverso_dalla_revisione"
             continue
         nome_dopo = r["nome_dopo"] or None
+        if nome_prima and not nome_dopo and any(
+                pulisci(x, pid, slug) for x in raw.get(acc, []) if isinstance(x, str)):
+            scarti[acc] = "nome_valido_nel_raw"
+            continue
         dom_dopo = normalize_company_domain(r["dominio_dopo"]) if r["dominio_dopo"] else None
         if r["dominio_dopo"] and not dom_dopo:
             raise SystemExit(f"{acc}: dominio dopo non valido {r['dominio_dopo']!r}")
@@ -218,21 +245,71 @@ def _passo(conn, v: dict, da: str, a: str, stato_claim_da: str, stato_claim_a: s
                           (cd[a], cd["domain"], cd[da])))
 
 
-def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool) -> tuple[list[dict], dict]:
+def _annota(registro, voce: dict) -> None:
+    """Una voce del registro, resa durevole subito (fsync)."""
+    if registro is None:
+        return
+    registro.write(json.dumps(voce, ensure_ascii=False, sort_keys=True) + "\n")
+    registro.flush()
+    os.fsync(registro.fileno())
+
+
+def righe_da_registro(voci: list[dict]) -> list[dict]:
+    """Le `intenzione` in ordine; quelle senza `applicata` portano
+    `solo_intenzione`: si decidono sul valore vivo."""
+    applicate = {x["account"] for x in voci if x.get("tipo") == "applicata"}
+    out = []
+    for x in voci:
+        if x.get("tipo") == "intenzione":
+            v = dict(x["riga"])
+            if v["account"] not in applicate:
+                v["solo_intenzione"] = True
+            out.append(v)
+    return out
+
+
+def _ancora_prima(conn, v: dict) -> bool:
+    try:
+        _passo(conn, v, "prima", "dopo", "active", "revoked", False)
+    except Salta:
+        return False
+    return True
+
+
+def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
+           registro=None) -> tuple[list[dict], dict]:
     """verso 'applica' (prima->dopo) o 'annulla' (dopo->prima). Una riga = una
-    transazione; ritorna le righe davvero committate (o, a secco, eseguibili)."""
+    transazione; un errore del DB su una riga la salta e la conta. Ritorna le
+    righe davvero committate (o, a secco, eseguibili)."""
+    import psycopg
     if conn.info.transaction_status != 0:
         raise SystemExit("STOP: connessione con transazione aperta")
     da, a = ("prima", "dopo") if verso == "applica" else ("dopo", "prima")
     sc_da, sc_a = ("active", "revoked") if verso == "applica" else ("revoked", "active")
-    fatte, stats = [], {"fatte": 0, "saltate": {}, "a_secco": not scrivi}
+    fatte = []
+    stats = {"fatte": 0, "saltate": {}, "errori_db": {}, "non_committate": 0,
+             "a_secco": not scrivi}
     sequenza = righe if verso == "applica" else list(reversed(righe))
     for v in sequenza:
+        if conn.closed:
+            stats["connessione_persa"] = stats.get("connessione_persa", 0) + 1
+            continue
         try:
+            if verso == "annulla" and v.get("solo_intenzione") and _ancora_prima(conn, v):
+                stats["non_committate"] += 1
+                continue
             with conn.transaction():
                 _passo(conn, v, da, a, sc_da, sc_a, scrivi)
+                if scrivi:
+                    _annota(registro, {"tipo": "intenzione", "riga": v})
+            if scrivi:
+                _annota(registro, {"tipo": "applicata", "account": v["account"]})
         except Salta as e:
             stats["saltate"][str(e)] = stats["saltate"].get(str(e), 0) + 1
+            continue
+        except psycopg.Error as e:
+            nome = type(e).__name__
+            stats["errori_db"][nome] = stats["errori_db"].get(nome, 0) + 1
             continue
         fatte.append(v)
         stats["fatte"] += 1
@@ -252,6 +329,7 @@ def main(argv=None) -> int:
     ap.add_argument("--genera-piano", action="store_true")
     ap.add_argument("--azioni")
     ap.add_argument("--stato")
+    ap.add_argument("--raw")
     ap.add_argument("--piano")
     ap.add_argument("--registro")
     ap.add_argument("--sha256")
@@ -260,9 +338,9 @@ def main(argv=None) -> int:
     ap.add_argument("--conferma", action="store_true")
     a = ap.parse_args(argv)
     if a.genera_piano:
-        piano, scarti = genera_piano(a.azioni, a.stato)
+        piano, scarti = genera_piano(a.azioni, a.stato, a.raw)
         meta = _scrivi_con_meta(a.piano, piano, {"azioni": a.azioni, "stato": a.stato,
-                                                 "fuori_piano": scarti})
+                                                 "raw": a.raw, "fuori_piano": scarti})
         print(json.dumps({k: meta[k] for k in ("righe", "sha256")} | {"fuori_piano": len(scarti)}))
         return 0
     if a.sha256 is None or a.attese is None:
@@ -272,7 +350,10 @@ def main(argv=None) -> int:
         print("STOP: --conferma richiede --registro", file=sys.stderr)
         return 2
     sorgente = a.registro if a.annulla else a.piano
-    righe = carica_verificato(sorgente, a.sha256, a.attese)   # prima del DB
+    righe = carica_verificato(sorgente, a.sha256, a.attese,   # prima del DB
+                              meta_obbligatoria=not a.annulla)
+    if a.annulla:
+        righe = righe_da_registro(righe)
     if a.conferma and not a.annulla and os.path.exists(a.registro):
         print("STOP: il registro esiste gia'", file=sys.stderr)
         return 2
@@ -280,11 +361,23 @@ def main(argv=None) -> int:
     if not dsn:
         print("STOP: ATS_DATABASE_URL non impostata", file=sys.stderr)
         return 2
-    with _connetti(dsn, a.conferma) as conn:
-        fatte, stats = esegui(conn, righe, verso="annulla" if a.annulla else "applica",
-                              scrivi=a.conferma)
+    registro = None
     if a.conferma and not a.annulla:
-        stats["registro"] = _scrivi_con_meta(a.registro, fatte, {"piano_sha256": a.sha256})
+        fd = os.open(a.registro, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        registro = os.fdopen(fd, "w", encoding="utf-8")
+    try:
+        with _connetti(dsn, a.conferma) as conn:
+            _fatte, stats = esegui(conn, righe, verso="annulla" if a.annulla else "applica",
+                                   scrivi=a.conferma, registro=registro)
+    finally:
+        if registro is not None:
+            registro.close()
+    if registro is not None:
+        with open(a.registro, encoding="utf-8") as f:
+            n = sum(1 for x in f if x.strip())
+        meta = {"piano_sha256": a.sha256, "righe": n, "sha256": sha256_file(a.registro)}
+        Path(a.registro + ".meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        stats["registro"] = meta
     print(json.dumps(stats, ensure_ascii=False))
     return 0
 

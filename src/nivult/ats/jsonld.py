@@ -219,7 +219,9 @@ def scopri(dsn: str, limite: int = 150, thread: int = 8, paese: str | None = Non
                                   discovered_from, sorgente_url, source_type)
                               VALUES ('jsonld', %s, %s, %s, 'jsonld', %s, %s)
                               ON CONFLICT (platform_id, slug) DO UPDATE SET sorgente_url = EXCLUDED.sorgente_url,
-                                company_name = COALESCE(ats_companies.company_name, EXCLUDED.company_name),
+                                company_name = CASE WHEN NOT starts_with(coalesce(ats_companies.company_name_source, ''), 'ripara:')
+                                  THEN COALESCE(ats_companies.company_name, EXCLUDED.company_name)
+                                  ELSE ats_companies.company_name END,
                                 source_type = CASE WHEN ats_companies.source_type <> 'direct'
                                                    THEN ats_companies.source_type
                                                    ELSE EXCLUDED.source_type END""",

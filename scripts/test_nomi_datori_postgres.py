@@ -3,12 +3,9 @@ applica+annulla di ripara_nomi_datori.py con hash identici."""
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import random
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -201,104 +198,3 @@ def _sha_tabelle(con) -> str:
         for row in cur:
             h.update(json.dumps(row, default=str, sort_keys=True, ensure_ascii=False).encode() + b"\n")
     return h.hexdigest()
-
-
-@pytest.mark.skipif(not os.environ.get("NOMI_PROPOSTE_TSV"), reason="NOMI_PROPOSTE_TSV non impostato")
-def test_ripara_applica_annulla_hash_identici(tmp_path):
-    tsv = os.environ["NOMI_PROPOSTE_TSV"]
-    script = ROOT / "scripts" / "migrazioni" / "2026-12-17" / "ripara_nomi_datori.py"
-    spec = importlib.util.spec_from_file_location("ripara_pg", script)
-    ripara = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ripara)
-    proposte = ripara.carica_proposte(tsv)
-
-    with psycopg.connect(DSN, autocommit=True) as con:
-        con.execute("""
-            DROP TABLE IF EXISTS company_claims, company_domains, ats_jobs, ats_companies, ats_platforms CASCADE;
-            CREATE TABLE ats_platforms (id TEXT PRIMARY KEY, name TEXT NOT NULL, api_type TEXT NOT NULL);
-            INSERT INTO ats_platforms VALUES ('smartrecruiters', 'SR', 'json_get')
-              ON CONFLICT DO NOTHING;
-            CREATE TABLE ats_companies (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                platform_id TEXT NOT NULL, slug TEXT NOT NULL, company_name TEXT,
-                company_name_source TEXT, site_domain TEXT, site_domain_source TEXT,
-                UNIQUE (platform_id, slug)
-            );
-            CREATE TABLE company_claims (
-                claim_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                entity_key TEXT NOT NULL, attribute TEXT NOT NULL, value_text TEXT,
-                source TEXT NOT NULL, source_record_id TEXT, status TEXT NOT NULL DEFAULT 'active'
-            );
-            CREATE TABLE company_domains (
-                domain TEXT PRIMARY KEY, company_name TEXT
-            );
-        """)
-        for p in proposte:
-            con.execute("INSERT INTO ats_platforms VALUES (%s, %s, 'json_get') ON CONFLICT DO NOTHING",
-                        (p["piattaforma"], p["piattaforma"]))
-            cid = con.execute(
-                "INSERT INTO ats_companies (platform_id, slug, company_name, company_name_source,"
-                " site_domain, site_domain_source) VALUES (%s, %s, %s, 'test', %s, 'test')"
-                " ON CONFLICT (platform_id, slug) DO UPDATE SET company_name=EXCLUDED.company_name"
-                " RETURNING id",
-                (p["piattaforma"], p["tenant"], p["nome_attuale"], p["dominio_attuale"]),
-            ).fetchone()[0]
-            if p["nome_attuale"]:
-                con.execute(
-                    "INSERT INTO company_claims (entity_key, attribute, value_text, source,"
-                    " source_record_id) VALUES (%s, 'trade_name', %s, 'ats', %s)",
-                    (f"domain:{p['dominio_attuale'] or 'x'}", p["nome_attuale"], str(cid)))
-            if p["dominio_attuale"]:
-                con.execute(
-                    "INSERT INTO company_domains (domain, company_name) VALUES (%s, %s)"
-                    " ON CONFLICT (domain) DO NOTHING",
-                    (p["dominio_attuale"], p["nome_attuale"]))
-        con.execute("INSERT INTO ats_companies (platform_id, slug, company_name)"
-                    " VALUES ('smartrecruiters', 'estraneo', 'Estraneo SRL')")
-        hash_prima = _sha_tabelle(con)
-
-    env = {**os.environ, "ATS_DATABASE_URL": DSN, "PYTHONPATH": str(ROOT / "src")}
-    dry = subprocess.run(
-        [sys.executable, str(script), "--proposte", tsv, "--dry-run"],
-        env=env, capture_output=True, text=True, check=True)
-    esito_dry = json.loads(dry.stdout)
-    assert esito_dry["risultato"] == {"dry_run": True, "scritture_db": 0}
-
-    backup = tmp_path / "backup.jsonl"
-    app = subprocess.run(
-        [sys.executable, str(script), "--proposte", tsv, "--applica", "--conferma",
-         "--backup-file", str(backup)],
-        env=env, capture_output=True, text=True, check=True)
-    esito_app = json.loads(app.stdout)
-    with psycopg.connect(DSN) as con:
-        hash_dopo = _sha_tabelle(con)
-        con.rollback()
-    assert esito_app["risultato"]["aggiornate"] > 0
-    assert hash_dopo != hash_prima
-    assert esito_app["saltate_needs_manual_decision"] >= 0
-
-    ann_dry = subprocess.run(
-        [sys.executable, str(script), "--annulla", "--backup-file", str(backup)],
-        env=env, capture_output=True, text=True, check=True)
-    assert json.loads(ann_dry.stdout)["dry_run"] is True
-    with psycopg.connect(DSN) as con:
-        assert _sha_tabelle(con) == hash_dopo
-        con.rollback()
-
-    ann = subprocess.run(
-        [sys.executable, str(script), "--annulla", "--backup-file", str(backup), "--conferma"],
-        env=env, capture_output=True, text=True, check=True)
-    esito_ann = json.loads(ann.stdout)
-    assert esito_ann["saltate_per_modifiche_successive"] == 0
-    with psycopg.connect(DSN) as con:
-        hash_finale = _sha_tabelle(con)
-        con.rollback()
-    assert hash_finale == hash_prima
-
-    out = os.environ.get("NOMI_PROVA_PG_OUT")
-    if out:
-        Path(out).write_text(json.dumps({
-            "sha256_prima": hash_prima, "sha256_dopo_applica": hash_dopo,
-            "sha256_dopo_annulla": hash_finale, "dry_run": esito_dry,
-            "applica": esito_app, "annulla": esito_ann,
-        }, ensure_ascii=False, indent=1))

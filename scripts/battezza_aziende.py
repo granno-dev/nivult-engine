@@ -53,7 +53,8 @@ def main() -> int:
         with c.cursor() as cur:
             cur.executemany(
                 "UPDATE ats_companies SET company_name = %s, company_name_source = 'dichiarato' "
-                "WHERE id = %s AND (company_name IS NULL OR company_name = '')",
+                "WHERE id = %s AND (company_name IS NULL OR company_name = '') "
+                "AND NOT starts_with(coalesce(company_name_source, ''), 'ripara:')",
                 [(n.strip(), i) for i, n in righe])
         print(f"scritti {len(righe):,} nomi (fonte: dichiarato)")
         resta = c.execute("""
