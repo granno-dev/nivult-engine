@@ -27,7 +27,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from nivult.config import database_url, load_dotenv, safe_dsn
-from nivult.config import VERSIONE_TERMINI, default_delivery_channels, product_name
+from nivult.config import default_delivery_channels, product_name, versione_termini
 
 # Finestra di vita del magic link. Corta di proposito: è un rinvio da email,
 # non un oggetto che viaggia in tasca per giorni.
@@ -69,7 +69,7 @@ def _utente_o_nuovo(cur, email: str, locale: str | None = None) -> str | None:
         "  terms_version) VALUES "
         "(%s, 'basic', 'trialing', %s, 'weekly', 1, 'UTC', %s, now(), %s) "
         "RETURNING id::text",
-        (email, default_delivery_channels(), locale or "en", VERSIONE_TERMINI))
+        (email, default_delivery_channels(), locale or "en", versione_termini()))
     return cur.fetchone()[0]
 
 

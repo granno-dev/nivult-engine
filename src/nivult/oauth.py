@@ -36,7 +36,7 @@ import httpx
 import logging
 import psycopg
 
-from nivult.config import VERSIONE_TERMINI, default_delivery_channels
+from nivult.config import default_delivery_channels, versione_termini
 
 log = logging.getLogger("nivult.oauth")
 
@@ -530,7 +530,7 @@ def _collega_o_crea(cur, provider: str, subject: str,
             "  terms_version) VALUES "
             "(%s, 'basic', 'trialing', %s, 'weekly', 1, 'UTC', now(), %s) "
             "RETURNING id::text",
-            (email, default_delivery_channels(), VERSIONE_TERMINI))
+            (email, default_delivery_channels(), versione_termini()))
         uid = cur.fetchone()[0]
         if email_fidata:
             cur.execute("UPDATE users SET email_verified_at = now() WHERE id = %s", (uid,))
