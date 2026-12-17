@@ -54,25 +54,24 @@ def _norm(s: str) -> str:
 
 def _combacia(nome: str, candidati: list[str],
               stretto: bool = False) -> bool:
-    """stretto=True: solo uguaglianza del nocciolo. Serve dove si
-    confronta contro un INDICE grande (EDGAR: 10k quotate) — con la
-    sottostringa «Levertest» si prendeva il settore di «Lever» e
-    «Redolentech» finiva in agricoltura. Meglio nessun match che uno
-    inventato."""
+    """SOLO uguaglianza esatta del nocciolo normalizzato (17/12/2026).
+    La sottostringa bidirezionale pubblicava numeri di registro sbagliati:
+    nel campione UK/FR letto a mano l'11% dei numeri erano falsi
+    (Vitality->agenzia staffing, Marsh McLennan->ditta IT 2023,
+    Vinci->studio legale): «core in cn» li accettava tutti. Da oggi
+    «VITALITY STAFFING LIMITED» NON combacia con «Vitality»: il numero
+    entra solo col nome esatto piu' una prova indipendente gestita dai
+    percorsi stock (staging UK/FR) o dall'adattatore (ex-ragione sociale,
+    sede gia' nota). Il parametro `stretto` resta solo per compatibilita'
+    delle chiamate: stretto e' l'unico comportamento rimasto."""
+    del stretto  # 17/12/2026: la soglia morbida e' stata rimossa
     core = _norm(re.sub(r"^(careers?|jobs)\s+", "", nome,
                         flags=re.I))
     if len(core) < 4:
         return False
     for cand in candidati:
         cn = _norm(cand or "")
-        if not cn:
-            continue
-        if cn == core:
-            return True
-        # «Cognome, Nome» (persone fisiche KBO/SIRENE): mai match per
-        # sottostringa — «Vanroey-Noël, Julie» agganciava «vanroey.be».
-        if (not stretto and "," not in nome and "," not in cand
-                and (core in cn or cn in core)):
+        if cn and cn == core:
             return True
     return False
 
@@ -639,13 +638,13 @@ def _jsonp(t: str):
 
 
 def _prefisso(nome: str, candidato: str) -> bool:
-    """Il nocciolo e' il nome, o il suo inizio. «Qantas» ha come primo
-    candidato PAC CONSTRUCTIONS PTY LTD, titolare di QANTAS come business
-    name; «The Trustee for WESTPAC BUCKLAND FUND» contiene Westpac ma
-    non e' Westpac. «QANTAS LIMITED» e «WESTPAC BANKING CORPORATION»
-    passano, i due sopra no."""
+    """SOLO uguaglianza esatta del nocciolo (17/12/2026): anche l'inizio
+    nome accettava «MARSH MCLENNAN LTD» per «Marsh». «QANTAS LIMITED»
+    normalizzato e' «qantas»: l'uguaglianza del nocciolo basta, il
+    business name di un titolare terzo («PAC CONSTRUCTIONS PTY LTD»)
+    non passa piu' nemmeno se inizia col nome."""
     core, cn = _norm(nome), _norm(candidato or "")
-    return len(core) >= 4 and (cn == core or cn.startswith(core + " "))
+    return len(core) >= 4 and cn == core
 
 
 def _au(cli: httpx.Client, nome: str):
