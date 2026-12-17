@@ -609,23 +609,98 @@ def _valore_geo_coerente(resolver: GeoNamesResolver, country: str | None,
                                  st_row=st_row)[0] == ESITO_COERENTE
 
 
+_RE_PEZZI_LOC = re.compile(r"[,/|;:()]+|\s*[\u2013\u2014]\s*|(?:\s+-\s*|\s*-\s+)")
+_SEGNAPOSTO_LOC = frozenset({
+    "n a", "na", "n/a", "various", "multiple locations", "multiple location",
+    "multiple", "remote", "hybrid", "any", "field", "tbd", "*", "anywhere"})
+_RE_DIPARTIMENTO_FR = re.compile(r"^(?:0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-8])$")
+_METRO_FINALE = re.compile(r"(?i)\s+(?:metro|metropolitan area|area)$")
+
+
 def nome_solo_del_vecchio(resolver, location: str | None, vecchio: str | None) -> str | None:
-    """Giro 6 (C): la localita' e' UN nome solo (un segmento, niente sigla di
-    stato) che esiste come citta' o suddivisione anche nel paese VECCHIO.
-    Senza paese nel feed non e' prova: «Columbia» US->CO, «Odessa» US->UA,
-    «Freiburg» DE->CH, «Normandie» FR->NC. Ritorna il nome o None."""
+    """Giro 6/7 (C): la localita' INTERA, tolti i segnaposto (N/A, Various,
+    Multiple Locations, Remote, Hybrid, Any, Field, TBD, *), e' UN nome solo
+    che esiste come citta' o suddivisione anche nel paese VECCHIO (o, se sigla di
+    due lettere, e' uno stato USA). Senza paese nel feed non e' prova:
+    «Columbia» US->CO, «Various, VA» US->VA, «Remote - KY» GB->KY.
+    NON e' nome solo (None): dipartimento francese valido col nome («29 - Brest»,
+    «974 - Saint-Denis»), CAP piu' nome («79108 Freiburg»), sigla piu' CAP o
+    codice («SG, 048583», «75, FR»), piu' pezzi veri («G, EC»). «606 - Douglas»
+    non e' un dipartimento: il numero cade e resta un nome solo."""
     if resolver is None or not location or not vecchio:
         return None
-    segmenti = GeoNamesResolver._segmenti(str(location))
-    if len(segmenti) != 1:
+    resto: list[str] = []
+    testo = re.sub(r"(?i)\bn\s*/\s*a\b", " ", str(location))
+    for pezzo in _RE_PEZZI_LOC.split(testo):
+        pezzo = pezzo.strip(" \t-")
+        if not pezzo or _chiave(pezzo) in _SEGNAPOSTO_LOC or pezzo == "*":
+            continue
+        if pezzo.isdigit():
+            if _RE_DIPARTIMENTO_FR.match(pezzo) or len(pezzo) >= 4:
+                return None  # dipartimento valido o CAP/codice
+            continue  # numero che non prova niente («606»)
+        if re.search(r"\d", pezzo):
+            return None  # CAP piu' nome, civico, codice misto
+        resto.append(pezzo)
+    if len(resto) != 1:
         return None
-    nome = segmenti[0].strip()
-    if (not nome or _RE_PAREN_SIGLA.match(nome) or _RE_CODA_SIGLA.match(nome)
-            or re.search(r"\d|,| - ", nome)):
+    nome = resto[0]
+    if _RE_PAREN_SIGLA.match(nome) or _RE_CODA_SIGLA.match(nome):
         return None
-    if resolver._citta(nome, vecchio, None) is not None or resolver._stati(nome, vecchio):
-        return nome
+    if re.fullmatch(r"[A-Z]{2}", nome) and resolver._stati(nome, "US"):
+        return nome  # sigla da sola che e' anche uno stato USA: non prova un paese
+    base = _METRO_FINALE.sub("", nome).strip() or nome
+    for cand in dict.fromkeys((nome, base)):
+        if resolver._citta(cand, vecchio, None) is not None or resolver._stati(cand, vecchio):
+            return nome
     return None
+
+
+# Territori e micro-stati che la localita' puo' evocare per omonimia di una
+# citta' («Southampton» BM, «Warwick» BM, «Marshall Way» MH): senza paese nel
+# feed servono prova del nome o sigla in coda con una citta' del territorio.
+_TERRITORI_PICCOLI = frozenset({
+    "BM", "MH", "VI", "VG", "GG", "JE", "IM", "MC", "KY", "AI", "AS", "GU", "MP",
+    "FM", "PW", "TC", "MS", "SH", "FK", "GI", "FO", "LI", "SM", "VA", "AD", "NF",
+    "TK", "MQ", "GP", "RE", "YT", "GF", "PM", "WF", "PF", "NC", "BL", "MF", "SX",
+    "CW", "AW", "BZ", "JM", "VC", "ST", "NU", "CK", "NR", "TV", "KI", "PN"})
+
+
+_NOMI_TERRITORIO = {
+    "VI": ("us virgin islands", "u s virgin islands", "united states virgin islands",
+           "virgin islands", "usvi"),
+    "VG": ("british virgin islands", "bvi"),
+    "MH": ("marshall islands",), "GG": ("guernsey",), "JE": ("jersey",),
+    "BM": ("bermuda",), "MC": ("monaco",), "KY": ("cayman islands", "grand cayman"),
+}
+
+
+def territorio_provato(resolver, location: str | None, nuovo: str | None) -> bool:
+    """Giro 7 (punto 2): per un territorio piccolo dedotto dalla sola localita'
+    (R1-R4, nessun paese nel feed) la stringa deve NOMINARE il territorio
+    («Charlotte Amalie, US Virgin Islands», «St Martins, Guernsey») oppure
+    portarne la sigla in coda insieme a una sua citta' («Cruz Bay, VI»,
+    «St Peter Port, GG, GY1 1HB»). Altri paesi: sempre True."""
+    if nuovo not in _TERRITORI_PICCOLI:
+        return True
+    if resolver is None or not location:
+        return False
+    chiave_loc = " " + _chiave(str(location)) + " "
+    if any(f" {n} " in chiave_loc for n in _NOMI_TERRITORIO.get(nuovo, ())):
+        return True
+    segmenti = GeoNamesResolver._segmenti(str(location))
+    for seg in segmenti:
+        p = resolver._paese(seg)
+        if p is not None and p["country"] == nuovo and len(seg) > 2:
+            return True
+    for coda in (re.findall(r"[A-Za-z][A-Za-z .'\-]{2,}", str(location))):
+        c = coda.strip()
+        p = resolver._paese(c) if len(c.split()) <= 4 else None
+        if p is not None and p["country"] == nuovo and len(c) > 2:
+            return True
+    if len(segmenti) >= 2 and segmenti[-1] == nuovo:
+        return any(resolver._citta(seg, nuovo, None) is not None for seg in segmenti[:-1])
+    return False
 
 
 def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
@@ -687,6 +762,13 @@ def valuta_fascia_a(riga: dict, versione_snapshot: str | None,
             esplicito, _motivo_esplicito = resolver.prova_esplicita(loc)
         if esplicito:
             regola = "R1_R2_R3_R4_localita_esplicita"
+            if not territorio_provato(resolver, loc, nuovo_c):
+                if contatori is not None:
+                    contatori["saltate_territorio_non_provato"] += 1
+                if _registro is not None:
+                    _registro.setdefault("territorio", Counter())[
+                        (loc, vecchio_db, nuovo_c, "location", "territorio non provato")] += 1
+                return None
             nome_solo = nome_solo_del_vecchio(resolver, loc, vecchio_db)
             if nome_solo is not None:
                 if contatori is not None:
@@ -1108,6 +1190,36 @@ def riga_salvataggio(esito: dict, location: str | None,
     }
 
 
+def _conta_riga(esito: dict, st: Counter, paesi_da: Counter, paesi_a: Counter,
+                regole: Counter, coppie: Counter, ripristina_marcatori: bool) -> None:
+    """Contatori di una riga PREPARATA: si chiamano solo sulle righe davvero
+    scritte (conferma) o da scrivere (dry-run), mai sulle saltate."""
+    if esito["prev_country"] not in SOSPETTE_44:
+        st["fuori_44_sospetti"] += 1
+    if esito["prev_state"] is not None and esito["new_state"] == esito["prev_state"]:
+        st["regioni_conservate"] += 1
+    if esito["prev_city"] is not None and esito["new_city"] == esito["prev_city"]:
+        st["citta_conservate"] += 1
+    if not esito["fascia_a_piena"]:
+        st["fascia_a_solo_stato_singolo"] += 1
+    paesi_da[esito["prev_country"]] += 1
+    paesi_a[esito["new_country"]] += 1
+    regole[esito["regola"]] += 1
+    coppie[(esito["prev_country"], esito["new_country"])] += 1
+    if esito["new_country"] is None:
+        st["a_non_risolto"] += 1
+    if esito["prev_detail_exists"] and (
+            esito["prev_state"] != esito["new_state"]
+            or esito["prev_latitude"] != esito["new_latitude"]
+            or esito["prev_longitude"] != esito["new_longitude"]
+            or esito["prev_geo_da"] != esito["new_geo_da"]):
+        st["dettagli_da_aggiornare"] += 1
+    if ripristina_marcatori and (
+            esito["prev_profiled_at"] is not None
+            or esito["prev_tec_v1_at"] is not None):
+        st["marcatori_da_ripristinare"] += 1
+
+
 def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
            annulla: bool = False, pausa_ms: int = 100, finestra: str = "08:00-22:30",
            cursore: str = CURSORE_DEFAULT, limite: int | None = None,
@@ -1270,30 +1382,6 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             riga_salvataggio(esito, riga.get("location"),
                                              rc_r, rs_r),
                             ensure_ascii=False, default=str) + "\n")
-                    if esito["prev_country"] not in SOSPETTE_44:
-                        st["fuori_44_sospetti"] += 1
-                    if esito["prev_state"] is not None and esito["new_state"] == esito["prev_state"]:
-                        st["regioni_conservate"] += 1
-                    if esito["prev_city"] is not None and esito["new_city"] == esito["prev_city"]:
-                        st["citta_conservate"] += 1
-                    if not esito["fascia_a_piena"]:
-                        st["fascia_a_solo_stato_singolo"] += 1
-                    paesi_da[esito["prev_country"]] += 1
-                    paesi_a[esito["new_country"]] += 1
-                    regole[esito["regola"]] += 1
-                    coppie[(esito["prev_country"], esito["new_country"])] += 1
-                    if esito["new_country"] is None:
-                        st["a_non_risolto"] += 1
-                    if esito["prev_detail_exists"] and (
-                            esito["prev_state"] != esito["new_state"]
-                            or esito["prev_latitude"] != esito["new_latitude"]
-                            or esito["prev_longitude"] != esito["new_longitude"]
-                            or esito["prev_geo_da"] != esito["new_geo_da"]):
-                        st["dettagli_da_aggiornare"] += 1
-                    if ripristina_marcatori and (
-                            esito["prev_profiled_at"] is not None
-                            or esito["prev_tec_v1_at"] is not None):
-                        st["marcatori_da_ripristinare"] += 1
                     preparati.append(esito)
 
             if preparati and conferma:
@@ -1302,6 +1390,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                     raise SystemExit(f"Job partito durante la riparazione: stop: {bloccanti}")
                 ids = [p["job_id"] for p in preparati]
                 for tentativo in range(5):
+                    st_t: Counter = Counter()
                     try:
                         with conn.transaction():
                             # Giro 6: niente attesa fsync a commit di lotto
@@ -1312,9 +1401,10 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
                             sbloccate = {str(r[0]) for r in conn.execute(
                                 SQL_LOCK_LOTTO, (ids,)).fetchall()}
                             scrivibili = [p for p in preparati if p["job_id"] in sbloccate]
-                            st["saltate_lock"] += len(preparati) - len(scrivibili)
+                            st_t["saltate_lock"] += len(preparati) - len(scrivibili)
                             scritte = [p for p in scrivibili if scrivi_riga(
-                                conn, p, st, ripristina_marcatori=ripristina_marcatori)]
+                                conn, p, st_t, ripristina_marcatori=ripristina_marcatori)]
+                        st.update(st_t)  # solo dopo il commit: un retry non riconta
                         break
                     except psycopg.errors.DeadlockDetected:
                         time.sleep(1 + 2 * tentativo)
@@ -1323,6 +1413,9 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             if conferma:
                 # contatori solo sulle righe davvero scritte (giro 6)
                 preparati = scritte if preparati else []
+            for esito in preparati:
+                _conta_riga(esito, st, paesi_da, paesi_a, regole, coppie,
+                            ripristina_marcatori)
             st["riparate" if conferma else "da_riparare"] += len(preparati)
             job_ids_cambiati.extend(p["job_id"] for p in preparati)
             if conferma:

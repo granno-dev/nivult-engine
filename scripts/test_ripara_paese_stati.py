@@ -957,6 +957,12 @@ def test_g8_giro_vero_valuta_update_audit_annulla(nome, kw, paese, monkeypatch):
             prima = (c.execute(q_job).fetchone(), c.execute(q_det).fetchone())
             riga = _riga_g8(id=jid, detail_job_id=jid, **kw)
             p = ripara_mod.valuta_fascia_a(riga, None)
+            if nome == "victoria-ca":
+                # giro 7: «Victoria» e' regione AU e CA: dubbia, l'offerta esce
+                # e il DB resta identico
+                assert p is None
+                assert (c.execute(q_job).fetchone(), c.execute(q_det).fetchone()) == prima
+                return
             assert p is not None and p["new_country"] == paese, nome
             p = {**p, "batch_id": str(__import__("uuid").uuid4())}
             assert c.execute(ripara_mod.SQL_UPDATE_JOB, p).rowcount == 1
@@ -969,7 +975,7 @@ def test_g8_giro_vero_valuta_update_audit_annulla(nome, kw, paese, monkeypatch):
                 "SELECT new_city, new_state FROM ats_jobs_geo_repair_audit").fetchone()
             assert (db_city, db_state) == (p["new_city"], p["new_state"]) == (a_city, a_state)
             esiti = {"toledo-michigan": (None, "Michigan"), "london": (None, "London"),
-                     "tokyo": (None, "東京"), "ohio-fr": (None, None), "victoria-ca": (None, None)}
+                     "tokyo": (None, "東京"), "ohio-fr": (None, None)}
             if nome in esiti:
                 assert (db_city, db_state) == esiti[nome], nome
             st = Counter()
@@ -1013,7 +1019,7 @@ def test_g8_annulla_non_marca_se_non_ripristina(monkeypatch):
 # --- Giro 6 ------------------------------------------------------------------
 @pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
 @pytest.mark.parametrize("campo,valore,vecchio,nuovo,attesi", [
-    ("state", "CT", "IT", "US", {"coerente"}),
+    ("state", "CT", "IT", "US", {"dubbio"}),
     ("state", "Catania (CT)", "US", "IT", {"coerente", "dubbio"}),
     ("state", "Hartford, CT", None, "US", {"coerente", "dubbio"}),
     ("city", "Ste-Julie", "US", "CA", {"coerente", "dubbio"}),
@@ -1049,13 +1055,61 @@ def test_giro6_classifica_nel_dubbio_mai_tolto(campo, valore, vecchio, nuovo, at
     ("Pfäffikon SZ", "SZ", None), ("La Châtre", "LA", None),
     ("Columbia, SC", "US", None),
     ("29 - Brest", "BY", None), ("SG, 048583", "CH", None),
+    ("64 - Bayonne", "FR", None), ("974 - Saint-Denis", "FR", None),
+    ("978 - Saint-Martin", "FR", None), ("47550 BOE", "FR", None),
+    ("79108 Freiburg", "DE", None), ("48149 Münster", "DE", None),
+    ("FR, 31560", "FR", None), ("DE, 18198", "DE", None),
+    ("75, FR", "FR", None), ("G, EC", "GB", None),
+    ("Various, VA", "US", "VA"), ("Various, CO", "US", "CO"),
+    ("Various, Georgia", "US", "Georgia"), ("N/A, WA", "US", "WA"),
+    ("N/A, IN", "US", "IN"), ("Hybrid, VA", "US", "VA"),
+    ("Remote - KY", "GB", "KY"), ("NC- Remote", "US", "NC"),
+    ("Multiple Locations - Portland Metro", "US", "Portland Metro"),
+    ("606 - Douglas", "US", "Douglas"),
+    ("Ontario", "CA", "Ontario"), ("South Holland", "NL", "South Holland"),
+    ("Lombardia", "IT", "Lombardia"),
 ])
+
 def test_giro6_nome_solo_del_vecchio(loc, vecchio, atteso):
     configura_snapshot(SNAPSHOT_REALE)
     try:
         assert ripara_mod.nome_solo_del_vecchio(resolver_globale(), loc, vecchio) == atteso
     finally:
         configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("loc,nuovo,atteso", [
+    ("1100 Marshall Way, Laboratory - Hospital", "MH", False),
+    ("Southampton, Southampton", "BM", False),
+    ("Saltisford Office Park, Ansell Way, Warwick, England", "BM", False),
+    ("St Peter Port, GG, GY1 1HB", "GG", True), ("St. Croix, VI", "VI", True),
+    ("Cruz Bay, VI", "VI", True), ("Charlotte Amalie, US Virgin Islands", "VI", True),
+    ("Scrub Island, British Virgin Islands", "VG", True), ("Montecarlo, MC", "MC", True),
+    ("St Martins, Guernsey", "GG", True), ("Paris, France", "FR", True),
+])
+def test_giro7_territorio_provato(loc, nuovo, atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        assert ripara_mod.territorio_provato(resolver_globale(), loc, nuovo) is atteso
+    finally:
+        configura_snapshot(None)
+
+
+def test_giro7_contatori_lotto_solo_scritte_e_retry_senza_doppio_conteggio():
+    """_conta_riga e' l'unico punto che alimenta paesi_da/coppie/regole: si
+    chiama sulle righe scritte; scrivi_riga conta le saltate su un Counter
+    locale che il chiamante fonde solo dopo il commit."""
+    import inspect
+    src = inspect.getsource(ripara_mod.ripara)
+    assert "st.update(st_t)" in src and "_conta_riga(" in src
+    assert "paesi_da[" not in src and "coppie[" not in src and "regole[" not in src
+    st, da, a, reg, cp = Counter(), Counter(), Counter(), Counter(), Counter()
+    es = {"prev_country": "US", "new_country": "GB", "regola": "R1", "prev_state": None,
+          "new_state": None, "prev_city": None, "new_city": None, "fascia_a_piena": True,
+          "prev_detail_exists": False, "prev_profiled_at": None, "prev_tec_v1_at": None}
+    ripara_mod._conta_riga(es, st, da, a, reg, cp, False)
+    assert da["US"] == 1 and cp[("US", "GB")] == 1 and reg["R1"] == 1
 
 
 def test_giro6_no_conserva_coerenti_vietato_con_conferma():
