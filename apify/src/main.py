@@ -69,9 +69,12 @@ async def main() -> None:
         filters = {k: v for k, v in inp.items()
                    if k in allowed and v not in (None, "")}
         # `dal` copre `posted_after` solo quando questo non e' valorizzato
-        # in modo esplicito (non ha default nello schema)
+        # in modo esplicito (non ha default nello schema). Il filtro data
+        # vale solo per le offerte: in modalita' companies `dal`/
+        # `posted_after` restano fuori da `filters`, quindi fuori dalla
+        # richiesta e dal SUMMARY.
         dal, _ = valore_input(inp, "posted_after")
-        if dal:
+        if dal and "posted_after" in allowed:
             filters["posted_after"] = dal
         # le nicchie dello store (un Actor per ATS/tecnologia): lo STESSO
         # codice con un filtro preimpostato via env. Il filtro dell'utente

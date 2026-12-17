@@ -214,20 +214,41 @@ def test_actor_schemas_declare_english_keys_only(actor_dir):
 def test_deprecated_italian_keys_still_drive_type_limit_and_date(monkeypatch, actor_dir):
     actor, client = run_actor(
         monkeypatch, actor_dir,
-        {"tipo": "companies", "limite": 2, "dal": "2026-11-01"}, {})
+        {"tipo": "jobs", "limite": 2, "dal": "2026-11-01"}, {})
     assert len(actor.rows) == 2
-    assert actor.summary["type"] == "companies"
+    assert actor.summary["type"] == "jobs"
     url, params, _ = client.calls[0]
-    assert url.endswith("/v1/companies")
+    assert url.endswith("/v1/jobs")
     assert params["posted_after"] == "2026-11-01"
     assert params["limit"] == 2
+    assert actor.summary["filters"]["posted_after"] == "2026-11-01"
     legacy = actor.values["RIEPILOGO"]
-    assert legacy["righe"] == 2 and legacy["tipo"] == "companies"
+    assert legacy["righe"] == 2 and legacy["tipo"] == "jobs"
     assert legacy["filtri"] == actor.summary["filters"]
     assert "deprecation" in legacy
     warnings = " ".join(actor.log.warnings)
     for old, new in (("tipo", "type"), ("limite", "limit"), ("dal", "posted_after")):
         assert f"'{old}' is deprecated, use '{new}' instead" in warnings
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_date_filter_never_reaches_companies_request_or_summary(monkeypatch, actor_dir):
+    # In modalita' companies il vecchio `dal` e il nuovo `posted_after` non
+    # finiscono in `filters`: ne' nella richiesta ne' nel SUMMARY/RIEPILOGO.
+    for chiavi in ({"dal": "2026-11-01"},
+                   {"posted_after": "2026-12-01"},
+                   {"tipo": "companies", "dal": "2026-11-01",
+                    "posted_after": "2026-12-01"}):
+        actor, client = run_actor(
+            monkeypatch, actor_dir, {**chiavi, "type": "companies", "limit": 2}, {})
+        url, params, _ = client.calls[0]
+        assert url.endswith("/v1/companies")
+        assert "posted_after" not in params
+        assert actor.summary["type"] == "companies"
+        assert actor.summary["filters"] == {}
+        legacy = actor.values["RIEPILOGO"]
+        assert legacy["filtri"] == {}
+        assert "posted_after" not in legacy["filtri"]
 
 
 @pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
@@ -240,7 +261,10 @@ def test_explicit_new_keys_win_over_deprecated_italian_keys(monkeypatch, actor_d
     assert actor.summary["rows"] == 3
     url, params, _ = client.calls[0]
     assert url.endswith("/v1/companies")
-    assert params["posted_after"] == "2026-12-01"
+    # il filtro data vale solo per le offerte: esplicito ma in modalita'
+    # companies non raggiunge ne' la richiesta ne' il SUMMARY
+    assert "posted_after" not in params
+    assert actor.summary["filters"] == {}
     assert params["limit"] == 3
     warnings = " ".join(actor.log.warnings)
     for old in ("tipo", "limite", "dal"):
@@ -297,6 +321,21 @@ def test_empty_deprecated_dal_yields_to_explicit_new_key_and_back(monkeypatch, a
         {"dal": "", "posted_after": "2026-12-01", "limit": 1}, {})
     _, params, _ = client.calls[0]
     assert params["posted_after"] == "2026-12-01"
+
+
+@pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
+def test_explicit_posted_after_beats_deprecated_dal_in_jobs_mode(monkeypatch, actor_dir):
+    # In modalita' jobs il nome nuovo esplicito vince sul vecchio e il
+    # valore scelto arriva alla richiesta e al SUMMARY
+    actor, client = run_actor(
+        monkeypatch, actor_dir,
+        {"type": "jobs", "dal": "2026-10-01", "posted_after": "2026-12-01",
+         "limit": 1}, {})
+    _, params, _ = client.calls[0]
+    assert params["posted_after"] == "2026-12-01"
+    assert actor.summary["filters"]["posted_after"] == "2026-12-01"
+    warnings = " ".join(actor.log.warnings)
+    assert "'dal' is deprecated and was ignored" in warnings
 
 
 @pytest.mark.parametrize("actor_dir", ACTOR_DIRS, ids=lambda p: p.name)
