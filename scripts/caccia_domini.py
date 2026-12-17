@@ -38,7 +38,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import psycopg
 
-from nivult.domain_guard import normalize_company_domain
+from nivult.domain_guard import inspect_domain, normalize_company_domain
 
 SEARX = os.environ.get("SEARX_URL", "http://100.119.200.7:8899/search")
 MOTORI_SEARX = os.environ.get("MOTORI_SEARX", "google,yahoo")
@@ -159,26 +159,38 @@ def dominio_di(u: str) -> str:
     except Exception:
         return ""
 
-def impronta_ats(platform: str, slug: str) -> re.Pattern:
-    """Come apparirebbe, dentro una pagina, un rimando al NOSTRO tenant."""
+def impronta_ats(platform: str, slug: str) -> re.Pattern | None:
+    """Come apparirebbe, dentro una pagina, un rimando al NOSTRO tenant.
+
+    Ritorna il pattern URL-specifico del tenant (host+slug o careersite
+    esatta) per le piattaforme in tabella, None per le altre. NON esiste
+    piu' il fallback generico `\\b{slug}\\b`: lo slug letto in un testo
+    qualsiasi della pagina non e' una prova (tenant workday «best» accettato
+    da chiunque scrivesse «the best place to work», audit domini 16/12/2026) —
+    il giudice cerca l'URL del tenant fra gli URL dichiarati della pagina.
+    Lo slug e' sempre con i CONFINI dell'alfabeto slug [a-z0-9-]: «acme»
+    non prova il tenant «acme2» ne' «xacme» (audit domini 17/12/2026)."""
     s = re.escape(slug)
-    return re.compile({
-        "workday":         rf"{s}\.wd\d*\.myworkdayjobs|myworkdayjobs\.com/[^\"'\s]*{s}",
-        "greenhouse":      rf"greenhouse\.io/{s}\b",
-        "lever":           rf"lever\.co/{s}\b",
-        "smartrecruiters": rf"smartrecruiters\.com/{s}\b",
-        "personio":        rf"{s}\.jobs\.personio",
-        "ashby":           rf"ashbyhq\.com/{s}\b",
-        "workable":        rf"{s}\.workable\.com|apply\.workable\.com/{s}",
-        "teamtailor":      rf"{s}\.teamtailor\.com",
-        "recruitee":       rf"{s}\.recruitee\.com",
-        "hiringthing":     rf"{s}\.hiringthing\.com",
-        "jobscore":        rf"jobscore\.com/careers/{s}\b",
-        "join":            rf"join\.com/companies/{s}\b",
-        "hirehive":        rf"{s}\.hirehive\.com",
-        "catsone":         rf"{s}\.catsone\.com",
-        "freshteam":       rf"{s}\.freshteam\.com",
-    }.get(platform, rf"\b{s}\b"), re.I)
+    pre = r"(?<![a-z0-9-])"
+    post = r"(?![a-z0-9-])"
+    modello = {
+        "workday":         rf"{pre}{s}{post}\.wd\d*\.myworkdayjobs|myworkdayjobs\.com/[^\"'\s]*{pre}{s}{post}",
+        "greenhouse":      rf"greenhouse\.io/{pre}{s}{post}",
+        "lever":           rf"lever\.co/{pre}{s}{post}",
+        "smartrecruiters": rf"smartrecruiters\.com/{pre}{s}{post}",
+        "personio":        rf"{pre}{s}{post}\.jobs\.personio",
+        "ashby":           rf"ashbyhq\.com/{pre}{s}{post}",
+        "workable":        rf"{pre}{s}{post}\.workable\.com|apply\.workable\.com/{pre}{s}{post}",
+        "teamtailor":      rf"{pre}{s}{post}\.teamtailor\.com",
+        "recruitee":       rf"{pre}{s}{post}\.recruitee\.com",
+        "hiringthing":     rf"{pre}{s}{post}\.hiringthing\.com",
+        "jobscore":        rf"jobscore\.com/careers/{pre}{s}{post}",
+        "join":            rf"join\.com/companies/{pre}{s}{post}",
+        "hirehive":        rf"{pre}{s}{post}\.hirehive\.com",
+        "catsone":         rf"{pre}{s}{post}\.catsone\.com",
+        "freshteam":       rf"{pre}{s}{post}\.freshteam\.com",
+    }.get(platform)
+    return re.compile(modello, re.I) if modello else None
 
 
 
@@ -206,6 +218,21 @@ PREFISSI_CARRIERE = re.compile(
 def radice_sito(d: str) -> str:
     """Il dominio aziendale canonico da salvare, o una stringa vuota."""
     return normalize_company_domain(d) or ""
+
+
+def da_scartare(dom: str) -> bool:
+    """Candidato aggregatore/portale/staffing o comunque non-azienda: scartato
+    PRIMA della prova d'accettazione, qualunque cosa dica il giudice. Le liste
+    sono quelle di `nivult.domain_guard` (hosted ATS, job board, social,
+    directory) piu' NON_AZIENDA, la stessa combinazione gia' usata in
+    raccolta: qui il filtro arriva anche ai candidati delle fonti che non lo
+    applicano da sole (email-annuncio, nome-generato) e al momento
+    dell'accettazione, non solo della raccolta (audit domini 16/12/2026)."""
+    if not dom:
+        return True
+    if NON_AZIENDA.search(dom):
+        return True
+    return not inspect_domain(dom).ok
 
 
 def _etichette(d: str) -> list[str]:
@@ -298,9 +325,15 @@ class Cacciatore:
         self.cli = cli
 
     # --- IL GIUDICE ------------------------------------------------------------------
-    def verifica(self, dom: str, patt: re.Pattern, salti: int = 5) -> str | None:
-        """Quel sito rimanda al nostro tenant? Guarda la home, poi segue i link
-        che parlano di lavoro. Ritorna la pagina della prova, o None."""
+    _URL_DICHIARATI = re.compile(
+        r"(?:href|src)\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+
+    def verifica(self, dom: str, patt: re.Pattern | None, salti: int = 5) -> str | None:
+        """Quel sito rimanda al nostro tenant? La prova e' un URL della pagina
+        che punta all'URL specifico del tenant (impronta): non lo slug letto in
+        un testo qualsiasi. Guarda la home, poi segue i link che parlano di
+        lavoro. Ritorna la pagina della prova, o None. Senza impronta
+        (piattaforma fuori tabella) il livello 1 non puo' confermare."""
         try:
             r = self.cli.get(f"https://{dom}", timeout=10, follow_redirects=True)
         except Exception:
@@ -308,7 +341,8 @@ class Cacciatore:
         if r.status_code >= 400:
             return None
         html = r.text[:400000]
-        if patt.search(html):
+        if patt is not None \
+                and any(patt.search(u) for u in self._URL_DICHIARATI.findall(html)):
             return "/"
         base, visti = str(r.url), 0
         for m in re.finditer(r'<a[^>]+href=["\']([^"\'>\s]+)["\'][^>]*>(.{0,120}?)</a>', html, re.I | re.S):
@@ -325,7 +359,9 @@ class Cacciatore:
                 rr = self.cli.get(u, timeout=8, follow_redirects=True)
             except Exception:
                 continue
-            if rr.status_code < 400 and patt.search(rr.text[:400000]):
+            if rr.status_code < 400 and patt is not None and any(
+                    patt.search(w)
+                    for w in self._URL_DICHIARATI.findall(rr.text[:400000])):
                 return urlparse(u).path or "/"
         return None
 
@@ -346,6 +382,7 @@ class Cacciatore:
             # parcheggio o una home qualunque.
             arrivo = dominio_di(str(r.url))
             if (arrivo and not NON_AZIENDA.search(arrivo) and plat not in arrivo
+                    and inspect_domain(arrivo).ok
                     and plat in r.text[:300000].lower()):
                 self.redirect = arrivo
             fuori = []
@@ -489,6 +526,8 @@ class Cacciatore:
             if nome_fonte == "logo-ats" and getattr(self, "redirect", None):
                 return (cid, radice_sito(self.redirect), "bacheca-redirect", "redirect", 1)
             for dom in candidati:
+                if da_scartare(dom):
+                    continue
                 visti.append((nome_fonte, dom))
                 via = self.verifica(dom, patt)
                 if via:

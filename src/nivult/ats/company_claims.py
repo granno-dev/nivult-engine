@@ -5,6 +5,7 @@ import csv
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import tempfile
 from collections import Counter, defaultdict
@@ -989,6 +990,18 @@ def claims_from_registry(rows: Iterable[Mapping[str, Any]], snapshot: str | None
     return output
 
 
+FONTI_DOMINIO_DEBOLI = frozenset({"logo_domain", "brandfetch", "nome-generato"})
+
+# Interruttore ESPICITO, SPENTO di default: acceso, un dominio la cui unica
+# prova e' una fonte debole (logo_domain, brandfetch, nome-generato) NON
+# emette piu' il claim primary_domain. Brandfetch e' vietata come fonte
+# unica (peggior tasso di errore misurato, audit domini 16/12/2026, con gli
+# omonimi); logo_domain e nome-generato da soli non bastano. Cambia i
+# Golden: l'accensione e' una decisione successiva, dopo la misura — i
+# claim emessi oggi restano identici con l'interruttore spento.
+SOLO_FONTI_DOMINIO_FORTI = os.environ.get("SOLO_FONTI_DOMINIO_FORTI", "") == "1"
+
+
 def claims_from_ats(
     rows: Iterable[Mapping[str, Any]], snapshot: str | None = None,
     *, cancello: CancelloPdl | None = None,
@@ -1001,9 +1014,22 @@ def claims_from_ats(
         slug = str(row.get("slug") or company_id)
         raw_domain = row.get("site_domain") or row.get("logo_domain")
         d_key, evidence = _row_domain_key(row, raw_domain)
+        fonte_dom = str(row.get("site_domain_source") or "").strip()
+        # la provenienza del dominio viaggia nell'evidence di ogni claim:
+        # prima il claim 'ats' la portava solo nel valore, non nella
+        # giustificazione — impossibile pesare la fonte nel merge
+        evidence = {**evidence, "site_domain_source": fonte_dom or None}
+        dominio_da_solo_debole = (
+            not row.get("site_domain")              # prova: solo logo_domain
+            or fonte_dom in FONTI_DOMINIO_DEBOLI
+        )
         lei = normalize_lei(row.get("lei")) if row.get("lei") else None
         entity_key = (f"lei:{lei}" if lei else None) or d_key or f"tenant:{platform}:{slug}"
         domain = d_key.removeprefix("domain:") if d_key else None
+        # interruttore spento: identico a prima; acceso: le fonti deboli
+        # sole non bastano per primary_domain
+        if SOLO_FONTI_DOMINIO_FORTI and dominio_da_solo_debole:
+            domain = None
         common = {"entity_key": entity_key, "record_id": company_id,
                   "snapshot": snapshot, "status": "active", "evidence": evidence, "row": row}
         paese = row.get("country")
