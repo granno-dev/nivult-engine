@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 
@@ -47,18 +48,29 @@ TEXT:
 
 
 def _pagina(cli: httpx.Client, url: str) -> str | None:
-    """None = guasto di trasporto (rete o 5xx): non un esito, si riprova.
-    "" = risposta vera senza contenuto utile (404, non-HTML): esito."""
+    """None = guasto di trasporto (rete, 5xx, 403/429): non un esito, si
+    riprova. «Sito non letto» NON e' una negazione: non azzera nulla e non
+    marca il controllo. "" = risposta vera senza contenuto utile (404,
+    non-HTML): esito."""
     try:
         r = cli.get(url)
     except httpx.HTTPError:
         return None
-    if r.status_code >= 500:
+    if r.status_code >= 500 or r.status_code in (403, 429):
         return None
     if r.status_code != 200 or "html" not in r.headers.get(
             "content-type", "html"):
         return ""
     return r.text[:400_000]
+
+
+# Regola di casa «non cancellare in massa valori buoni»: l'identita' NEGATA
+# (pagina letta, nome assente) per una fonte diversa da pista-* lascia il
+# dominio gia' scritto e conta il caso in stats; azzerarlo su TUTTE le fonti
+# e' dietro questo interruttore ESPICITO, spento di default. Acceso cambia
+# valori gia' pubblicati nei Golden: si accende come decisione a parte, dopo
+# aver letto i contatori negata_* delle stats (audit domini 16/12/2026).
+AZZERA_DOMINIO_NEGATO = os.environ.get("SCHEDA_AZZERA_DOMINIO_NEGATO", "") == "1"
 
 
 # la descrizione che l'azienda scrive di se' nell'intestazione del sito:
@@ -158,17 +170,29 @@ def arricchisci(dsn: str, limite: int = 300) -> dict:
             # (Brandfetch su un omonimo) e dai logo_domain sporchi.
             if nome and _norm(nome) and len(_norm(nome)) >= 4 \
                     and _norm(nome) not in _norm(testo):
-                # una PISTA (dominio suggerito da terzi, es. fantastic) che
-                # fallisce la prova d'identita' non resta appesa: via, e
-                # il candidato si ricostruira' da fonte diretta (26/09)
-                if (fonte_dom or "").startswith("pista-"):
+                # Identita' NEGATA: la pagina si e' letta e il nome non c'e'.
+                # «Sito non letto» (errore, timeout, 403/429) non arriva mai
+                # qui: non e' una negazione e non azzera nulla.
+                fonte = fonte_dom or ""
+                if fonte.startswith("pista-") or AZZERA_DOMINIO_NEGATO:
+                    # una PISTA che fallisce la prova d'identita' non resta
+                    # appesa: via, e il candidato si ricostruira' da fonte
+                    # diretta (26/09). Le altre fonti si azzerano SOLO con
+                    # l'interruttore esplicito: spento, per la regola di
+                    # casa, i valori gia' scritti restano dove sono.
                     c.execute("UPDATE ats_companies SET site_domain = NULL, "
                               "site_domain_source = NULL, site_checked_at=now() "
                               "WHERE platform_id=%s AND slug=%s", (pid, slug))
-                    stats["pista_sbagliata"] = stats.get("pista_sbagliata", 0) + 1
+                    chiave = ("pista_sbagliata" if fonte.startswith("pista-")
+                              else "negata_azzerata")
+                    stats[chiave] = stats.get(chiave, 0) + 1
                 else:
+                    # interruttore spento: marcatore di controllo e conteggio
+                    # per fonte, cosi' si misura il raggio prima di accendere
                     c.execute("UPDATE ats_companies SET site_checked_at=now() "
                               "WHERE platform_id=%s AND slug=%s", (pid, slug))
+                    chiave = f"negata_{fonte or 'sconosciuta'}"
+                    stats[chiave] = stats.get(chiave, 0) + 1
                 continue
             stats["con_testo"] += 1
             dip = sett = prova = None
