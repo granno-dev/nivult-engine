@@ -385,7 +385,7 @@ def test_coverage_endpoint_shadow_con_db_del_vecchio_builder(tmp_path, monkeypat
         assert body["salary_observed"] == 22.7
         assert "recruiter" not in body
         assert body["companies"] == {"country": 100.0, "golden_id": 25.0}
-        assert body["aziende"] == body["companies"]
+        assert "aziende" not in body
         assert body["third_party_attributions"] == [{"name": "Test Source"}]
     finally:
         if dati._con is not None:
