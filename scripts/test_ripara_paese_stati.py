@@ -2,11 +2,12 @@
 import datetime as dt
 import gzip
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
 
-from nivult.ats.geonames import configura_snapshot
+from nivult.ats.geonames import configura_snapshot, resolver_globale
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "migrazioni" / "2026-12-14" / "ripara_paese_stati.py"
@@ -685,3 +686,188 @@ def test_giro6_set_local_synchronous_commit_solo_nel_lotto_conferma(
     finally:
         configura_snapshot(None)
     assert not any("SET LOCAL synchronous_commit" in s for s, _p in statements)
+
+
+# ── Giro 8 (17/12): conservazione di regione/citta' coerenti col paese nuovo ──
+
+def _riga_g8(**kw):
+    base = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "platform_id": "bamboohr", "slug": "acme",
+        "location": None, "city": None, "country": None,
+        "geoname_id": None, "geo_status": None, "geo_snapshot_version": None,
+        "remote_scope": None, "dq_version": None, "dq_normalized_at": None,
+        "content_updated_at": None, "raw": {}, "detail_job_id": None,
+        "state": None, "postal_code": None,
+        "latitude": None, "longitude": None, "geo_da": None,
+    }
+    base.update(kw)
+    return base
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("kw,paese,regione_attesa", [
+    ({"location": None, "state": "London",
+      "raw": {"countryCode": "GB", "state": "London"}}, "GB", "London"),
+    ({"location": None, "state": "東京",
+      "raw": {"countryCode": "JP", "state": "東京"}}, "JP", "東京"),
+    ({"location": "Islandwide", "state": "Singapore",
+      "raw": {"countryCode": "SG", "state": "Singapore"}}, "SG", "Singapore"),
+    ({"location": "IVORYDALE INNOVATION CENTER", "state": "Ohio (OH)",
+      "raw": {"countryCode": "US"}}, "US", "Ohio (OH)"),
+    ({"location": "Keltern", "state": "Baden-Wuerttemberg",
+      "raw": {"countryCode": "DE", "state": "Baden-Wuerttemberg"}}, "DE", "Baden-Wuerttemberg"),
+    ({"location": None, "state": "Genf GE",
+      "raw": {"countryCode": "CH", "state": "Genf GE"}}, "CH", "Genf GE"),
+    ({"location": "[Gloucestershire] Thornbury", "state": "Gloucestershire",
+      "raw": {"countryCode": "GB"}}, "GB", "Gloucestershire"),
+])
+def test_g8_conserva_regione_coerente(kw, paese, regione_attesa):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        out = ripara_mod.valuta_fascia_a(_riga_g8(**kw), None)
+        assert out is not None
+        assert out["new_country"] == paese
+        assert out["new_state"] == regione_attesa
+        senza = ripara_mod.valuta_fascia_a(_riga_g8(**kw), None, conserva_coerenti=False)
+        assert senza is not None and senza["new_state"] is None
+    finally:
+        configura_snapshot(None)
+
+
+def _geo_risolto_senza_citta(paese, regione, geonameid):
+    return {
+        "country": paese, "state": regione, "city": None,
+        "geoname_id": geonameid, "geo_status": "resolved", "remote_scope": None,
+        "latitude": None, "longitude": None, "conflitto": False, "motivo_salto": None,
+    }
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("kw,geo,paese,citta_attesa,geonameid_atteso", [
+    ({"location": "Toledo, OH", "city": "Toledo", "country": "MX", "state": "Ohio"},
+     _geo_risolto_senza_citta("US", "Ohio", 5165418), "US", "Toledo", 5174035),
+    ({"location": "London, Ohio", "city": "London", "country": "GB"},
+     _geo_risolto_senza_citta("US", "Ohio", 5165418), "US", "London", 4517009),
+    ({"location": "Hong Kong SAR, Wan Chai", "city": "Hong Kong", "country": "GB"},
+     _geo_risolto_senza_citta("HK", None, 1819729), "HK", "Hong Kong", 1819729),
+])
+def test_g8_conserva_citta_coerente_e_geoname(kw, geo, paese, citta_attesa, geonameid_atteso):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        r = _riga_g8(**kw)
+        out = ripara_mod.valuta_fascia_a(r, None, _geo=geo)
+        assert out is not None
+        assert out["new_country"] == paese
+        assert out["new_city"] == citta_attesa
+        assert out["new_geoname_id"] == geonameid_atteso
+        senza = ripara_mod.valuta_fascia_a(r, None, _geo=geo, conserva_coerenti=False)
+        assert senza is not None and senza["new_city"] is None
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+def test_g8_non_conserva_citta_in_regione_diversa():
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        r = _riga_g8(location="Toledo, Michigan", city="Toledo", country="MX", state="Michigan")
+        out = ripara_mod.valuta_fascia_a(
+            r, None, _geo=_geo_risolto_senza_citta("US", "Michigan", 5267773))
+        assert out is not None
+        assert out["new_city"] is None
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("stato,paese", [
+    ("Koshi", "CH"),
+    ("Madhesh", "IE"),
+    ("Niger State", "NE"),
+    ("Not specified", "US"),
+    ("Other / Non-US", "US"),
+    ("Anywhere", "HK"),
+    ("Remote", "US"),
+    ("UNAVAILABLE", "US"),
+    ("Freiburgstrasse 20, 3010 Bern BE", "CH"),
+    ("Kantonsspital 37, 6004 Luzern LU", "CH"),
+])
+def test_g8_non_conserva_regione_incoerente_o_spazzatura(stato, paese):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        out = ripara_mod.valuta_fascia_a(
+            _riga_g8(location=None, state=stato, raw={"countryCode": paese}), None)
+        assert out is not None
+        assert out["new_country"] == paese
+        assert out["new_state"] is None
+    finally:
+        configura_snapshot(None)
+
+
+@pytest.mark.skipif(not SNAPSHOT_REALE.exists(), reason="snapshot GeoNames assente")
+@pytest.mark.parametrize("citta,loc,paese,raw,geo", [
+    ("On", "Scarborough,ON", "CA", {"countryCode": "CA", "state": "ON"},
+     _geo_risolto_senza_citta("CA", "Ontario", 6093943)),
+    ("Me", "Portsmouth, ME", "US", {"countryCode": "US"},
+     _geo_risolto_senza_citta("US", "Maine", 4972902)),
+    ("Vic", "Victoria, VIC", "AU", {"countryCode": "AU"},
+     _geo_risolto_senza_citta("AU", "Victoria", 2145234)),
+    ("Ål", "Somerville, AL", "US", {"countryCode": "US"},
+     _geo_risolto_senza_citta("US", "Alabama", 4829764)),
+    ("Palazzo", "Milano, Lombardia", "IT", {"countryCode": "IT"},
+     _geo_risolto_senza_citta("IT", "Lombardy", 3174619)),
+])
+def test_g8_non_conserva_citta_sigla_omonima_o_edificio(citta, loc, paese, raw, geo):
+    configura_snapshot(SNAPSHOT_REALE)
+    try:
+        out = ripara_mod.valuta_fascia_a(
+            _riga_g8(location=loc, city=citta, country="MX", raw=raw), None, _geo=geo)
+        assert out is not None
+        assert out["new_country"] == paese
+        assert out["new_city"] is None
+    finally:
+        configura_snapshot(None)
+
+
+# --- Invariante «mai degradare» nell'UPDATE SQL (Postgres usa-e-getta) -------
+# Si esegue solo con NIVULT_TEST_PG_DSN (un Postgres con «usa-e-getta» nel nome,
+# mai la produzione); altrimenti e' saltato.
+@pytest.mark.skipif(not os.environ.get("NIVULT_TEST_PG_DSN"), reason="serve un Postgres usa-e-getta")
+@pytest.mark.parametrize("stato,city,paese,atteso_stato,atteso_city", [
+    ("London", None, "GB", "London", None),
+    ("東京", None, "JP", "東京", None),
+    ("West Chester, Ohio", None, "US", "West Chester, Ohio", None),
+    ("Ohio", "Cleveland", "US", "Ohio", "Cleveland"),
+    ("Ohio", "Cleveland", "FR", None, None),          # incoerente col paese nuovo
+    ("Not specified", "Via Roma 4", "IT", None, None),  # spazzatura
+    ("Rottenstrasse 6, 3930 Visp VS", None, "CH", None, None),
+])
+def test_g8_sql_non_degrada_regione_e_citta(stato, city, paese, atteso_stato, atteso_city):
+    import psycopg
+    resolver = resolver_globale()
+    if resolver is None:
+        pytest.skip("snapshot GeoNames assente")
+    keep_s = ripara_mod._valore_geo_coerente(resolver, paese, stato, campo="state")
+    keep_c = bool(city) and ripara_mod._valore_geo_coerente(resolver, paese, city, campo="city")
+    with psycopg.connect(os.environ["NIVULT_TEST_PG_DSN"], autocommit=True) as c:
+        c.execute("DROP TABLE IF EXISTS ats_jobs, offerte_dettagli")
+        c.execute("CREATE TABLE ats_jobs (id uuid PRIMARY KEY, country text, city text, location text,"
+                  " geoname_id int, geo_status text, geo_snapshot_version text, remote_scope text,"
+                  " dq_version text, dq_normalized_at timestamptz)")
+        c.execute("CREATE TABLE offerte_dettagli (job_id uuid PRIMARY KEY, state text, postal_code text,"
+                  " latitude float8, longitude float8, geo_da text, calcolato_at timestamptz)")
+        jid = "00000000-0000-0000-0000-000000000001"
+        c.execute("INSERT INTO ats_jobs (id, country, city) VALUES (%s, NULL, %s)", (jid, city))
+        c.execute("INSERT INTO offerte_dettagli (job_id, state) VALUES (%s, %s)", (jid, stato))
+        p = {"job_id": jid, "new_country": paese, "new_city": None, "new_geoname_id": None,
+                 "new_geo_status": "resolved", "new_geo_snapshot_version": "v", "new_remote_scope": None,
+                 "new_dq_version": "3A.1", "prev_country": None, "prev_city": city, "prev_location": None,
+                 "new_state": None, "new_postal_code": None, "new_latitude": None, "new_longitude": None,
+                 "new_geo_da": None, "prev_state": stato, "prev_postal_code": None, "prev_latitude": None,
+                 "prev_longitude": None, "prev_geo_da": None, "keep_state": keep_s, "keep_city": keep_c}
+        assert c.execute(ripara_mod.SQL_UPDATE_JOB, p).rowcount == 1
+        assert c.execute(ripara_mod.SQL_UPDATE_DETTAGLIO, p).rowcount == 1
+        got_c = c.execute("SELECT city FROM ats_jobs").fetchone()[0]
+        got_s = c.execute("SELECT state FROM offerte_dettagli").fetchone()[0]
+    assert (got_s, got_c) == (atteso_stato, atteso_city)
