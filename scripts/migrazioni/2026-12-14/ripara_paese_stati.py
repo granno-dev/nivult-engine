@@ -65,7 +65,10 @@ commit successivo o dal checkpoint).
 
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py [--dry-run]
     python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --conferma
-    python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --annulla [--conferma]
+    python scripts/migrazioni/2026-12-14/ripara_paese_stati.py --annulla [--conferma --batch UUID]
+
+--annulla NON richiede lo snapshot GeoNames: ripristina i valori `prev_*`
+dell'audit e non ricalcola niente (giro 12).
 
 --salva-righe FILE.jsonl.gz (dry-run) scrive per ogni offerta di fascia A:
 job_id, regola, location, paese_raw, stato_raw, prev/new country/state/city:
@@ -1336,7 +1339,7 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
         resolver = resolver_globale()
         if resolver is not None:
             versione_snapshot = resolver.version
-        else:
+        elif not annulla:
             raise SystemExit(
                 "Snapshot GeoNames non configurato (NIVULT_GEONAMES_SNAPSHOT): "
                 "senza resolver la riparazione sarebbe un no-op silenzioso")
@@ -1353,6 +1356,9 @@ def ripara(dsn: str, *, lotto: int = 1000, conferma: bool = False,
             esito_annulla = _annulla(conn, lotto=lotto, conferma=conferma, pausa_ms=pausa_ms,
                                      finestra=finestra, st=st, t0=t0, batch=batch)
             esito_annulla["preflight"] = esito_preflight
+            if conferma and esito_annulla.get("completo"):
+                # la prova in sola lettura del piano non vale piu': il vivo e' cambiato
+                Path(str(cursore) + ".piano.prova").unlink(missing_ok=True)
             return esito_annulla
 
         last_id = _leggi_cursore(cursore) if conferma else "00000000-0000-0000-0000-000000000000"
@@ -1589,10 +1595,13 @@ def _annulla_lotto(conn, ids: list[str], st: Counter, batch: str | None) -> list
             "ORDER BY job_id FOR UPDATE SKIP LOCKED", (liberi,)).fetchall()}
         proc = [j for j in liberi if j not in esistono or j in det_liberi]
         presi = set(proc)
-        saltate = [j for j in ids if j not in presi]
-        if not proc:
-            return saltate
-        idonee = conn.execute(SQL_ROLLBACK_IDONEE, (proc,)).fetchall()
+        non_liberi = [j for j in ids if j not in set(liberi)]
+        presenti = {str(r[0]) for r in conn.execute(
+            "SELECT id FROM ats_jobs WHERE id = ANY(%s::uuid[])", (non_liberi,)).fetchall()}
+        assenti = [j for j in non_liberi if j not in presenti]
+        sparite = set(assenti)
+        saltate = [j for j in ids if j not in presi and j not in sparite]
+        idonee = conn.execute(SQL_ROLLBACK_IDONEE, (proc,)).fetchall() if proc else []
         ok = [str(r[0]) for r in idonee]
         n_det = sum(1 for r in idonee if r[1])
         n_job = n_det_fatti = 0
@@ -1618,6 +1627,7 @@ def _annulla_lotto(conn, ids: list[str], st: Counter, batch: str | None) -> list
                  WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL
                    AND (%s::uuid IS NULL OR batch_id = %s::uuid)
             """, (ok, batch, batch))
+    st["annulla_job_assenti"] += len(assenti)     # solo dopo il commit del lotto
     if len(ok) < len(proc):
         st["rollback_non_ripristinati"] += len(proc) - len(ok)
         log.warning("Annullamento: %s righe NON ripristinate (restano aperte "
@@ -1658,8 +1668,10 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
     lotto = min(lotto, LOTTO_ANNULLA)
     last_id = "00000000-0000-0000-0000-000000000000"
     saltate_tot: list[str] = []
+    interrotto = False
     while True:
         if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
+            interrotto = True
             break
         righe = conn.execute(f"""
             SELECT job_id FROM {TABELLA_AUDIT}
@@ -1684,6 +1696,7 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
     passate = 0
     while saltate_tot and passate < MAX_PASSATE_RITENTA:
         if not nella_finestra(dt.datetime.now(dt.UTC), finestra):
+            interrotto = True
             break
         passate += 1
         time.sleep(1 + passate)
@@ -1696,7 +1709,18 @@ def _annulla(conn, *, lotto: int, conferma: bool, pausa_ms: int,
                 st[f"annulla_lotti_rinviati_{type(e).__name__}"] += 1
                 prossime.extend(pezzo)
         saltate_tot = prossime
-    return {"modalita": "annulla_conferma", "batch_id": batch,
+    completo = not interrotto and not saltate_tot
+    if interrotto:
+        messaggio = ("ANNULLAMENTO INTERROTTO dalla finestra oraria: NON completo, le righe "
+                     "restanti sono ancora aperte nell'audit; rilanciare dentro la finestra")
+    elif saltate_tot:
+        messaggio = (f"ANNULLAMENTO NON completo: {len(saltate_tot)} righe ancora tenute da "
+                     "altri dopo i tentativi; rilanciare")
+    else:
+        messaggio = "annullamento completo"
+    log.info(messaggio)
+    return {"modalita": "annulla_conferma", "batch_id": batch, "completo": completo,
+            "messaggio": messaggio,
             "secondi": round(time.time() - t0, 1), "righe_ancora_saltate": len(saltate_tot),
             "passate_ritenta": passate, "conteggi": dict(st)}
 
@@ -1834,12 +1858,19 @@ def applica_riga_piano(conn, voce: dict, versione_snapshot: str | None, batch_id
             return "saltata_non_attiva"
         conn.execute(SQL_LOCK_DETTAGLIO_UNO, (jid,))
         aud = conn.execute(SQL_AUDIT_UNO, (jid,)).fetchone()
-        if aud is not None and aud[0]:
-            return "saltata_audit_aperto"
         # rilettura completa a riga bloccata (raw, geoname_id, geo_status,
         # remote_scope, dq_* compresi): l'UPDATE e' condizionato su tutti
         riga = _riga_da_tuple(conn.execute(SQL_RIGHE_PER_ID, ([jid],)).fetchone())
         prima = voce["prima"]
+        if aud is not None and aud[0]:
+            # audit aperto: gia' applicata da QUESTO piano se l'audit e la riga
+            # viva coincidono col «dopo»; altrimenti e' di un altro tipo
+            nuovo = json.loads(aud[1])
+            dopo_v = voce["dopo"]
+            if all(nuovo.get(f"new_{c}") == dopo_v.get(k) and riga.get(c) == dopo_v.get(k)
+                   for k, c in _CAMPI_PIANO):
+                return "gia_applicata"
+            return "saltata_audit_aperto"
         if any(riga.get(c) != prima.get(k) for k, c in _CAMPI_PIANO):
             return "saltata_prima_diverso"
         esito = valuta_fascia_a(riga, versione_snapshot, conserva_coerenti=True)
@@ -1855,13 +1886,17 @@ def applica_riga_piano(conn, voce: dict, versione_snapshot: str | None, batch_id
 
 
 def _prova_piano(conn, voci: list[dict], sha: str, versione: str | None, cursore: str,
-                 lotto: int, t0: float) -> dict:
+                 lotto: int, t0: float, ricomincia: bool = False) -> dict:
     """Prova in SOLA LETTURA di un piano: confronta ogni voce con la riga viva,
     senza lock e senza scrivere (la connessione e' read-only), a lotti, con
     ripresa legata allo sha del piano (file `<cursore>.prova`, mai sul DB).
     Conteggi: da_scrivere, saltata_prima_diverso, saltata_dopo_diverso,
-    saltata_audit_aperto, inesistenti (non piu' attiva o sparita)."""
+    gia_applicata (audit aperto con new_* = dopo del piano e riga viva = dopo),
+    saltata_audit_aperto (audit aperto di altro tipo), inesistenti (non piu'
+    attiva o sparita). `ricomincia` scarta il cursore di prova."""
     prova = Path(str(cursore) + ".prova")
+    if ricomincia:
+        prova.unlink(missing_ok=True)
     cur = {"piano_sha256": sha, "indice": 0, "conteggi": {}}
     if prova.exists():
         vecchio = json.loads(prova.read_text())
@@ -1874,15 +1909,21 @@ def _prova_piano(conn, voci: list[dict], sha: str, versione: str | None, cursore
         ids = [v["job_id"] for v in pezzo]
         vive = {str(t[0]): _riga_da_tuple(t)
                 for t in conn.execute(SQL_RIGHE_PER_ID, (ids,)).fetchall()}
-        aperti = {str(r[0]) for r in conn.execute(
-            f"SELECT job_id FROM {TABELLA_AUDIT} WHERE job_id = ANY(%s::uuid[])"
-            " AND rolled_back_at IS NULL", (ids,)).fetchall()}
+        aperti = {str(r[0]): {"country": r[1], "state": r[2], "city": r[3]}
+                  for r in conn.execute(
+            f"SELECT job_id, new_country, new_state, new_city FROM {TABELLA_AUDIT}"
+            " WHERE job_id = ANY(%s::uuid[]) AND rolled_back_at IS NULL", (ids,)).fetchall()}
         for v in pezzo:
             riga = vive.get(v["job_id"])
             if riga is None:
                 st["inesistenti"] += 1
             elif v["job_id"] in aperti:
-                st["saltata_audit_aperto"] += 1
+                a = aperti[v["job_id"]]
+                if all(a[k] == v["dopo"].get(k) and riga.get(c) == v["dopo"].get(k)
+                       for k, c in _CAMPI_PIANO):
+                    st["gia_applicata"] += 1
+                else:
+                    st["saltata_audit_aperto"] += 1
             elif any(riga.get(c) != v["prima"].get(k) for k, c in _CAMPI_PIANO):
                 st["saltata_prima_diverso"] += 1
             else:
@@ -1901,7 +1942,7 @@ def _prova_piano(conn, voci: list[dict], sha: str, versione: str | None, cursore
 def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
                   cursore: str, lotto: int = LOTTO_PIANO, pausa_ms: int = 100,
                   finestra: str = "08:00-22:30", ripristina_marcatori: bool = True,
-                  controlla_ambiente: bool = True) -> dict:
+                  controlla_ambiente: bool = True, ricomincia_prova: bool = False) -> dict:
     """Applica (o in dry-run confronta) un piano congelato. Ogni differenza fra
     vivo e piano -> riga saltata e contata per motivo, mai ricalcolo libero."""
     if not 10 <= lotto <= 500:
@@ -1909,6 +1950,14 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
     voci = verifica_piano(piano, sha256)          # prima della connessione
     sha = sha256.strip().lower()
     cur = _leggi_cursore_piano(cursore, sha) if conferma else {"indice": 0, "ritenta": []}
+    if conferma and cur.get("indice", 0) >= len(voci) and voci:
+        # cursore a fine piano: dopo un crash di Postgres (synchronous_commit off)
+        # puo' esserci scritto meno di quanto dica il cursore. Si riscorre tutto:
+        # le gia' applicate si contano `gia_applicata` senza toccarle.
+        log.warning("Cursore a fine piano: riscorro tutte le voci da zero "
+                    "(le gia' applicate non si toccano)")
+        cur["indice"] = 0
+        cur["ritenta"] = []
     per_id = {v["job_id"]: v for v in voci}
     if controlla_ambiente and conferma and processi_bloccanti():
         raise SystemExit(f"Job in corso, riparazione rifiutata: {processi_bloccanti()}")
@@ -1931,7 +1980,8 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
             if pf["problemi"]:
                 log.warning("Pre-volo: %s", pf["problemi"])
         if not conferma:
-            return _prova_piano(conn, voci, sha, resolver.version, cursore, lotto, t0)
+            return _prova_piano(conn, voci, sha, resolver.version, cursore, lotto, t0,
+                                ricomincia=ricomincia_prova)
 
         file_storico = str(cursore) + ".storico-audit.jsonl"
         _scrivi_cursore_piano(cursore, cur)      # il batch e' nel cursore da subito
@@ -1994,8 +2044,11 @@ def applica_piano(dsn: str, piano: str, sha256: str | None, *, conferma: bool,
         conn.close()
     log.info("Batch di questa scrittura: %s (annullabile con --annulla --conferma --batch %s)",
              batch_id, batch_id)
+    # la prova di prima non vale piu': il vivo e' cambiato (e se ne parte una nuova)
+    Path(str(cursore) + ".prova").unlink(missing_ok=True)
     prossimo = ("PROSSIMO PASSO: ripetere il comando SENZA --conferma (prova in sola lettura) "
-                "e verificare che da_scrivere = 0; se resta > 0 ripartire.")
+                "e verificare che da_scrivere = 0 e che gia_applicata = righe scritte "
+                f"({st['scritta']} in questo giro); se da_scrivere > 0 ripartire.")
     log.info(prossimo)
     return {"modalita": "piano_conferma", "batch_id": batch_id, "conteggi": dict(st),
             "righe": len(voci), "passate_ritenta": passate,
@@ -2040,6 +2093,8 @@ def main(argv=None) -> int:
     ap.add_argument("--piano", default=None, help="piano congelato .jsonl.gz (obbligatorio con --conferma)")
     ap.add_argument("--sha256", default=None, help="sha256 atteso del piano")
     ap.add_argument("--lotto-piano", type=int, default=LOTTO_PIANO)
+    ap.add_argument("--ricomincia-prova", action="store_true",
+                    help="senza --conferma: scarta il cursore di prova e rilegge il piano da capo")
     ap.add_argument("--batch", default=None, help="con --annulla --conferma: l'unico "
                     "batch da annullare (senza --conferma: elenco dei batch aperti)")
     args = ap.parse_args(argv)
@@ -2060,7 +2115,8 @@ def main(argv=None) -> int:
         out = applica_piano(_dsn_ats(), args.piano, args.sha256, conferma=args.conferma,
                             cursore=args.cursore + ".piano", lotto=args.lotto_piano,
                             pausa_ms=args.pausa_ms, finestra=args.finestra,
-                            ripristina_marcatori=args.ripristina_marcatori)
+                            ripristina_marcatori=args.ripristina_marcatori,
+                            ricomincia_prova=args.ricomincia_prova)
         print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         return 0
     if not nella_finestra(dt.datetime.now(dt.UTC), args.finestra):

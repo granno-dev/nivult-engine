@@ -583,6 +583,7 @@ def test_giro5_geo_precalcolata_e_cache_serve_equivalenti(monkeypatch):
 def test_giro6_set_local_synchronous_commit_solo_nel_lotto_conferma(
         monkeypatch, tmp_path):
     configura_snapshot(SNAPSHOT_REALE)
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a, **k: True)  # non dipende dall'ora
     statements = []
 
     class _RigheTx:
@@ -1397,21 +1398,35 @@ def test_giro8_pg_dettaglio_inserito_non_arricchito_si_cancella(ats_vero, tmp_pa
     assert _hash(ats_vero) == h0
 
 
-def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path):
+def test_giro8_pg_lock_tenuto_da_altri_poi_ritentato(ats_vero, tmp_path, monkeypatch):
+    """Deterministico: il lock viene rilasciato quando la NOSTRA riga ha subito
+    il primo LockNotAvailable (evento), non dopo un tempo fisso."""
     import threading
 
     import psycopg
     pronto = threading.Event()
+    rilascia = threading.Event()
 
     def tieni():
         with psycopg.connect(ats_vero) as c:
             c.execute("SELECT id FROM ats_jobs WHERE id = %s FOR UPDATE", (_JID,))
             pronto.set()
-            import time as _t
-            _t.sleep(3)
+            rilascia.wait(30)
+        # uscita dal with: commit, lock rilasciato
+    vera = ripara_mod.applica_riga_piano
+
+    def finta(*a, **k):
+        try:
+            return vera(*a, **k)
+        except psycopg.errors.LockNotAvailable:
+            rilascia.set()
+            time_mod.sleep(0.3)      # il thread fa il commit
+            raise
+    import time as time_mod
+    monkeypatch.setattr(ripara_mod, "applica_riga_piano", finta)
     th = threading.Thread(target=tieni)
     th.start()
-    pronto.wait(10)
+    assert pronto.wait(10)
     out = _applica(ats_vero, tmp_path)
     th.join()
     assert out["conteggi"].get("rinviata_LockNotAvailable") == 1, out
@@ -1680,3 +1695,90 @@ def test_giro10_annulla_skip_locked_riprende_le_righe_tenute(ats_vero, tmp_path)
     th.join()
     assert out["conteggi"]["annulla_righe_saltate_lock"] == 1, out
     assert out["righe_ancora_saltate"] == 0 and out["conteggi"]["rollback_eseguiti"] == 25, out
+
+
+# ── Giro 12 ────────────────────────────────────────────────────────────────
+def test_giro12_prova_scrittura_prova_rilegge_il_db(ats_vero, tmp_path):
+    voci = _molte(ats_vero, 12, base=0x7000)
+    piano = _scrivi_piano(tmp_path, voci, nome="g.gz")
+    pr = tmp_path / "g.prova"
+    o = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)
+    assert o["conteggi"] == {"da_scrivere": 12}, o
+    assert pr.exists()
+    w, _ = _lotti(ats_vero, tmp_path, voci, "g", piano)
+    assert w["conteggi"]["scritta"] == 12
+    assert "gia_applicata" in w["prossimo_passo"] and "12" in w["prossimo_passo"]
+    assert not pr.exists()                       # cancellato a fine scrittura
+    o = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)
+    assert o["conteggi"] == {"gia_applicata": 12}, o      # ha riletto davvero il DB
+    assert o["conteggi"].get("da_scrivere", 0) == 0
+    # audit aperto di altro tipo: resta saltata_audit_aperto
+    _q(ats_vero, "UPDATE ats_jobs_geo_repair_audit SET new_city = 'Altra' WHERE job_id = %s "
+       "RETURNING job_id", voci[0]["job_id"])
+    ripara_mod_prova = _prova(ats_vero, tmp_path, voci, nome="g", piano=piano)   # cursore a fine
+    assert ripara_mod_prova["conteggi"] == {"gia_applicata": 12}                 # ripresa: invariato
+    p, sha = piano
+    out = ripara_mod.applica_piano(ats_vero, p, sha, conferma=False, cursore=str(tmp_path / "g"),
+                                   lotto=10, controlla_ambiente=False, ricomincia_prova=True)
+    assert out["conteggi"] == {"gia_applicata": 11, "saltata_audit_aperto": 1}, out
+
+
+def test_giro12_cursore_a_fine_piano_ma_righe_non_scritte_si_riscrivono(ats_vero, tmp_path):
+    voci = _molte(ats_vero, 25, base=0x8000)
+    out, piano = _lotti(ats_vero, tmp_path, voci, "f")
+    assert out["conteggi"]["scritta"] == 25
+    persi = [v["job_id"] for v in voci[3:13]]       # come dopo un crash con commit asincroni
+    _q(ats_vero, "UPDATE ats_jobs SET country = 'MX', city = 'Toledo' WHERE id = ANY(%s::uuid[]) "
+       "RETURNING id", persi)
+    _q(ats_vero, "DELETE FROM ats_jobs_geo_repair_audit WHERE job_id = ANY(%s::uuid[]) "
+       "RETURNING job_id", persi)
+    _q(ats_vero, "DELETE FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) RETURNING job_id", persi)
+    out2, _ = _lotti(ats_vero, tmp_path, voci, "f", piano)
+    assert out2["conteggi"]["scritta"] == 10 and out2["conteggi"]["gia_applicata"] == 15, out2
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs WHERE id = ANY(%s::uuid[]) AND country = 'US'",
+              [v["job_id"] for v in voci])[0][0] == 25
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 25
+
+
+def test_giro12_annulla_job_assenti_e_completo(ats_vero, tmp_path):
+    voci = _molte(ats_vero, 12, base=0x9000)
+    o, _ = _lotti(ats_vero, tmp_path, voci, "a")
+    spariti = [v["job_id"] for v in voci[:3]]
+    _q(ats_vero, "DELETE FROM offerte_dettagli WHERE job_id = ANY(%s::uuid[]) RETURNING job_id", spariti)
+    _q(ats_vero, "DELETE FROM ats_jobs WHERE id = ANY(%s::uuid[]) RETURNING id", spariti)
+    import psycopg
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        out = ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-23:00",
+                                  st=Counter(), t0=0.0, batch=o["batch_id"])
+    cn = out["conteggi"]
+    assert cn["annulla_job_assenti"] == 3 and cn["rollback_eseguiti"] == 9, out
+    assert not cn.get("annulla_righe_saltate_lock") and out["righe_ancora_saltate"] == 0
+    assert out["completo"] is True and out["passate_ritenta"] == 0
+
+
+def test_giro12_annulla_interrotto_dalla_finestra_non_e_completo(ats_vero, tmp_path, monkeypatch):
+    import psycopg
+    voci = _molte(ats_vero, 5, base=0xa000)
+    o, _ = _lotti(ats_vero, tmp_path, voci, "w")
+    monkeypatch.setattr(ripara_mod, "nella_finestra", lambda *a: False)
+    with psycopg.connect(ats_vero, autocommit=True) as c:
+        out = ripara_mod._annulla(c, lotto=1000, conferma=True, pausa_ms=0, finestra="00:00-00:01",
+                                  st=Counter(), t0=0.0, batch=o["batch_id"])
+    assert out["completo"] is False and "INTERROTTO" in out["messaggio"], out
+    assert _q(ats_vero, "SELECT count(*) FROM ats_jobs_geo_repair_audit WHERE rolled_back_at IS NULL")[0][0] == 5
+
+
+def test_giro12_annulla_non_richiede_snapshot_e_cancella_la_prova(ats_vero, tmp_path, monkeypatch):
+    monkeypatch.setattr(ripara_mod, "preflight_trigger_e_replica",
+                        lambda *a, **k: {"problemi": [], "slot": []})
+    monkeypatch.setattr(ripara_mod, "processi_bloccanti", list)
+    voci = _molte(ats_vero, 4, base=0xb000)
+    o, _piano = _lotti(ats_vero, tmp_path, voci, "x.piano")
+    prova = tmp_path / "x.piano.prova"
+    prova.write_text("{}")
+    configura_snapshot(None)
+    out = ripara_mod.ripara(ats_vero, annulla=True, conferma=True, pausa_ms=0,
+                            finestra="00:00-23:00", cursore=str(tmp_path / "x"),
+                            batch=o["batch_id"])
+    assert out["completo"] is True and out["conteggi"]["rollback_eseguiti"] == 4, out
+    assert not prova.exists()
