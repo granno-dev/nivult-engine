@@ -511,7 +511,7 @@ def test_postgres_q_any_limit_matches_opensearch(pg_vivo):
         vivo.offerte({"q_any": ",".join(f"term{i}" for i in range(16))}, None, 10)
 
 
-def test_temporary_dual_names_keep_every_bb7fc6c_key_and_value(monkeypatch, tmp_path):
+def test_temporary_italian_aliases_removed(monkeypatch, tmp_path):
     manifest = {
         "date": "2026-12-16", "rows": 100, "companies_rows": 10,
         "coverage": {"country": 90.0}, "coverage_aziende": {"country": 96.0},
@@ -528,12 +528,12 @@ def test_temporary_dual_names_keep_every_bb7fc6c_key_and_value(monkeypatch, tmp_
 
     stats = _stats_da_manifest()
     monkeypatch.setattr(dati, "demo_stats", _stats_da_manifest)
-    chiavi_bb7fc6c_stats = {
-        "offerte": stats["jobs"], "aziende": stats["companies"],
-        "paesi": stats["countries"], "piattaforme": stats["platforms"],
-        "nuove_24h": stats["new_24h"], "cambiamenti_24h": stats["changes_24h"],
-        "chiuse_storico": stats["closed_total"], "copertura": stats["coverage"],
-        "copertura_aziende": stats["company_coverage"],
+    expected_stats = {
+        "jobs": stats["jobs"], "companies": stats["companies"],
+        "countries": stats["countries"], "platforms": stats["platforms"],
+        "new_24h": stats["new_24h"], "changes_24h": stats["changes_24h"],
+        "closed_total": stats["closed_total"], "coverage": stats["coverage"],
+        "company_coverage": stats["company_coverage"],
         "export_date": stats["export_date"], "jobs_rows": stats["jobs_rows"],
         "companies_rows": stats["companies_rows"],
     }
@@ -556,32 +556,34 @@ def test_temporary_dual_names_keep_every_bb7fc6c_key_and_value(monkeypatch, tmp_
     with gzip.open(tmp_path / "companies.jsonl.gz", "wt") as f:
         f.write("{}\n")
 
+    assert not hasattr(v1, "CHIAVI_DOPPIE_TEMPORANEE")
+    assert not hasattr(v1, "_con_chiavi_italiane")
     client = _client(monkeypatch)
     v1._demo_rate_limiter.clear()
     try:
         r_stats = client.get("/v1/demo/stats")
         assert r_stats.status_code == 200
         body_stats = r_stats.json()
-        assert set(chiavi_bb7fc6c_stats) <= set(body_stats)
-        for k, v in chiavi_bb7fc6c_stats.items():
-            assert body_stats[k] == v
-        assert body_stats["offerte"] == body_stats["jobs"]
-        assert body_stats["copertura"] == body_stats["coverage"]
-        assert body_stats["copertura_aziende"] == body_stats["company_coverage"]
+        assert body_stats == expected_stats
+        for italian in ("offerte", "aziende", "paesi", "piattaforme", "nuove_24h",
+                        "cambiamenti_24h", "chiuse_storico", "copertura", "copertura_aziende"):
+            assert italian not in body_stats
 
         for headers in ({"X-Api-Key": "nv-test"}, {}):
             r_cov = client.get("/v1/coverage", headers=headers)
             assert r_cov.status_code == 200
             body_cov = r_cov.json()
-            assert set(body_cov) >= {"country", "companies", "aziende"}
-            assert body_cov["aziende"] == body_cov["companies"] == {"country": 96.0}
+            assert body_cov == {"country": 90.0, "companies": {"country": 96.0}}
+            assert "aziende" not in body_cov
 
         t_en = client.get("/v1/demo/technologies", params={"q": "SAP"})
         t_it = client.get("/v1/demo/tecnologie", params={"q": "SAP"})
         assert t_en.status_code == t_it.status_code == 200
         assert t_en.json() == t_it.json()
-        assert t_en.json()["altre"] == t_en.json()["has_more"] is True
-        assert t_en.json()["campione"] == t_en.json()["notice"]
+        assert t_en.json()["has_more"] is True
+        assert t_en.json()["notice"] == (
+            "Anonymous public demo. Company names are available with an API key.")
+        assert "altre" not in t_en.json() and "campione" not in t_en.json()
 
         assert client.get("/v1/companies/greenhouse/acme", headers={"X-Api-Key": "nv-test"}).json() == {
             "ats": "greenhouse", "company_slug": "acme"}

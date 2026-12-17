@@ -3,7 +3,7 @@
   "type": "object",
   "schemaVersion": 1,
   "properties": {
-    "tipo": {
+    "type": {
       "title": "Result type",
       "type": "string",
       "enum": ["jobs", "companies"],
@@ -63,7 +63,7 @@
       "description": "ISO language code such as en, de, or it. Comma-separated values are ORed.",
       "editor": "textfield"
     },
-    "dal": {
+    "posted_after": {
       "title": "Posted after (jobs only)",
       "type": "string",
       "description": "ISO 8601 date or timestamp, for example 2026-11-01. Posting dates can be estimated when the source does not expose an exact date.",
@@ -87,7 +87,7 @@
       "minimum": 0,
       "description": "Upper bound on the company employee count."
     },
-    "limite": {
+    "limit": {
       "title": "Maximum results",
       "type": "integer",
       "description": "Maximum number of rows returned by this run, from 1 to 5,000.",
