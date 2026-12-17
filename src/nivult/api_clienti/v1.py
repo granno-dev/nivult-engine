@@ -39,40 +39,6 @@ RATE_PAGANTI, BURST_PAGANTI = 15, 30
 SOGLIA_DELTA = 100_000
 _rate_limiter = RateLimiter()
 
-# Doppio nome temporaneo (16/12/2026): finche' le prove reali Apify/RapidAPI
-# non sono verdi, ogni chiave rinominata in 253c607 esce con entrambi i nomi
-# e lo stesso valore. Per rimuoverlo: togliere questa costante,
-# _con_chiavi_italiane e le tre chiamate in coverage/demo_tecnologie/demo_stats.
-CHIAVI_DOPPIE_TEMPORANEE = {
-    "stats": {
-        "jobs": "offerte",
-        "companies": "aziende",
-        "countries": "paesi",
-        "platforms": "piattaforme",
-        "new_24h": "nuove_24h",
-        "changes_24h": "cambiamenti_24h",
-        "closed_total": "chiuse_storico",
-        "coverage": "copertura",
-        "company_coverage": "copertura_aziende",
-    },
-    "coverage": {
-        "companies": "aziende",
-    },
-    "technologies": {
-        "has_more": "altre",
-        "notice": "campione",
-    },
-}
-
-
-def _con_chiavi_italiane(sezione: str, payload: dict) -> dict:
-    out = dict(payload)
-    for inglese, italiano in CHIAVI_DOPPIE_TEMPORANEE.get(sezione, {}).items():
-        if inglese in out and italiano not in out:
-            out[italiano] = out[inglese]
-    return out
-
-
 def _volume_mensile(cliente: dict) -> int:
     if cliente.get("via") == "rapidapi":
         return 10_000
@@ -451,7 +417,7 @@ def export_file(request: Request, nome: str, cliente=CLIENTE):
 
 @router.get("/coverage")
 def coverage(request: Request, cliente=CLIENTE):
-    risposta = _con_chiavi_italiane("coverage", dati.copertura())
+    risposta = dati.copertura()
     if cliente.get("via") == "demo":
         response = _demo_response(request, risposta)
         response.headers["X-Credits-Charged"] = "0"
@@ -507,7 +473,25 @@ def _ip(request: Request) -> str | None:
         return None
 
 
+def _is_local_warmup(request: Request) -> bool:
+    """Warmup locale (deploy/riscalda-api.sh): non consuma la quota demo.
+
+    Uvicorn ascolta solo su loopback e il traffico esterno arriva da
+    Cloudflare Tunnel, che imposta sempre cf-connecting-ip e cf-ray: senza
+    quegli header e con peer loopback la chiamata non puo' arrivare da un
+    visitatore. Vale solo per il rate limit demo, mai per crediti o auth.
+    """
+    peer = request.client.host if request.client else None
+    if peer not in {"127.0.0.1", "::1"}:
+        return False
+    if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
+        return False
+    return request.headers.get("x-nivult-warmup") == "1"
+
+
 def _demo_gate(request: Request) -> None:
+    if _is_local_warmup(request):
+        return
     allowed, headers = _demo_rate_limiter.allow(_ip(request) or "?", _DEMO_WINDOWS)
     if not allowed:
         raise HTTPException(429, "demo rate limit exceeded", headers=headers)
@@ -555,19 +539,19 @@ def demo_tecnologie(request: Request, q: str = Query(default="")):
     q = q.strip()
     if not _DEMO_RX.fullmatch(q):
         raise HTTPException(400, "invalid characters in search query")
-    d = dati.demo_tecnologie(q)
-    return _demo_response(request, _con_chiavi_italiane("technologies", {
+    d = demo.technologies(q)
+    return _demo_response(request, {
         "query": q,
         "data": d["esempi"],
         "has_more": d["altre"],
         "notice": "Anonymous public demo. Company names are available with an API key.",
-    }))
+    })
 
 
 @router.get("/demo/stats")
 def demo_stats(request: Request):
     _demo_gate(request)
-    return _demo_response(request, _con_chiavi_italiane("stats", dati.demo_stats()))
+    return _demo_response(request, dati.demo_stats())
 
 
 CAMPIONI_EXPORT = {

@@ -20,6 +20,9 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "export-giornaliero.sh"
 CRON_SH = Path(__file__).resolve().parent.parent / "deploy" / "cron.sh"
 RETE_SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "rete-aggiorna.sh"
+WARMUP_SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "riscalda-api.sh"
+DROPIN_WARMUP = (Path(__file__).resolve().parent.parent
+                 / "deploy" / "systemd" / "nivult-api.service.d" / "warmup.conf")
 SALTA_LIB = Path(__file__).resolve().parent.parent / "deploy" / "export-salta.sh"
 VENV_PY = "/opt/nivult/engine/.venv/bin/python"
 ENV_FILE = "/opt/nivult/.env"
@@ -59,6 +62,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 riga_stub "$modulo"
+echo "WORKERS=${NIVULT_EXPORT_WORKERS:-assente}"
 exit 0
 ''',
     # flock: scarta -w <n> e -n, il primo argomento e' il lock, il resto il comando
@@ -73,7 +77,13 @@ done
 echo "STUB flock lock=${lockfile##*/}"
 exec "$@"
 ''',
-    "bin/curl": "#!/usr/bin/env bash\necho \"STUB curl ok\"\nexit 0\n",
+    "bin/curl": """#!/usr/bin/env bash
+if [ -n "${STUB_CURL_LOG:-}" ]; then echo "STUB curl $*" >> "$STUB_CURL_LOG"; fi
+if [ -n "${STUB_CURL_SLEEP:-}" ]; then sleep "$STUB_CURL_SLEEP"; fi
+if [ "${STUB_CURL_FAIL:-0}" = "1" ]; then echo "STUB curl errore" >&2; exit 22; fi
+echo "STUB curl ok"
+exit 0
+""",
 }
 
 # pgrep stub per la rete delle 14:30: STUB_PGREP_CATENA=1 simula la catena
@@ -98,17 +108,43 @@ def _sandbox(tmp_path):
         p.write_text("#!/usr/bin/env bash\n" + corpo
                      if not corpo.startswith("#!") else corpo)
         p.chmod(0o755)
-    # la libreria del salto export vive in deploy/ come in produzione
+    # la libreria del salto export e lo script di warmup vivono in deploy/
+    # come in produzione: il warmup usa il curl stubbato in tmp_path/bin
     (engine / "deploy").mkdir(parents=True, exist_ok=True)
     (engine / "deploy" / "export-salta.sh").write_text(SALTA_LIB.read_text())
+    (engine / "deploy" / "riscalda-api.sh").write_text(WARMUP_SCRIPT.read_text())
+    (engine / "deploy" / "riscalda-api.sh").chmod(0o755)
     percorso_log_exporta.parent.mkdir(parents=True, exist_ok=True)
     percorso_log_exporta.touch()
     percorso_log_clienti.touch()
     return engine, percorso_log_exporta, percorso_log_clienti
 
 
-def _lancia(tmp_path):
+def _env_warmup(tmp_path):
+    return {
+        "NIVULT_WARMUP_LOCK": str(tmp_path / "warmup.lock"),
+        "NIVULT_WARMUP_LOG": str(tmp_path / "logs" / "warmup.log"),
+        "STUB_CURL_LOG": str(tmp_path / "logs" / "curl.log"),
+    }
+
+
+def _leggi_curl(tmp_path, attese: int = 5):
+    import time
+    file = tmp_path / "logs" / "curl.log"
+    scadenza = time.monotonic() + 5
+    while time.monotonic() < scadenza:
+        righe = file.read_text().splitlines() if file.exists() else []
+        if len(righe) >= attese:
+            return righe
+        time.sleep(0.05)
+    return file.read_text().splitlines() if file.exists() else []
+
+
+def _lancia(tmp_path, workers_file: "Path | None" = None):
     engine, log_exporta, log_clienti = _sandbox(tmp_path)
+    # il file operativo dei worker NON e' l'oggetto di questo banco di
+    # default: si punta a un percorso inesistente, cosi' i casi espliciti
+    # sono gli unici a leggerlo (come export-salta piu' sopra)
     env = dict(os.environ,
                NIVULT_ENGINE=str(engine),
                NIVULT_LOG_EXPORTA=str(log_exporta),
@@ -118,6 +154,9 @@ def _lancia(tmp_path):
                # copre il salto vero e proprio)
                NIVULT_EXPORT_SALTA_FILE=str(tmp_path / "export-salta-assente"),
                NIVULT_EXPORT_DIR=str(tmp_path / "exports-assente"),
+               NIVULT_EXPORT_WORKERS_FILE=str(
+                   workers_file or tmp_path / "export-workers-assente"),
+               **_env_warmup(tmp_path),
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
     proc = subprocess.run(["bash", str(SCRIPT)], check=False, env=env,
                           capture_output=True, text=True, timeout=60)
@@ -135,6 +174,7 @@ def _lancia_rete(tmp_path, catena_in_corso: bool):
                NIVULT_EXPORT_SALTA_FILE=str(tmp_path / "export-salta-assente"),
                NIVULT_EXPORT_DIR=str(tmp_path / "exports-assente"),
                STUB_PGREP_CATENA="1" if catena_in_corso else "0",
+               **_env_warmup(tmp_path),
                PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}")
     proc = subprocess.run(["bash", str(RETE_SCRIPT)], check=False, env=env,
                           capture_output=True, text=True, timeout=60)
@@ -167,6 +207,60 @@ def test_ambiente_visibile_a_ogni_anello_della_catena(tmp_path):
     segreto = _password_env()
     if segreto:
         assert segreto not in exporta + clienti + proc.stdout + proc.stderr
+    chiamate = _leggi_curl(tmp_path)
+    assert len(chiamate) == 5
+    assert "/v1/coverage" in chiamate[0]
+    assert "/v1/demo/stats" in chiamate[1]
+
+
+def _ambiente_sandbox(tmp_path):
+    engine, _, _ = _sandbox(tmp_path)
+    return dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ.get('PATH', '')}",
+                **_env_warmup(tmp_path)), engine / "deploy" / "riscalda-api.sh"
+
+
+def test_riscalda_api_una_tornata_completa_con_timeout_30(tmp_path):
+    env, script = _ambiente_sandbox(tmp_path)
+    proc = subprocess.run(["bash", str(script)], env=env, check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    chiamate = _leggi_curl(tmp_path)
+    assert len(chiamate) == 5
+    attesi = ("/v1/coverage", "/v1/demo/stats", "/v1/demo/companies",
+              "/v1/demo/jobs?q=python", "/v1/demo/technologies?q=python")
+    for riga, percorso in zip(chiamate, attesi, strict=True):
+        assert riga.endswith(percorso)
+        assert "--max-time 30" in riga
+        assert "X-Nivult-Warmup: 1" in riga
+    assert "--retry-connrefused" in chiamate[0]
+
+
+def test_riscalda_api_errore_http_non_fallisce_la_tornata(tmp_path):
+    env, script = _ambiente_sandbox(tmp_path)
+    env["STUB_CURL_FAIL"] = "1"
+    proc = subprocess.run(["bash", str(script)], env=env, check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0
+    assert len(_leggi_curl(tmp_path)) == 5
+
+
+def test_riscalda_api_background_non_blocca_e_non_fallisce(tmp_path):
+    env, script = _ambiente_sandbox(tmp_path)
+    env["STUB_CURL_SLEEP"] = "2"
+    env["STUB_CURL_FAIL"] = "1"
+    inizio = __import__("time").monotonic()
+    proc = subprocess.run(["bash", str(script), "--background"], env=env,
+                          check=False, capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0
+    assert __import__("time").monotonic() - inizio < 1
+    assert len(_leggi_curl(tmp_path, attese=1)) == 1
+
+
+def test_dropin_systemd_execstartpost_non_bloccante():
+    testo = DROPIN_WARMUP.read_text(encoding="utf-8")
+    assert "[Service]" in testo
+    assert ("ExecStartPost=-/opt/nivult/engine/deploy/riscalda-api.sh --background"
+            in testo)
 
 
 def test_la_riga_cron_delle_0545_invoca_lo_script():
@@ -194,6 +288,46 @@ def test_la_riga_cron_delle_0545_invoca_lo_script():
             for anello in anelli:
                 assert not re.match(r"^\s*[A-Z_][A-Z0-9_]*=", anello), \
                     f"prefisso non-export in catena multipla: {riga}"
+
+
+@pytest.mark.parametrize("contenuto", ["3", " 2 \n", "4\n\n"])
+def test_workers_validi_dal_file_operativo(tmp_path, contenuto):
+    # accensione a caldo: il file operativo dice 2-4 worker e la catena li
+    # esporta a esporta, con riga di log di audit
+    percorso = tmp_path / "export-workers"
+    percorso.write_text(contenuto)
+    atteso = contenuto.strip()[0]
+    proc, log_exporta, _ = _lancia(tmp_path, workers_file=percorso)
+    assert proc.returncode == 0, f"catena interrotta: {proc.stderr[-500:]}"
+    log = log_exporta.read_text()
+    assert f"EXPORT WORKERS: {percorso} = {atteso}" in log
+    assert f"WORKERS={atteso}" in log
+
+
+@pytest.mark.parametrize("contenuto",
+                         [None, "", "\n", "0", "5", "9", "abc", "2.5", "-1", "03"])
+def test_workers_assente_vuoti_o_non_validi_vanno_seriale_con_log(tmp_path, contenuto):
+    # fail-safe verso il seriale, SEMPRE con riga di log: assente, vuoto,
+    # non intero, fuori range o non canonico
+    percorso = tmp_path / "export-workers"
+    if contenuto is not None:
+        percorso.write_text(contenuto)
+    proc, log_exporta, _ = _lancia(tmp_path, workers_file=percorso)
+    assert proc.returncode == 0, f"catena interrotta: {proc.stderr[-500:]}"
+    log = log_exporta.read_text()
+    assert "uso 1 (seriale)" in log
+    assert "WORKERS=1" in log
+
+
+def test_il_campione_delle_0546_resta_seriale():
+    # il campione delle 05:46 ha la sua riga cron e NON passa da
+    # export-giornaliero.sh: nessun riferimento al file operativo dei worker
+    proc = subprocess.run(["bash", str(CRON_SH), "--print"], check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0
+    riga = next(r for r in proc.stdout.splitlines()
+                if r.startswith("46 5 * * *") and "esporta" in r)
+    assert "EXPORT_WORKERS" not in riga and "export-workers" not in riga
 
 
 def test_il_pattern_della_regressione_verrebbe_intercettato():
@@ -246,6 +380,9 @@ def test_rete_costruisce_con_ambiente_e_lock_quando_la_catena_e_chiusa(tmp_path)
     assert "AGG_THREADS=presente" in riga
     assert "AGG_MEMORIA=presente" in riga
     assert "catena export ancora in corso" not in log
+    chiamate = _leggi_curl(tmp_path)
+    assert len(chiamate) == 5
+    assert "/v1/coverage" in chiamate[0]
 
 
 def _password_env():

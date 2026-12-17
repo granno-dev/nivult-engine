@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,10 +54,25 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def test_default_coerente_tra_generatore_e_audit(monkeypatch):
+    import ast
+
     import audit_ats_seo
 
-    assert ps.VETRINA_SEO_DEFAULT == VETRINA_SEO_ATTESA
-    assert audit_ats_seo.VETRINA_SEO_DEFAULT == VETRINA_SEO_ATTESA
+    # conftest.py imposta NIVULT_VETRINA_SEO_DIR su tmp per tutti i test:
+    # il default di produzione si verifica sul fallback dichiarato nei moduli.
+    for modulo in (ps, audit_ats_seo):
+        albero = ast.parse(Path(modulo.__file__).read_text(encoding="utf-8"))
+        assegnazione = next(
+            n for n in albero.body
+            if isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "VETRINA_SEO_DEFAULT"
+                for t in n.targets))
+        get_env = next(
+            n for n in ast.walk(assegnazione.value)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "get")
+        assert ast.literal_eval(get_env.args[1]) == str(VETRINA_SEO_ATTESA)
+    assert Path(os.environ["NIVULT_VETRINA_SEO_DIR"]).is_relative_to(Path("/tmp"))
     monkeypatch.setenv("NIVULT_VETRINA_SEO_DIR", "/tmp/altra-vetrina")
     assert Path(os.environ["NIVULT_VETRINA_SEO_DIR"]) == Path("/tmp/altra-vetrina")
     assert audit_ats_seo.main.__defaults__ is None  # main() legge argparse
@@ -228,6 +244,9 @@ def _prepara_repo_pubblicazione(tmp_path: Path) -> tuple[Path, Path, Path]:
     (seo / "_redirects").write_text("/stantio / 301\n")
     (seo / ".generazione.json").write_text(json.dumps({
         "date": datetime.now(UTC).date().isoformat(), "ats_pages": 28}))
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "manifest-ultimo.json").write_text(json.dumps(_manifest_vetrina()))
     return origin, base, other, seo, head_manuale
 
 
@@ -238,6 +257,7 @@ def _lancia_pubblica(base: Path, seo: Path, tmp_path: Path) -> subprocess.Comple
         "NIVULT_VETRINA_SEO_DIR": str(seo),
         "NIVULT_VETRINA_LOG": str(tmp_path / "pagine-seo.log"),
         "NIVULT_SEO_TMPDIR": str(tmp_path),
+        "NIVULT_EXPORT_DIR": str(tmp_path / "exports"),
         "GIT_SSH_COMMAND": "/bin/true",
         "PYTHONPATH": str(ROOT / "src"),
     }
@@ -249,7 +269,7 @@ def test_pubblica_vetrina_da_origin_main_senza_perdere_manuali(tmp_path):
     _origin, base, other, seo, _head_manuale = _prepara_repo_pubblicazione(tmp_path)
     idx_other = other / "vetrina" / "index.html"
     prima = idx_other.read_text(encoding="utf-8")
-    idx_other.write_text(prima.replace('data-stat="jobs">6.3M+<', 'data-stat="jobs">1+<'))
+    idx_other.write_text(re.sub(r'(data-stat="jobs">)[^<]+(<)', r"\g<1>1+\g<2>", prima))
     _git(other, "add", "vetrina/index.html")
     _git(other, "commit", "-m", "contatore volutamente diverso")
     _git(other, "push", "origin", "main")

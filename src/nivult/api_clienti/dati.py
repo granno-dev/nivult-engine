@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import datetime as dt
 import gzip
 import json
@@ -272,6 +273,8 @@ def apri(percorso: str | None = None) -> None:
             _con = None
         _con_mtime = None
         _percorso = percorso or os.environ.get("API_CLIENTI_DB") or PERCORSO
+    with _copertura_cache_lock:
+        _copertura_cache.clear()
 
 
 def _iso(v):
@@ -1514,85 +1517,32 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
     return companies, [], _demo_snapshot_date(), loaded_key
 
 
-def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
-    limite = max(1, min(int(limite or 5), 5))
-    par: dict = {}
-    dove = ["company IS NOT NULL", "trim(company) <> ''", *_demo_quality("aziende", par)]
-    if filtri.get("q"):
-        par["q"] = _like(filtri["q"])
-        dove.append("(company ILIKE $q ESCAPE '\\'"
-                    " OR coalesce(raw->>'domain', raw->>'website', '') ILIKE $q ESCAPE '\\'"
-                    " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
-    if filtri.get("country"):
-        dove.append("upper(country) = $country")
-        par["country"] = filtri["country"]
-    if filtri.get("ats"):
-        dove.append("lower(ats) = lower($ats)")
-        par["ats"] = filtri["ats"]
-    _where_tech(dove, par, filtri)
-    condizione = " AND ".join(dove)
-    with _lock:
-        righe = _conn().execute(f"""
-            SELECT raw FROM aziende
-             WHERE {condizione}
-             ORDER BY employees DESC NULLS LAST, lower(company), ats, company_slug
-             LIMIT {limite + 1}""", par).fetchall()
-    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            len(righe) > limite, _demo_snapshot_date())
-
-
-def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
-    limite = max(1, min(int(limite or 5), 5))
-    mapped = {
-        "country": filtri.get("country"),
-        "technologies": filtri.get("technologies"),
-        "ats": filtri.get("ats"),
-        "remote_values": [filtri["remote"]] if filtri.get("remote") else None,
-        "dal": filtri.get("posted_after"),
-    }
-    dove, par = _dove_export(mapped)
-    dove += " AND company IS NOT NULL AND trim(company) <> ''"
-    dove += " AND " + " AND ".join(_demo_quality("offerte", par))
-    if filtri.get("q"):
-        par["q"] = _like(filtri["q"])
-        dove += (" AND (title ILIKE $q ESCAPE '\\'"
-                 " OR company ILIKE $q ESCAPE '\\'"
-                 " OR coalesce(raw->>'company_domain', '') ILIKE $q ESCAPE '\\'"
-                 " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
-    with _lock:
-        righe = _conn().execute(f"""
-            SELECT raw FROM offerte
-             WHERE {dove}
-             ORDER BY posted_at DESC NULLS LAST, id DESC
-             LIMIT {limite + 1}""", par).fetchall()
-    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            len(righe) > limite, _demo_snapshot_date())
-
-
 def demo_tecnologie(q: str) -> dict:
     """Demo pubblica anonima: tecnologie e metadati, mai identita' aziendali."""
-    dove = [("len(list_filter(technologies, "
-             "lambda x: contains(lower(x), lower($q)))) > 0"),
+    dove = ["contains(lower(array_to_string(technologies, ' ')), lower($q))",
             "company IS NOT NULL"]
     par: dict = {"q": q}
     _escludi_fonti(dove, par)
     with _lock:
         righe = _conn().execute(f"""
-            SELECT company, country, industry,
-                   list_filter(technologies,
-                               lambda x: contains(lower(x), lower($q))) AS tec
+            SELECT company, country, industry, technologies
               FROM aziende
              WHERE {' AND '.join(dove)}
              ORDER BY employees DESC NULLS LAST, company
              LIMIT 24""", par).fetchall()
+    q_cf = q.casefold()
     visti: set[str] = set()
     out = []
-    for c, paese, settore, tec in righe:
+    for c, paese, settore, technologies in righe:
         if c.lower() in visti or re.fullmatch(r"Q\d+", c):
+            continue
+        tec = [t for t in (technologies or [])
+               if isinstance(t, str) and q_cf in t.casefold()]
+        if not tec:
             continue
         visti.add(c.lower())
         out.append({"country": paese, "industry": settore,
-                    "technologies": list(tec)[:5]})
+                    "technologies": tec[:5]})
         if len(out) == 2:
             break
     return {"esempi": out, "altre": len(righe) > len(out)}
@@ -1773,7 +1723,42 @@ def _copertura(tabella: str = "copertura", cursor=None) -> dict:
     return out
 
 
+_copertura_cache: dict[tuple[str, float | None, str], dict] = {}
+_copertura_cache_lock = threading.Lock()
+_copertura_fetch_lock = threading.Lock()
+
+
 def copertura() -> dict:
+    """I fill-rate dichiarati dal manifest dell'export, con cache in RAM.
+
+    La copertura cambia solo quando il builder sostituisce il file DuckDB
+    (o cambia la modalita' di lettura aziende): la chiave e' (file, mtime,
+    mode), come per demo.technologies(). Una copia difensiva evita che un
+    chiamante muti il payload condiviso.
+    """
+    try:
+        mtime = os.path.getmtime(_percorso)
+    except OSError:
+        mtime = None
+    mode = company_source()
+    key = (_percorso, mtime, mode)
+    with _copertura_cache_lock:
+        cached = _copertura_cache.get(key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+    with _copertura_fetch_lock:
+        with _copertura_cache_lock:
+            cached = _copertura_cache.get(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+        calcolata = _copertura_calcola(mode)
+        with _copertura_cache_lock:
+            _copertura_cache.clear()
+            _copertura_cache[key] = calcolata
+        return copy.deepcopy(calcolata)
+
+
+def _copertura_calcola(mode: str) -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
     Forma: {campo: pct} per le offerte, piu' la chiave "companies" col
@@ -1787,7 +1772,6 @@ def copertura() -> dict:
     rimozione. Chiave "third_party_attributions": licenze delle fonti aperte
     di terzi presenti nell'export (voce PDL solo se l'export dichiara campi
     di provenienza PDL, licenza CC BY 4.0)."""
-    mode = company_source()
     out = _copertura()
     if mode == "shadow":
         shadow = _copertura(_shadow_table("copertura_shadow"))

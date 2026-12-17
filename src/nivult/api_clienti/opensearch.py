@@ -16,6 +16,8 @@ from nivult.ats.pii import sanitize_record
 
 URL = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9200")
 INDEX = os.environ.get("OPENSEARCH_INDEX", "nivult_jobs_active")
+DEMO_TIMEOUT = httpx.Timeout(1.0, connect=0.3)
+DEMO_SEARCH_TIMEOUT = "750ms"
 _client: httpx.Client | None = None
 
 
@@ -152,9 +154,13 @@ def _query(filtri: dict) -> dict:
     return {"bool": bool_query}
 
 
-def _chiamata(c: httpx.Client, percorso: str, body: dict) -> dict:
+def _chiamata(c: httpx.Client, percorso: str, body: dict,
+              timeout: httpx.Timeout | None = None) -> dict:
     try:
-        r = c.post(percorso, json=body)
+        if timeout is None:
+            r = c.post(percorso, json=body)
+        else:
+            r = c.post(percorso, json=body, timeout=timeout)
         r.raise_for_status()
         return r.json()
     except httpx.TimeoutException as e:
@@ -209,6 +215,7 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
     query = {"bool": {
         "filter": filters,
         "must_not": [
+            {"terms": {"ats": sorted(PIATTAFORME_ESCLUSE_PUBBLICO)}},
             {"terms": {"company_domain": sorted(dati.DEMO_DOMAIN_BLOCKLIST)}},
             *[{"match_phrase": {"company": marker}} for marker in dati.DEMO_STAFFING_MARKERS],
         ],
@@ -220,14 +227,17 @@ def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool]:
             "operator": "and", "type": "best_fields"}}]
     body = {
         "query": query, "track_total_hits": False, "size": limite + 1,
+        "timeout": DEMO_SEARCH_TIMEOUT,
         "_source": ["id", "title", "company", "company_slug", "company_domain", "country",
                     "city", "ats", "source_type", "technologies", "posted_at", "last_seen",
-                    "remote"],
+                    "remote", "remote_scope"],
         "sort": [{"posted_at": {"order": "desc", "missing": "_last"}},
                  {"id": {"order": "desc", "missing": "_last"}}],
     }
     with _http_client() as client:
-        result = _chiamata(client, f"/{INDEX}/_search", body)
+        result = _chiamata(client, f"/{INDEX}/_search", body, timeout=DEMO_TIMEOUT)
+    if result.get("timed_out"):
+        raise psycopg.errors.QueryCanceled("OpenSearch demo query timed out")
     hits = result["hits"]["hits"]
     rows = []
     for hit in hits:

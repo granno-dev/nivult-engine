@@ -78,5 +78,10 @@ export AGG_THREADS=1
 export AGG_MEMORIA=4GB
 export API_CLIENTI_DB=/opt/nivult/api-clienti/api-clienti.duckdb
 
-exec flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock \
+flock -w 7200 /var/run/nivult-api-clienti-aggiorna.lock \
   "$ENGINE/.venv/bin/python" -m nivult.api_clienti.aggiorna >> "$LOG_API_CLIENTI" 2>&1
+rc=$?
+if [[ $rc -eq 0 ]]; then
+  "$ENGINE/deploy/riscalda-api.sh" --background || true
+fi
+exit $rc

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 import threading
@@ -10,11 +11,14 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import psycopg
+import psycopg_pool
 
-from nivult.ats.tech_projection import filtra_tecnologie
+from nivult.ats.tech_projection import filtra_tecnologie, normalizza_filtro_tecnologie
 
 from . import dati, opensearch, vivo
 from .explorer import clean_company_name
+
+log = logging.getLogger(__name__)
 
 DEMO_LIMIT = 5
 DEMO_CACHE_TTL = 600
@@ -107,9 +111,11 @@ def normalize_filters(kind: str, params) -> dict:
     technologies = []
     seen = set()
     for value in raw_technologies.split(","):
-        value = value.strip().lower()
+        value = value.strip()
         if not value:
             continue
+        canonical, _valid = normalizza_filtro_tecnologie(value)
+        value = (canonical or value).strip().lower()
         if len(value) > 80:
             raise ValueError("technology values must be at most 80 characters")
         if value not in seen:
@@ -398,8 +404,12 @@ def _cached(kind: str, filters: dict, loader) -> dict:
         return cached
     payload = loader()
     if kind == "jobs" and wave3 and filters.get("technologies"):
-        payload["meta"]["technology_adoption"] = vivo.demo_technology_adoption(
-            filters["technologies"])
+        try:
+            payload["meta"]["technology_adoption"] = vivo.demo_technology_adoption(
+                filters["technologies"])
+        except (psycopg.Error, psycopg_pool.PoolTimeout) as exc:
+            log.warning("demo technology_adoption non disponibile: %s", type(exc).__name__)
+            payload["meta"]["technology_adoption"] = []
     _cache.set(key, payload)
     return payload
 
@@ -652,15 +662,26 @@ def jobs(params) -> dict:
 
 
 def _load_jobs(filters: dict) -> dict:
-    if filters.get("q"):
-        if filters.get("geoname_id"):
-            raise psycopg.OperationalError("geoname text search requires OpenSearch geo support")
-        rows, has_more = opensearch.demo_jobs(filters, filters["limit"])
-        return _payload("jobs", filters, rows, has_more,
-                        dati._demo_snapshot_date(), "opensearch_direct")
     if filters.get("remote_scope") or filters.get("geoname_id"):
+        if filters.get("q"):
+            raise psycopg.OperationalError("geoname text search requires OpenSearch geo support")
         rows, has_more, snapshot_date = vivo.demo_jobs(filters, filters["limit"])
         return _payload("jobs", filters, rows, has_more, snapshot_date, "postgres_wave3")
     rows, has_more = opensearch.demo_jobs(filters, filters["limit"])
     return _payload("jobs", filters, rows, has_more,
                     dati._demo_snapshot_date(), "opensearch_direct")
+
+
+def technologies(q: str) -> dict:
+    percorso = getattr(dati, "_percorso", None)
+    try:
+        mtime = os.path.getmtime(percorso) if percorso else None
+    except OSError:
+        mtime = None
+    key = ("technologies", percorso, mtime, q.casefold())
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    payload = dati.demo_tecnologie(q)
+    _cache.set(key, payload)
+    return payload

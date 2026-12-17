@@ -6,7 +6,7 @@ Customer-facing overview and technical documentation for the RapidAPI listing. E
 
 ## 1. LONG DESCRIPTION
 
-Query **6.3M+ active job postings** and **72,000+ company records** across **240+ countries and territories**. The maintained Nivult index covers **66 source platforms**, including ATS and public employment sources, with daily refreshes and closed-posting detection.
+Query **5.8M+ active job postings** and **72,000+ company records** across **240+ countries and territories**. The maintained Nivult index covers **60+ source platforms**, including ATS and public employment sources, with daily refreshes and closed-posting detection.
 
 Search records from **Workday, Greenhouse, Lever, Ashby, SmartRecruiters, iCIMS, SAP SuccessFactors**, and other supported sources. The API queries the existing index; it does not scrape employer sites on demand.
 
@@ -29,7 +29,7 @@ For **Daily Delta feeds, paid filtered JSONL exports, more than 50K–100K credi
 
 **Spotlight 1 — Maintained global coverage**
 
-Access 6.3M+ active postings from 72,000+ company records across 240+ countries and territories. Sources include employer source platforms, career sites, staffing sources, and public employment portals.
+Access 5.8M+ active postings from 72,000+ company records across 240+ countries and territories. Sources include employer source platforms, career sites, staffing sources, and public employment portals.
 
 **Spotlight 2 — Filters for precise slices**
 
@@ -118,7 +118,7 @@ Returns active postings. Unknown query parameters are ignored; unknown filter va
 
 Successful RapidAPI responses include `X-RapidAPI-Billing: Credits=N`, where `N` is the number of returned jobs; an empty page returns `Credits=0`.
 
-`technology` is a case-insensitive exact match against extracted, normalized technologies, not arbitrary text search. `ats=bundesagentur`, used alone, is an alias for `bundesanstellung`.
+`technology` is a case-insensitive exact match against extracted, normalized technologies, not arbitrary text search.
 
 ### Employer, location, and source filters
 
@@ -150,13 +150,13 @@ Available fields include employer name, domain, active-job count, industry, lega
 
 Successful RapidAPI responses include `X-RapidAPI-Billing: Credits=3N`, where `N` is the number of returned companies; an empty page returns `Credits=0`.
 
-## GET /v1/companies/{piattaforma}/{slug}
+## GET /v1/companies/{ats}/{slug}
 
 Returns one company record. Supply both the ATS/source and employer slug from a job or company record. A missing company returns 404 with `X-RapidAPI-Billing: Credits=0`. A successful record bills 3 custom credits and returns `X-RapidAPI-Billing: Credits=3`.
 
 ## GET /v1/coverage
 
-Returns percentages from 0 to 100 for the documented set of fields measured in the latest export. Company-field percentages are nested under `aziende`. It does not claim coverage for every possible response field. Direct accounts pay 0 credits and can use it at zero balance. RapidAPI returns `X-RapidAPI-Billing: Credits=0`.
+Returns percentages from 0 to 100 for the documented set of fields measured in the latest export. Company-field percentages are nested under `companies`, and third-party license notices are listed under `third_party_attributions`. It does not claim coverage for every possible response field. Direct accounts pay 0 credits and can use it at zero balance. RapidAPI returns `X-RapidAPI-Billing: Credits=0`.
 
 ## GET /v1/usage
 
@@ -176,7 +176,7 @@ The Delta endpoint returns 403 through RapidAPI. One-time direct top-ups do not 
 - **401** — missing, invalid, or revoked credentials.
 - **403** — the channel or direct subscription does not include the requested resource.
 - **404** — company or requested resource not found.
-- **422** — FastAPI parameter validation failed, such as `limit=0`, `limit=501`, or a non-integer limit. Its `detail` is an array.
+- **422** — Parameter validation failed, such as `limit=0`, `limit=501`, or a non-integer limit. Its `detail` is an array.
 - **429** — RapidAPI plan quota/rate limit, backend rate limit, or exhausted direct credits on paid-data endpoints. Direct Usage and coverage never return 429 for zero balance.
 - **503** — the direct credit counter or database is temporarily unavailable; the request fails closed.
 
