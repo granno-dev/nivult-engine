@@ -555,7 +555,7 @@ def demo_tecnologie(request: Request, q: str = Query(default="")):
     q = q.strip()
     if not _DEMO_RX.fullmatch(q):
         raise HTTPException(400, "invalid characters in search query")
-    d = dati.demo_tecnologie(q)
+    d = demo.technologies(q)
     return _demo_response(request, _con_chiavi_italiane("technologies", {
         "query": q,
         "data": d["esempi"],
