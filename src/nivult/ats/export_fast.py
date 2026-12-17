@@ -8,7 +8,7 @@ from multiprocessing import Pool
 
 import psycopg
 
-from .company_names import nome_valido
+from .company_names import nome_sql_permissivo
 from .export_io import riga_orjson
 from .export_quality import aggiorna_indice
 from .export_sidecar import _FETCH_SQL, CLEANER_VERSION, CONTENT_HASH_SQL, _clean_row
@@ -104,10 +104,11 @@ def _complete_row(row, misses, companies, dup_fonti, technologies):
     company = companies.get((values[2], values[3]))
     source_type = _source_type(company, values[2])
     live_name = company[0] if company else None
-    pid, slug = values[2], values[3]
-    live_ok = live_name if nome_valido(live_name, pid, slug) else None
-    raw_ok = raw_name if nome_valido(raw_name, pid, slug) else None
-    fallback_ok = raw_fallback if nome_valido(raw_fallback, pid, slug) else None
+    # Stessa scelta del candidato di COMPANY_SQL (predicato senza contesto);
+    # il giudizio finale con l'account lo da' `nome_uscita` in `_riga_attiva`.
+    live_ok = live_name if nome_sql_permissivo(live_name) else None
+    raw_ok = raw_name if nome_sql_permissivo(raw_name) else None
+    fallback_ok = raw_fallback if nome_sql_permissivo(raw_fallback) else None
     values[4] = raw_ok if source_type == "aggregator" else live_ok or raw_ok or fallback_ok
     values[19] = values[54] if clean else miss[2]
     values[39] = values[55] if clean else miss[3]

@@ -146,6 +146,9 @@ def _meta_nome_azienda(az: dict, jobs, client) -> dict | None:
     pid, slug = az["platform_id"], az["slug"]
     if nome_valido(az.get("company_name"), pid, slug):
         return None
+    if (az.get("company_name_source") or "").startswith("ripara:"):
+        return None   # nome tolto da una riparazione rivista: non si rimette
+
     nome = nome_unico([j.raw for j in jobs], pid, slug)
     fonte = "raw" if nome else None
     if not nome and not az.get("company_name_source"):
@@ -156,11 +159,11 @@ def _meta_nome_azienda(az: dict, jobs, client) -> dict | None:
         if url:
             try:
                 r = client.get(url)
-                if r.status_code == 200:
-                    nome = nome_da_html(r.text, pid, slug)
-                    fonte = "board" if nome else "unresolved"
+                nome = nome_da_html(r.text, pid, slug) if r.status_code == 200 else None
             except Exception as exc:  # noqa: BLE001
                 log.debug("metadata azienda non letti %s/%s: %s", pid, slug, exc)
+            # Anche su non-200 o eccezione: il marcatore ferma la richiesta al giro dopo.
+            fonte = "board" if nome else "unresolved"
     if nome or fonte == "unresolved":
         return {"company_name": nome, "company_name_source": fonte}
     return None

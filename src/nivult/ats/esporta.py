@@ -42,6 +42,7 @@ import psycopg
 
 from nivult.ats.aziende_dettagli import dipendenti
 from nivult.ats.aziende_pdl import DATASET as PDL_DATASET
+from nivult.ats.company_names import nome_uscita
 from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
 from nivult.ats.export_parallel import (
@@ -754,7 +755,7 @@ def _riga_attiva(r, bench: dict, proiezione=None, *,
     return {
         "id": str(r[0]), "title": titolo_pubblico(r[1], r[5]), "ats": r[2],
         "company_slug": r[3],
-        "company": pulisci(r[4]), "url": r[5],
+        "company": pulisci(nome_uscita(r[4], r[2], r[3])), "url": r[5],
         "country": luogo["country"], "city": luogo["city"],
         "location": r[8], "language": r[9],
         "seniority": normalizza_seniority(r[10]),

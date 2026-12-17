@@ -31,6 +31,7 @@ import psycopg
 import psycopg_pool
 from psycopg.rows import dict_row
 
+from nivult.ats.company_names import nome_uscita
 from nivult.ats.esporta import (
     SorgenteTecnologie,
     _skills_pulite,
@@ -543,7 +544,7 @@ def _riga_export(j: dict, statement_timeout_ms: int | None = None) -> dict:
     riga = {
         "id": str(j["id"]), "title": titolo_pubblico(j["title"], j["url"]),
         "ats": j["platform_id"],
-        "company_slug": j["slug"], "company": pulito(j["company"]), "url": j["url"],
+        "company_slug": j["slug"], "company": pulito(nome_uscita(j["company"], j["platform_id"], j["slug"])), "url": j["url"],
         "source_type": normalizza_source_type(j.get("source_type")) or "direct",
         "company_domain": normalizza_dominio(j.get("company_domain")),
         "country": luogo["country"], "city": luogo["city"], "location": j["location"],

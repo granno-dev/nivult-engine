@@ -1,210 +1,147 @@
-"""Guardie di sicurezza dello script di riparazione nomi datori (17/12/2026)."""
-from __future__ import annotations
-
+"""Riparazione nomi 17/12 su Postgres usa-e-getta (NOMI7_PG_DSN) + regola unica in uscita."""
+import hashlib
 import importlib.util
 import json
-from pathlib import Path
+import os
+import sys
+import uuid
 
 import pytest
 
-SCRIPT = Path(__file__).parent / "migrazioni" / "2026-12-17" / "ripara_nomi_datori.py"
-spec = importlib.util.spec_from_file_location("ripara_nomi_datori", SCRIPT)
-ripara = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ripara)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from nivult.ats.company_names import nome_sql_permissivo, nome_uscita, nome_valido, sql_nome_valido
 
-HEADER = ("tenant\tpiattaforma\tofferte\tnome attuale\tdominio attuale\t"
-          "nome proposto\tdominio proposto\tprova con fonte\tclasse\n")
+_spec = importlib.util.spec_from_file_location("ripara", os.path.join(
+    os.path.dirname(__file__), "migrazioni", "2026-12-17", "ripara_nomi_datori.py"))
+rip = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rip)
+DSN = os.environ.get("NOMI7_PG_DSN")
 
-
-def _tsv(tmp_path, righe):
-    p = tmp_path / "proposte.tsv"
-    p.write_text(HEADER + "".join("\t".join(r) + "\n" for r in righe), encoding="utf-8")
-    return str(p)
-
-
-def _riga(**kw):
-    base = ["boschgroup", "smartrecruiters", "5391", "Q129567265", "",
-            "Bosch Group", "", "SmartRecruiters feed raw.company.name='Bosch Group'", "A"]
-    keys = ["tenant", "piattaforma", "offerte", "nome_attuale", "dominio_attuale",
-            "nome_nuovo", "dominio_nuovo", "fonte", "classe"]
-    d = dict(zip(keys, base, strict=True))
-    d.update(kw)
-    return [d[k] for k in keys]
+CASI = [("Portal", "greenhouse", "portalbiotech"), ("Portal", "greenhouse", "acme"),
+        ("Pinpoint", "lever", "pinpointpharma"), ("Pinpoint", "lever", "acme"),
+        ("Home", None, None), ("Home", "greenhouse", "acme"), ("NA", None, None),
+        ("Internal", "icims", "careers-x"), ("Kariera", "smartrecruiters", "kariera"),
+        ("Hiring", "ashby", "acme"), ("Smart Jobs", "smartrecruiters", "smartjobs"),
+        ("Q12345", None, None), ("Careers", None, None), ("Acme GmbH", "workday", "acme"),
+        ("Stellenangebote", "jsonld", "x.de"), ("  Jobs  ", None, None)]
 
 
-def test_carica_proposte_rifiuta_qid_e_segnaposto(tmp_path):
-    with pytest.raises(SystemExit, match="QID/segnaposto"):
-        ripara.carica_proposte(_tsv(tmp_path, [_riga(nome_nuovo="Q2649115")]))
-    with pytest.raises(SystemExit, match="QID/segnaposto"):
-        ripara.carica_proposte(_tsv(tmp_path, [_riga(nome_nuovo="iCIMS Careers Portal")]))
-    with pytest.raises(SystemExit, match="senza prova"):
-        ripara.carica_proposte(_tsv(tmp_path, [_riga(
-            classe="C/E", nome_attuale="AC Hotels", dominio_attuale="acdc.com",
-            nome_nuovo="Marriott International", dominio_nuovo="marriott.com", fonte="")]))
+def test_falsi_positivi_d():
+    v = {(n, p, s): nome_valido(n, p, s) for n, p, s in CASI}
+    assert v[("Portal", "greenhouse", "portalbiotech")] and not v[("Portal", "greenhouse", "acme")]
+    assert v[("Pinpoint", "lever", "pinpointpharma")] and not v[("Pinpoint", "lever", "acme")]
+    assert v[("Home", None, None)] and v[("NA", None, None)]
+    assert not v[("Home", "greenhouse", "acme")] and not v[("Internal", "icims", "careers-x")]
+    assert v[("Kariera", "smartrecruiters", "kariera")] and not v[("Hiring", "ashby", "acme")]
+    assert v[("Smart Jobs", "smartrecruiters", "smartjobs")]
 
 
-class _Result:
-    def __init__(self, rows, rowcount=None):
-        self._rows = rows
-        self.rowcount = len(rows) if rowcount is None else rowcount
-
-    def fetchone(self):
-        return self._rows[0] if self._rows else None
-
-    def fetchall(self):
-        return self._rows
-
-
-class _FakeConn:
-    def __init__(self, nome_db="Q129567265", dom_db=None):
-        self.riga = ("11111111-1111-1111-1111-111111111111", nome_db, None, dom_db, None)
-        self.chiamate = []
-        self.opzioni = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_a):
-        return None
-
-    def rollback(self):
-        self.chiamate.append(("ROLLBACK", ()))
-
-    def execute(self, sql, params=()):
-        self.chiamate.append((sql.strip(), params))
-        if sql.strip().startswith("SELECT id::text"):
-            return _Result([self.riga])
-        if sql.strip().startswith("SELECT claim_id::text"):
-            return _Result([("22222222-2222-2222-2222-222222222222",)])
-        if sql.strip().startswith("SELECT company_name FROM company_domains"):
-            return _Result([(self.riga[1],)])
-        if sql.strip().startswith("UPDATE"):
-            return _Result([], rowcount=1)
-        return _Result([])
-
-    def transaction(self):
-        class _Tx:
-            def __enter__(self_inner):
-                return self_inner
-
-            def __exit__(self_inner, *_a):
-                return None
-        return _Tx()
+def test_regola_unica_in_uscita():
+    """Export classico e API vivo: nome_uscita sul candidato di COMPANY_SQL.
+    Export veloce: candidato scelto con lo specchio del SQL, poi nome_uscita."""
+    from nivult.ats.export_fast import _complete_row
+    for nome, p, s in CASI:
+        riga = [None] * 62
+        riga[0], riga[2], riga[3], riga[52], riga[53] = 1, p, s, None, None
+        valori, _ = _complete_row(riga, {1: (None, None, None, None, None)},
+                                  {(p, s): (nome, None, None)}, {}, {})
+        veloce = nome_uscita(valori[4], p, s)
+        classico = nome_uscita(nome if nome_sql_permissivo(nome) else None, p, s)
+        assert veloce == classico, (nome, p, s)
 
 
-def test_dry_run_solo_lettura_e_piano_corretto(monkeypatch, tmp_path):
-    conn = _FakeConn()
-    visto = {}
-
-    def _connect(dsn, *, scrittura):
-        visto["scrittura"] = scrittura
-        return conn
-
-    monkeypatch.setattr(ripara, "_connetti", _connect)
-    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://finto/nivult_ats")
-    tsv = _tsv(tmp_path, [_riga()])
-    assert ripara.main(["--proposte", tsv, "--dry-run"]) == 0
-    assert visto["scrittura"] is False
-    for sql, _ in conn.chiamate:
-        assert sql.startswith("SELECT ") or sql == "ROLLBACK", sql
-    piano = ripara.pianifica(conn, ripara.carica_proposte(tsv))
-    assert piano[0]["esito"] == "da_riparare"
-    assert piano[0]["nuovo_nome"] == "Bosch Group"
-    assert piano[0]["claim_ids"] == ["22222222-2222-2222-2222-222222222222"]
+@pytest.fixture
+def conn():
+    if not DSN:
+        pytest.skip("NOMI7_PG_DSN assente")
+    import psycopg
+    c = psycopg.connect(DSN, autocommit=True)
+    c.execute("DROP TABLE IF EXISTS ats_companies, company_claims, company_domains")
+    c.execute("""CREATE TABLE ats_companies(id uuid PRIMARY KEY, platform_id text, slug text,
+        company_name text, company_name_source text, site_domain text, site_domain_source text)""")
+    c.execute("CREATE TABLE company_claims(claim_id uuid PRIMARY KEY, status text)")
+    c.execute("CREATE TABLE company_domains(domain text PRIMARY KEY, company_name text)")
+    yield c
+    c.close()
 
 
-def test_applica_senza_conferma_o_backup_non_si_connette(monkeypatch, tmp_path):
-    monkeypatch.setenv("ATS_DATABASE_URL", "postgresql://finto/nivult_ats")
-    monkeypatch.setattr(ripara, "_connetti", lambda *a, **k: pytest.fail("non doveva connettersi"))
-    tsv = _tsv(tmp_path, [_riga()])
-    assert ripara.main(["--proposte", tsv, "--applica"]) == 2
-    assert ripara.main(["--proposte", tsv, "--applica", "--conferma"]) == 2
-    esistente = tmp_path / "backup.jsonl"
-    esistente.write_text("non toccare")
-    assert ripara.main(["--proposte", tsv, "--applica", "--conferma",
-                        "--backup-file", str(esistente)]) == 2
-    assert esistente.read_text() == "non toccare"
+def test_sql_uguale_allo_specchio(conn):
+    for nome in [n for n, _, _ in CASI] + ["https://x", "", " ", "Q1234 ", "N/A", "jobboard x"]:
+        sql = conn.execute(f"SELECT coalesce({sql_nome_valido('%(n)s::text')}, false)", {"n": nome}).fetchone()[0]
+        assert sql == nome_sql_permissivo(nome), nome
+    for nome, p, s in CASI:   # col contesto il SQL resta piu' permissivo
+        sql = conn.execute("SELECT " + sql_nome_valido("%(n)s::text", "%(p)s::text", "%(s)s::text"),
+                           {"n": nome, "p": p, "s": s}).fetchone()[0]
+        assert sql or not nome_valido(nome, p, s), (nome, p, s)
 
 
-def test_applica_e_annulla_chirurgico(tmp_path):
-    conn = _FakeConn()
-    tsv = _tsv(tmp_path, [_riga(dominio_attuale="bosch.com", dominio_nuovo="bosch.com")])
-    piano = ripara.pianifica(conn, ripara.carica_proposte(tsv))
-    backup = tmp_path / "backup.jsonl"
-    res = ripara.applica(conn, piano, str(backup))
-    assert res["aggiornate"] == 1 and res["claim_revocati"] == 1
-    assert res["company_domains"] == 1
-    voci = [json.loads(linea) for linea in backup.read_text().splitlines()]
-    assert voci[0]["nome_db"] == "Q129567265" and voci[0]["nuovo_nome"] == "Bosch Group"
-    update_ats = [sql for sql, _ in conn.chiamate if sql.startswith("UPDATE ats_companies")]
-    assert len(update_ats) == 1
-    assert "company_name IS NOT DISTINCT FROM" in update_ats[0]
-    assert "site_domain IS NOT DISTINCT FROM" in update_ats[0]
-    assert "slug =" not in update_ats[0] and "golden_id" not in update_ats[0]
-
-    # Annulla dry-run non scrive
-    n_prima = len(conn.chiamate)
-    res_dry = ripara.annulla(conn, str(backup), conferma=False)
-    assert res_dry["dry_run"] is True and res_dry["ripristinate"] == 1
-    assert len(conn.chiamate) == n_prima
-
-    # Annulla con conferma ripristina solo se il valore e' ancora quello riparato
-    ripara.annulla(conn, str(backup), conferma=True)
-    rollback_sql = [sql for sql, _ in conn.chiamate if sql.startswith("UPDATE ats_companies")][-1]
-    assert "company_name IS NOT DISTINCT FROM" in rollback_sql
-    assert "site_domain IS NOT DISTINCT FROM" in rollback_sql
-    assert "slug =" not in rollback_sql and "golden_id" not in rollback_sql
+def _impronta(c):
+    t = [c.execute(f"SELECT * FROM {x} ORDER BY 1").fetchall()
+         for x in ("ats_companies", "company_claims", "company_domains")]
+    return hashlib.sha256(repr(t).encode()).hexdigest()
 
 
-def _csv_esito(tmp_path, righe):
-    """CSV rivisto (virgole, colonna esito): righe = (tenant, esito, nome_proposto)."""
-    import csv
-    p = tmp_path / "rivisto.csv"
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["tenant", "piattaforma", "offerte", "nome_attuale", "dominio_attuale",
-                    "nome_proposto", "dominio_proposto", "prova", "fonte", "classe", "esito",
-                    "needs_manual_decision", "nota"])
-        for tenant, esito, nuovo in righe:
-            w.writerow([tenant, "smartrecruiters", "10", "Vecchio", "", nuovo, "", "dichiarato", "raw",
-                        "B", esito, "", ""])
-    return str(p)
+def _semina(c, tmp_path):
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    cl = [str(uuid.uuid4()) for _ in range(3)]
+    for i, (n, d) in enumerate([("Q12345", "vecchio.com"), ("Careers Acme", None),
+                                ("Jobs X", None), ("Q99999", None)]):
+        c.execute("INSERT INTO ats_companies VALUES (%s,'icims',%s,%s,'raw',%s,'x')",
+                  (ids[i], f"t{i}", n, d))
+    c.execute("INSERT INTO company_claims VALUES (%s,'active'),(%s,'active'),(%s,'revoked')", cl)
+    c.execute("INSERT INTO company_domains VALUES ('vecchio.com','Q12345'),('nuovo.com','Q12345')")
+    def riga(i, prima, dopo, claim=(), cd=()):
+        return {"account": f"icims/t{i}", "company_id": ids[i], "claim_ids": list(claim),
+                "company_domains": list(cd),
+                "prima": {"company_name": prima[0], "company_name_source": "raw",
+                          "site_domain": prima[1], "site_domain_source": "x"},
+                "dopo": {"company_name": dopo[0], "company_name_source": rip.SORGENTE,
+                         "site_domain": dopo[1], "site_domain_source": rip.SORGENTE}}
+    piano = [riga(0, ("Q12345", "vecchio.com"), ("Acme", "nuovo.com"), [cl[0]],
+                  [{"domain": "nuovo.com", "prima": "Q12345", "dopo": "Acme"},
+                   {"domain": "vecchio.com", "prima": "Q12345", "dopo": None}]),
+             riga(1, ("Careers Acme", None), (None, None), [cl[1]]),
+             riga(2, ("Jobs X", None), (None, None)),
+             riga(3, ("Q99999", None), (None, None), [cl[2]])]   # claim gia' revocato da altri
+    p = str(tmp_path / "piano.jsonl")
+    meta = rip._scrivi_con_meta(p, piano, {})
+    return p, meta, ids, cl
 
 
-def test_agiscono_solo_le_proposte_e_nome_vuoto_e_svuotamento(tmp_path):
-    ignorate: dict = {}
-    righe = [("a", "proposta", "Alfa"), ("b", "proposta", ""), ("c", "invariato", "Gamma"),
-             ("d", "lasciato_da_parte", ""), ("e", "needs_manual_decision", "Eps")]
-    saltate: list = []
-    p = ripara.carica_proposte(_csv_esito(tmp_path, righe), saltate, ignorate)
-    assert [x["tenant"] for x in p] == ["a", "b"]
-    assert p[1]["nome_nuovo"] is None      # svuotamento voluto
-    assert ignorate == {"invariato": 1, "lasciato_da_parte": 1}
-    assert saltate == [("e", "smartrecruiters")]
+def test_ciclo_doppio_e_concorrenza(conn, tmp_path):
+    p, meta, ids, cl = _semina(conn, tmp_path)
+    with pytest.raises(SystemExit):
+        rip.carica_verificato(p, "0" * 64, meta["righe"])        # sha errato: prima del DB
+    with pytest.raises(SystemExit):
+        rip.carica_verificato(p, meta["sha256"], meta["righe"] + 1)
+    righe = rip.carica_verificato(p, meta["sha256"], 4)
+    conn.execute("UPDATE ats_companies SET company_name='Jobs X Srl' WHERE id=%s", (ids[2],))  # crawler
+    iniziale = _impronta(conn)
+    for giro in range(2):
+        fatte, st = rip.esegui(conn, righe, verso="applica", scrivi=False)
+        assert st["fatte"] == 2 and _impronta(conn) == iniziale             # a secco conta, non scrive
+        fatte, st = rip.esegui(conn, righe, verso="applica", scrivi=True)
+        assert st["fatte"] == 2 and st["saltate"] == {"ats_companies": 1, "company_claims": 1}
+        assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[2],)).fetchone()[0] == "Jobs X Srl"
+        assert conn.execute("SELECT company_name FROM company_domains WHERE domain='vecchio.com'").fetchone()[0] is None
+        assert conn.execute("SELECT company_name FROM company_domains WHERE domain='nuovo.com'").fetchone()[0] == "Acme"
+        assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[3 - 1],)).fetchone()[0] == "revoked"
+        r = str(tmp_path / f"registro{giro}.jsonl")
+        m = rip._scrivi_con_meta(r, fatte, {})
+        reg = rip.carica_verificato(r, m["sha256"], 2)
+        _, st = rip.esegui(conn, reg, verso="annulla", scrivi=False)
+        assert st["fatte"] == 2
+        _, st = rip.esegui(conn, reg, verso="annulla", scrivi=True)
+        assert st["fatte"] == 2 and _impronta(conn) == iniziale             # hash identici
+        assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[2],)).fetchone()[0] == "revoked"
 
 
-def test_stesso_account_due_volte_ferma_lo_script(tmp_path):
-    with pytest.raises(SystemExit, match="gia' alla riga"):
-        ripara.carica_proposte(_csv_esito(tmp_path, [("a", "proposta", "Alfa"), ("a", "proposta", "Beta")]))
-    # righe non azionate non contano come duplicati
-    ripara.carica_proposte(_csv_esito(tmp_path, [("a", "proposta", "Alfa"), ("a", "invariato", "Alfa")]))
-
-
-def _voce(tenant, nuovo, claim, dom="x.com"):
-    return {"tenant": tenant, "company_id": tenant, "cambia_nome": True, "cambia_dom": False,
-            "claim_ids": [claim], "esito": "da_riparare",
-            "company_domains": [{"domain": dom, "nome_db": "Q1234", "nuovo_nome": nuovo}]}
-
-
-def test_dominio_condiviso_scritto_una_volta_o_conflitto_non_scritto():
-    # stesso nome: un solo proprietario del dominio, claim condiviso una volta sola
-    piano = [_voce("a", "Alfa", "c1"), _voce("b", "Alfa", "c1")]
-    ripara._deduplica_condivisi(piano)
-    assert len(piano[0]["company_domains"]) == 1 and piano[1]["company_domains"] == []
-    assert piano[0]["claim_ids"] == ["c1"] and piano[1]["claim_ids"] == []
-    # nomi diversi sullo stesso dominio: nessuno lo scrive, conflitto segnalato
-    piano = [_voce("a", "Alfa", "c1"), _voce("b", "Beta", "c2")]
-    ripara._deduplica_condivisi(piano)
-    assert all(v["company_domains"] == [] and v["conflitto_domini"] == ["x.com"] for v in piano)
-    assert ripara.riepilogo([{**v, "classe": "D", "offerte": 1} for v in piano])["conflitti_domini"] == {
-        "x.com": ["a", "b"]}
+def test_rowcount_zero_salta_tutta_la_riga(conn, tmp_path):
+    p, meta, ids, cl = _semina(conn, tmp_path)
+    righe = rip.carica_verificato(p, meta["sha256"], 4)
+    conn.execute("UPDATE company_domains SET company_name='Altro' WHERE domain='nuovo.com'")
+    fatte, st = rip.esegui(conn, righe[:1], verso="applica", scrivi=True)
+    assert st["fatte"] == 0 and st["saltate"] == {"company_domains": 1}
+    assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[0],)).fetchone()[0] == "Q12345"
+    assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[0],)).fetchone()[0] == "active"
+    json.dumps(st)

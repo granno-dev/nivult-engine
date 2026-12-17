@@ -16,14 +16,14 @@ _QID_POSIX = "^Q[0-9]{4,}$"
 _GENERICI = frozenset({
     "retail stores opportunities", "external careers", "current openings",
     "job opportunities", "careers", "employment opportunities", "opportunities",
-    "jobs", "job board", "career site", "work with us", "join us", "home",
+    "jobs", "job board", "career site", "work with us", "join us",
     "job search", "search jobs",
     "job openings", "open positions", "current positions", "apply now",
     "welcome, employees", "welcome employees",
     "confidential", "confidential company", "confidential employer",
-    "confidential careers", "confidential wisintl", "undisclosed", "n/a", "na",
+    "confidential careers", "confidential wisintl", "undisclosed", "n/a",
     "none", "null", "unknown",
-    "internal", "external", "internal careers", "recruiting", "recruitment",
+    "external", "internal careers", "recruiting", "recruitment",
     "careers home", "jobs home", "job listings", "job list",
     "all jobs", "view jobs", "see jobs", "browse jobs", "find jobs", "find a job",
     "career opportunities", "oracle careers", "oracle recruiting",
@@ -44,6 +44,10 @@ _GENERICI = frozenset({
     "avoimet työpaikat", "أي وظيفة",
 })
 
+# Generici ambigui: segnaposto solo con un contesto di piattaforma (account
+# ATS). Senza contesto (registri, PDL, Wikidata) «Home», «Internal», «NA»
+# possono essere ragioni sociali e restano validi.
+_GENERICI_AMBIGUI = frozenset({"home", "internal", "na"})
 # Titoli di portale e parole nude che possono essere un marchio vero: sono
 # segnaposto SOLO se l'account sta su un dominio ATS condiviso (icims, ukg,
 # greenhouse, smartrecruiters, rippling, ...) e non e' l'account del vendor
@@ -271,11 +275,43 @@ def nome_valido(valore, platform_id: str | None = None, slug: str | None = None)
     low = n.lower()
     if low in _GENERICI or _TITOLO.match(low) or _SPORCO.search(low):
         return False
+    if platform_id and low in _GENERICI_AMBIGUI:
+        return False
+    # Una parola sola (titolo di portale o nome di fornitore) contenuta nello
+    # slug dell'account e' il datore stesso: «Portal» su greenhouse/portalbiotech,
+    # «Pinpoint» su lever/pinpointpharma.
+    if _nello_slug(low, slug):
+        return True
     if platform_id in _PIATTAFORME_UKG_ICIMS and low in _TITOLI_UKG_ICIMS:
         return False
     if _e_portale_segnaposto(low, platform_id, slug):
         return False
     return _e_tenant_fornitore(low, platform_id, slug)
+
+
+def _nello_slug(low: str, slug: str | None) -> bool:
+    if _senza_slug(slug) or " " in low:
+        return False
+    k = re.sub(r"[^a-z0-9]", "", low)
+    return len(k) >= 3 and k in re.sub(r"[^a-z0-9]", "", slug.lower())
+
+
+def nome_sql_permissivo(valore) -> bool:
+    """Specchio Python ESATTO di `sql_nome_valido(col)` senza contesto: serve
+    a scegliere il candidato come fa `COMPANY_SQL` (export veloce)."""
+    if not isinstance(valore, str):
+        return False
+    b = valore.strip(" ")
+    low = b.lower()
+    return bool(b) and not QID_RX.fullmatch(b) and low not in _GENERICI_SQL \
+        and "http://" not in low and "https://" not in low and "jobboard" not in low
+
+
+def nome_uscita(valore, platform_id: str | None, slug: str | None):
+    """UNICA regola in uscita (export classico, export veloce, API vivo): il
+    candidato scelto dal SQL passa il giudizio completo col contesto
+    dell'account; se non lo passa la riga esce col nome vuoto, non sparisce."""
+    return valore if nome_valido(valore, platform_id, slug) else None
 
 
 # Sottoinsieme breve dei generici globali per il SQL: ogni voce e' anche in
@@ -284,12 +320,12 @@ def nome_valido(valore, platform_id: str | None = None, slug: str | None = None)
 _GENERICI_SQL = (
     "careers", "jobs", "job board", "career site", "home", "external careers",
     "current openings", "job opportunities", "employment opportunities",
-    "opportunities", "undisclosed", "n/a", "na", "none", "null", "unknown",
+    "opportunities", "undisclosed", "n/a", "none", "null", "unknown",
     "confidential", "confidential company", "confidential employer",
-    "confidential careers", "internal", "external",
+    "confidential careers", "external",
 )
 for _g in _GENERICI_SQL:
-    assert _g in _GENERICI, _g
+    assert _g in _GENERICI | _GENERICI_AMBIGUI, _g
 
 
 def _sql_lista(valori) -> str:
@@ -324,19 +360,25 @@ def sql_nome_valido(expr: str, platform_expr: str | None = None,
     if platform_expr is not None:
         titoli = _sql_lista(_TITOLI_UKG_ICIMS)
         piattaforme = _sql_lista(_PIATTAFORME_UKG_ICIMS)
+        nello_t = ("" if slug_expr is None else
+                   f" OR ({slug_expr} IS NOT NULL AND position({low} in lower({slug_expr})) > 0)")
         cond.append(f"({platform_expr} IS NULL OR {platform_expr} NOT IN ({piattaforme})"
-                    f" OR {low} NOT IN ({titoli}))")
+                    f" OR {low} NOT IN ({titoli}){nello_t})")
+    if platform_expr is not None:
+        cond.append(f"({platform_expr} IS NULL OR {low} NOT IN ({_sql_lista(_GENERICI_AMBIGUI)}))")
     if platform_expr is not None and slug_expr is not None:
         no_slug = f"({slug_expr} IS NULL OR btrim({slug_expr}) = '')"
+        nello = (f"({slug_expr} IS NOT NULL AND position(regexp_replace({low}, '[^a-z0-9]', '', 'g')"
+                 f" in regexp_replace(lower({slug_expr}), '[^a-z0-9]', '', 'g')) > 0)")
         vendor = _sql_e_vendor(slug_expr)
         cond.append(
             f"(CASE WHEN {low} IN ({_sql_lista(_CONTESTUALI)})"
             f" AND lower(btrim({platform_expr})) IN ({_sql_lista(_PIATTAFORME_CONDIVISE)})"
-            f" THEN ({no_slug} OR {vendor}) ELSE TRUE END)")
+            f" THEN ({no_slug} OR {vendor} OR {nello}) ELSE TRUE END)")
         cond.append(
             f"(CASE WHEN {low} IN ({_sql_lista(_FORNITORI_COMPACT)})"
             f" AND lower(btrim({platform_expr})) IN ({_sql_lista(_PIATTAFORME_CONDIVISE)})"
-            f" THEN ({no_slug} OR {vendor} OR lower(btrim({slug_expr})) = 'career')"
+            f" THEN ({no_slug} OR {vendor} OR {nello} OR lower(btrim({slug_expr})) = 'career')"
             f" ELSE TRUE END)")
     return "(" + " AND ".join(cond) + ")"
 
