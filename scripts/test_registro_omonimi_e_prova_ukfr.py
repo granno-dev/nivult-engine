@@ -4,8 +4,10 @@ Casi reali dal NO-GO del censimento UK/FR: il nome esatto da solo lasciava
 passare Joko (-> Bourg-les-Valence), Horace (-> Cahors), Field (-> autofficina
 Malvern). Ora:
 - >1 candidato attivo col nocciolo esatto -> niente match in TUTTI gli adapter;
-- per GB/FR niente match senza una prova indipendente GIA' in casa (PDL,
-  sede da offerte/sito/ATS, scheda GLEIF), mai dalla scheda CH/SIRENE stessa.
+- per GB/FR niente match senza una prova di luogo indipendente GIA' in casa
+  (B1 CAP sede non-registro non domiciliatario, B2 citta' PDL/sede escluse
+  Londra/Parigi): l'anno da solo (B3) non basta piu' (R1), e una forma
+  giuridica straniera nel nome azienda blocca il match (R2).
 
 Solo test offline (MockTransport / connessione finta), nessuna rete o DB.
 """
@@ -103,14 +105,72 @@ def test_ukfr_senza_prova_indipendente_niente_match():
     assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, circ, circ) is None
 
 
-def test_ukfr_prove_indipendenti_b1_b2_b3():
+def test_ukfr_prove_indipendenti_b1_b2():
     assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_locality": "manchester", "pdl_country": "united kingdom"}, [], []) == "B2:pdl_locality"
     assert ri._valuta_prove_ukfr("FR", _scheda_uk(city="Chalampé", postal_code="68490"),
                                  {"pdl_locality": "CHALAMPE", "pdl_country": "france"}, [], []) == "B2:pdl_locality"
     assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, [{"city": "Manchester", "zipcode": "", "country": "GB", "fonte": "offerte"}], []) == "B2:offerte"
     assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, [{"city": "", "zipcode": "M1 1AE", "country": "GB", "fonte": "site"}], []) == "B1:site"
-    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_founded": "2017"}, [], []) == "B3:pdl_founded"
-    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, [], [{"fonte": "gleif", "founded": "2015-01-01"}]) == "B3:gleif"
+
+
+def test_ukfr_r1_anno_da_solo_non_basta():
+    # R1: l'anno di fondazione da solo (anche ripetuto da due fonti) non
+    # conferma: servono B1/B2 (il nome esatto unico e' il biglietto
+    # d'ingresso, non una prova).
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_founded": "2017"}, [], []) is None
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, [], [{"fonte": "gleif", "founded": "2015-01-01"}]) is None
+    # B3 corrobota la prova di luogo quando c'e'
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(),
+                                 {"pdl_locality": "manchester", "pdl_country": "united kingdom",
+                                  "pdl_founded": "2017"}, [], []) == "B2:pdl_locality+B3:pdl_founded"
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_founded": "2017"},
+                                 [{"city": "Manchester", "zipcode": "", "country": "GB",
+                                   "fonte": "offerte"}], []) == "B2:offerte+B3:pdl_founded"
+    # ...ma B1 vince su B2 nello stesso ordine di prima
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_founded": "2017"},
+                                 [{"city": "", "zipcode": "M1 1AE", "country": "GB",
+                                   "fonte": "site"}], []) == "B1:site+B3:pdl_founded"
+
+
+def test_ukfr_r2_forma_giuridica_estera_niente_match():
+    # R2: «Coeo Group Gmbh» su registro GB -> niente prova, niente match,
+    # anche se l'anno PDL coincide. Forma come prima parola (AG BARR) ok.
+    class _Cur:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class _Conn:
+        def __init__(self, nome_az):
+            self.nome_az = nome_az
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, params=None):
+            if "to_regclass" in sql:
+                return _Cur([(None,)])
+            if "pdl_locality" in sql:
+                return _Cur([("Manchester", "united kingdom", "2017")])
+            return _Cur([])
+
+    def _prova(nome_az):
+        conn = _Conn(nome_az)
+        scheda = _scheda_uk()
+        return ri.prova_indipendente_ukfr(conn, "111", "greenhouse", "acme",
+                                          "GB", scheda, nome_az)
+
+    assert _prova("Coeo Group Gmbh") is None
+    assert _prova("Acme") == "B2:pdl_locality+B3:pdl_founded"
+    assert _prova("AG BARR") == "B2:pdl_locality+B3:pdl_founded"
 
 
 def test_londra_parigi_e_domiciliatari_non_contano():

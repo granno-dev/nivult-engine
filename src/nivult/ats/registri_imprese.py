@@ -837,6 +837,14 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None,
 # NON verificabili in SQL vivo: A1/A3 (estratto sito non persistito in DB),
 # A4 (Wikidata P-ID non in tabella) e A2 (RegistrationAuthorityEntityID di
 # GLEIF non salvato in aziende_registro): il batch stock le usa da file.
+#
+# Seconda stretta (sempre 17/12, dopo la lettura integrale del capocantiere):
+# R1 — l'ANNO da solo non basta, nemmeno ripetuto da due fonti: serve una
+# prova di LUOGO (B1 CAP sede non-registro non domiciliatario, o B2 citta'
+# PDL/sede escluse Londra/Parigi). Il nome esatto unico (_scegli_unico) e'
+# il biglietto d'ingresso, non una prova: B3 corrobota ma non sostituisce.
+# R2 — forma giuridica straniera nel nome azienda (GmbH, Inc, LLC, BV, AB,
+# AS, SpA, Srl...) incompatibile col registro GB/FR: niente match.
 _FONTI_REGISTRO_NAZIONALI = frozenset({
     "companies_house", "sirene", "kbo", "brreg", "prh", "cvr", "ares", "rpo",
     "borme_openmercantil", "finapu", "corporations_canada", "abn_lookup", "edgar",
@@ -846,6 +854,26 @@ _CAP_DOM_UK = frozenset({
     "EC2A4DB", "EC2M4RB", "SE19SG", "WC1H9JG", "WC1X8RP", "N16STL", "SW1Y4LB",
 })
 _CITTA_B2_ESCLUSE = frozenset({"london", "londra", "greater london", "paris", "parigi"})
+_FORMA_ESTERA_RX = re.compile(
+    r"\b(inc|incorporated|corp|corporation|llc|pllc|gmbh|ag|kg|ohg|ug|"
+    r"spa|s\.p\.a|srl|s\.r\.l|sas di|bv|b\.v|nv|n\.v|oy|oyj|ab|aps|a/s|"
+    r"sro|s\.r\.o|spol|pte|pty|ltda|lda|sl|s\.l|sa de cv|kk|kabushiki)\b\.?",
+    re.IGNORECASE)
+
+
+def _forma_estera_indice(paese: str, nome: str) -> str | None:
+    """R2: forma giuridica straniera nel nome azienda, incompatibile col
+    registro GB/FR. Il match vale solo se la forma NON e' la prima parola
+    (evita i marchi acronimo tipo «AG BARR»)."""
+    if paese not in ("GB", "FR") or not nome:
+        return None
+    m = _FORMA_ESTERA_RX.search(nome)
+    if not m:
+        return None
+    prima = re.match(r"\s*[^\s]+", nome)
+    if prima and m.start() <= prima.end():
+        return None
+    return m.group(1).lower().rstrip(".")
 
 
 def _piega_citta(s: str) -> str:
@@ -885,37 +913,56 @@ def _valuta_prove_ukfr(paese: str, scheda: dict, pdl: dict,
     sedi = [d for d in dettagli if d.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
     sedi += [r for r in reg_indip if r.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
 
+    b1 = b2 = b3 = None
     if cap_s and not (paese == "GB" and cap_s in _CAP_DOM_UK):
         for d in sedi:
             if not _paese_sede_ok(d.get("country"), paese):
                 continue
             cap_d = _cap_ukfr(paese, d.get("zipcode") or d.get("postal_code") or "")
             if cap_d and cap_d == cap_s:
-                return f"B1:{d['fonte']}"
+                b1 = f"B1:{d['fonte']}"
+                break
     if citta_s and citta_s not in _CITTA_B2_ESCLUSE:
         if _paese_sede_ok(pdl.get("pdl_country"), paese) \
                 and _piega_citta(pdl.get("pdl_locality") or "") == citta_s:
-            return "B2:pdl_locality"
-        for d in sedi:
-            if _paese_sede_ok(d.get("country"), paese) \
-                    and _piega_citta(d.get("city") or "") == citta_s:
-                return f"B2:{d['fonte']}"
+            b2 = "B2:pdl_locality"
+        else:
+            for d in sedi:
+                if _paese_sede_ok(d.get("country"), paese) \
+                        and _piega_citta(d.get("city") or "") == citta_s:
+                    b2 = f"B2:{d['fonte']}"
+                    break
     if anno_s:
         an_pdl = _anno4(pdl.get("pdl_founded"))
         if an_pdl and abs(an_pdl - anno_s) <= 1:
-            return "B3:pdl_founded"
-        for r in reg_indip:
-            if r.get("fonte") in _FONTI_REGISTRO_NAZIONALI:
-                continue
-            an_r = _anno4(r.get("founded"))
-            if an_r and abs(an_r - anno_s) <= 1:
-                return f"B3:{r['fonte']}"
-    return None
+            b3 = "B3:pdl_founded"
+        else:
+            for r in reg_indip:
+                if r.get("fonte") in _FONTI_REGISTRO_NAZIONALI:
+                    continue
+                an_r = _anno4(r.get("founded"))
+                if an_r and abs(an_r - anno_s) <= 1:
+                    b3 = f"B3:{r['fonte']}"
+                    break
+
+    # R1: l'anno (B3) da solo, anche ripetuto da due fonti, NON conferma:
+    # serve una prova di luogo (B1 CAP o B2 citta'). Il candidato ha gia'
+    # passato il nome esatto unico, che fa da B4: B1/B2 + B4 bastano, e B3
+    # corrobota la prova di luogo quando c'e'.
+    luogo = b1 or b2
+    if not luogo:
+        return None
+    return luogo + (f"+{b3}" if b3 else "")
 
 
 def prova_indipendente_ukfr(c, company_id, pid: str, slug: str,
-                            paese: str, scheda: dict) -> str | None:
-    """Legge SOLO tabelle locali gia' popolate (nessuna chiamata di rete)."""
+                            paese: str, scheda: dict,
+                            nome_azienda: str = "") -> str | None:
+    """Legge SOLO tabelle locali gia' popolate (nessuna chiamata di rete).
+    R2: forma giuridica straniera nel nome azienda incompatibile col registro
+    GB/FR -> niente prova, niente match."""
+    if _forma_estera_indice(paese, nome_azienda):
+        return None
     pdl_row = c.execute(
         "SELECT pdl_locality, pdl_country, pdl_founded FROM ats_companies "
         "WHERE platform_id = %s AND slug = %s", (pid, slug)).fetchone()
@@ -1000,7 +1047,8 @@ def arricchisci(dsn: str, limite: int = 1000,
             if esito:
                 settore, dip, fascia, scheda = (tuple(esito) + (None,))[:4]
             if paese in ("GB", "FR") and scheda:
-                prova = prova_indipendente_ukfr(c, cid, pid, slug, paese, scheda)
+                prova = prova_indipendente_ukfr(c, cid, pid, slug, paese,
+                                                scheda, nome)
                 if prova:
                     stats["ukfr_prova_indipendente"] = stats.get("ukfr_prova_indipendente", 0) + 1
                 else:

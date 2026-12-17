@@ -1,16 +1,24 @@
-"""Svuotamento dei numeri di registro UK/FR falsi (17/12/2026).
+"""Svuotamento dei numeri di registro UK/FR falsi (17/12/2026, classi v4).
 
 Rimuove dalle tabelle ATS le schede `aziende_registro` con fonte
-companies_house/sirene appartenenti alle classi del censimento
-(bonifica-ukfr-20261217): SMENTITA (ipotesi a) o SMENTITA+NON_PROVABILE
-(ipotesi b), e azzera i campi derivati su ats_companies cosi' il passo
-con la regola esatta (nome normalizzato identico, mai piu' sottostringa)
-puo' riprocessarle.
+companies_house/sirene appartenenti alle classi del censimento v4
+(regole R1-R4, bonifica-ukfr4): SMENTITA_FORTE (ipotesi a) o
+SMENTITA_FORTE+SENZA_FONDAMENTO (ipotesi b), e azzera i campi derivati su
+ats_companies cosi' il passo con la regola esatta (nome normalizzato
+identico, mai piu' sottostringa) puo' riprocessarle.
+
+NON tocca MAI: CONFERMATE, SOLO_ANNO (perde la conferma per R1 ma e'
+pubblicato: si conserva), SMENTITA_DEBOLE e PLAUSIBILE (si conservano),
+SUCCURSALE_ESTERA.
+
+RIFIUTA i censimenti v1 (`censimento_ukfr.tsv`) e v3 (`censimento_ukfr3.tsv`):
+classi obsolete (SMENTITA/NON_PROVABILE non splitte). Vuole il censimento v4
+(`censimento_ukfr4.tsv`) con le colonne classe nuove.
 
 DEFAULT: dry-run. Scrive solo con --esegui. Ogni esecuzione crea un
 backup (righe + manifest) e --annulla DIR lo ripristina.
 
-PREPARATO, NON ESEGUITO: richiede la lettura del censimento e il via
+PREPARATO, NON ESEGUITO: richiede la lettura del censimento v4 e il via
 esplicito di Giuseppe dopo la scelta A/B.
 
 Uso:
@@ -30,11 +38,18 @@ import sys
 
 FONTI = ("companies_house", "sirene")
 CENSIMENTO = ("/root/nivult-work/.kimi-logs/gennaio/registri-ukfr-dati/"
-              "censimento_ukfr.tsv")
+              "censimento_ukfr4.tsv")
 ALIAS_GZ = ("/mnt/HC_Volume_106941692/exports-live/"
             "aziende-aliases-2026-12-16-e39a427edecc.jsonl.gz")
 CAMPI_COMPANY = ("reg_source", "industry_reg", "employees_reg",
                  "employees_reg_band", "reg_checked_at")
+
+# Classi v4 (R1-R4). Segnali obbligatori: se NESSUNA riga del censimento le
+# contiene, il file e' un censimento v1/v3 e va rifiutato.
+CLASSI_V4 = frozenset({"SMENTITA_FORTE", "SMENTITA_DEBOLE", "SENZA_FONDAMENTO",
+                       "PLAUSIBILE", "SOLO_ANNO", "CONFERMATA",
+                       "SUCCURSALE_ESTERA"})
+FILE_CENSIMENTO_RIFIUTATI = ("censimento_ukfr.tsv", "censimento_ukfr3.tsv")
 
 
 def sha256(percorso: str) -> str:
@@ -52,12 +67,25 @@ COLONNE_REG = ("company_id", "fonte", "legal_name", "registro_id",
 
 
 def carica_scope(censimento: str, ipotesi: str):
-    classi = ("SMENTITA",) if ipotesi == "a" else ("SMENTITA", "NON_PROVABILE")
+    classi = (("SMENTITA_FORTE",) if ipotesi == "a"
+              else ("SMENTITA_FORTE", "SENZA_FONDAMENTO"))
+    base = os.path.basename(censimento)
+    if base in FILE_CENSIMENTO_RIFIUTATI:
+        raise SystemExit(
+            f"RIFIUTATO: {base} e' un censimento v1/v3 (classi obsolete "
+            f"SMENTITA/NON_PROVABILE). Usa censimento_ukfr4.tsv.")
     scope = {}
+    classi_presenti = set()
     with open(censimento) as f:
         for r in csv.DictReader(f, delimiter="\t"):
+            classi_presenti.add(r["classe"])
             if r["classe"] in classi:
                 scope[r["golden_id"]] = r["classe"]
+    if not (classi_presenti & CLASSI_V4):
+        raise SystemExit(
+            f"RIFIUTATO: {base} non contiene classi v4 (R1-R4): "
+            f"classi trovate {sorted(classi_presenti)[:6]}... "
+            f"Usa il censimento v4 (censimento_ukfr4.tsv).")
     return scope, classi
 
 
