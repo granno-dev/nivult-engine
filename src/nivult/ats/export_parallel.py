@@ -23,6 +23,7 @@ import ctypes
 import logging
 import multiprocessing
 import os
+import re
 import shutil
 import signal
 import sys
@@ -108,12 +109,27 @@ def dividi_intervalli(minimo: Any, massimo: Any, workers: int) -> list[Intervall
     return out
 
 
+_IDENTIFICATORE_SQL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _from_per_chiave(tabella: str, chiave: str) -> str:
+    """FROM per la sonda min/max: chiave qualificata «alias.colonna» →
+    «tabella AS alias» (altrimenti la chiave nuda non risolve l'alias)."""
+    parti = chiave.split(".")
+    if len(parti) > 2 or not all(_IDENTIFICATORE_SQL.fullmatch(p) for p in (tabella, *parti)):
+        raise ValueError(f"tabella/chiave non identificatori validi: {tabella!r}, {chiave!r}")
+    if len(parti) == 2:
+        return f"{tabella} AS {parti[0]}"
+    return tabella
+
+
 def confini_intervalli(conn, tabella: str, chiave: str, workers: int, *,
                        minimo: Any = None, massimo: Any = None) -> list[Intervallo]:
     if minimo is None or massimo is None:
+        from_sql = _from_per_chiave(tabella, chiave)
         riga = conn.execute(
-            f"SELECT (SELECT {chiave} FROM {tabella} ORDER BY {chiave} ASC LIMIT 1), "
-            f"(SELECT {chiave} FROM {tabella} ORDER BY {chiave} DESC LIMIT 1)"
+            f"SELECT (SELECT {chiave} FROM {from_sql} ORDER BY {chiave} ASC LIMIT 1), "
+            f"(SELECT {chiave} FROM {from_sql} ORDER BY {chiave} DESC LIMIT 1)"
         ).fetchone()
         minimo = riga[0] if minimo is None else minimo
         massimo = riga[1] if massimo is None else massimo

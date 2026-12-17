@@ -27,7 +27,12 @@ from types import SimpleNamespace
 import pytest
 
 from nivult.ats import esporta, export_parallel
-from nivult.ats.export_parallel import WorkerError, dividi_intervalli, workers_da_env
+from nivult.ats.export_parallel import (
+    WorkerError,
+    confini_intervalli,
+    dividi_intervalli,
+    workers_da_env,
+)
 from nivult.ats.export_quality import carica_indice, verifica_export
 
 NOW = esporta.dt.datetime(2026, 12, 17, 6, 0, 0, tzinfo=esporta.dt.UTC)
@@ -302,6 +307,39 @@ def test_confini_chiavi_vuote_duplicate_e_intervalli_vuoti():
 
     with pytest.raises(ValueError, match="invertito"):
         dividi_intervalli(9, 3, 4)
+
+
+def test_confini_intervalli_sql_alias_e_validazione():
+    # Il DB vero risolve l'alias della chiave (j.id, ac.id): la sonda
+    # min/max deve qualificare la tabella (ats_jobs AS j). Con la chiave
+    # nuda nessun alias. Regression test: sul vecchio codice mancava
+    # «AS j»/«AS ac» e il DB vero diceva «missing FROM-clause entry».
+    sql_eseguiti = []
+
+    class _ConnRegistro:
+        def execute(self, sql, params=()):
+            sql_eseguiti.append(sql)
+            return _FakeResult([(1, 400)])
+
+    conn = _ConnRegistro()
+    confini_intervalli(conn, "ats_jobs", "j.id", 4)
+    confini_intervalli(conn, "ats_companies", "ac.id", 4)
+    confini_intervalli(conn, "ats_jobs", "id", 4)
+    assert sql_eseguiti == [
+        ("SELECT (SELECT j.id FROM ats_jobs AS j ORDER BY j.id ASC LIMIT 1), "
+         "(SELECT j.id FROM ats_jobs AS j ORDER BY j.id DESC LIMIT 1)"),
+        ("SELECT (SELECT ac.id FROM ats_companies AS ac ORDER BY ac.id ASC LIMIT 1), "
+         "(SELECT ac.id FROM ats_companies AS ac ORDER BY ac.id DESC LIMIT 1)"),
+        ("SELECT (SELECT id FROM ats_jobs ORDER BY id ASC LIMIT 1), "
+         "(SELECT id FROM ats_jobs ORDER BY id DESC LIMIT 1)"),
+    ]
+    for tabella, chiave in (("ats_jobs", "j.id; DROP TABLE ats_jobs"),
+                            ("ats_jobs x", "j.id"),
+                            ("ats_jobs", "j.id.extra"),
+                            ("ats_jobs", "1id")):
+        with pytest.raises(ValueError, match="identificatori"):
+            confini_intervalli(conn, tabella, chiave, 4)
+    assert len(sql_eseguiti) == 3, "chiavi non valide non devono raggiungere il DB"
 
 
 def test_parita_attive_1_contro_2_4_6_worker(banco):
@@ -1155,26 +1193,33 @@ def test_conftest_reindirizza_percorsi_e_blocca_scritture_reali(tmp_path):
         pass
 
 
-def test_preflight_serile_invariato_e_parallelo_raddoppia(monkeypatch):
-    # il picco parallelo su root e' il DOPPIO del file attive: parti +
-    # .tmp per tutta la concatenazione (oltre a indice/aziende)
+def test_preflight_seriale_invariato_e_parallelo_raddoppia(monkeypatch):
+    # il picco parallelo e' il DOPPIO del file attive (~12 GB, oggi ~24 GB
+    # con piu' worker): seriale ~12, parallelo ~24. Se CARTELLA sta sullo
+    # stesso volume di pgdata i fabbisogni si SOMMANO (10 + 12/24 sul volume).
     uso = shutil.disk_usage
+    volume = esporta._VOLUME_PGDATA
 
-    def finto(percorso, *, libero_root, libero_vol):
-        if percorso == "/":
-            return uso(percorso)._replace(free=libero_root)
-        return uso(percorso)._replace(free=libero_vol)
-
-    for libero_root, workers, deve_failare in (
-            (12 << 30, 1, False), (8 << 30, 1, True),
-            (16 << 30, 4, False), (12 << 30, 4, True), (8 << 30, 4, True)):
+    def fallisce(workers, *, libero_vol, libero_export, stesso_volume):
         monkeypatch.setattr(
             shutil, "disk_usage",
-            lambda p, lr=libero_root, lv=100 << 30: finto(p, libero_root=lr, libero_vol=lv))
+            lambda p: (uso(volume)._replace(free=libero_vol) if p == volume
+                       else uso(p)._replace(free=libero_export)))
+        monkeypatch.setattr(esporta, "_stesso_volume", lambda a, b: stesso_volume)
         try:
             esporta._preflight_spazio(workers)
-            fallito = False
+            return False
         except SystemExit:
-            fallito = True
-        assert fallito == deve_failare, (libero_root, workers)
+            return True
+
+    # dischi separati: volume sempre a posto, export decide
+    assert not fallisce(1, libero_vol=100 << 30, libero_export=12 << 30, stesso_volume=False)
+    assert fallisce(1, libero_vol=100 << 30, libero_export=11 << 30, stesso_volume=False)
+    assert not fallisce(4, libero_vol=100 << 30, libero_export=24 << 30, stesso_volume=False)
+    assert fallisce(4, libero_vol=100 << 30, libero_export=23 << 30, stesso_volume=False)
+    # stesso volume: si sommano temporanei (10) + export (12/24)
+    assert not fallisce(1, libero_vol=22 << 30, libero_export=22 << 30, stesso_volume=True)
+    assert fallisce(1, libero_vol=21 << 30, libero_export=21 << 30, stesso_volume=True)
+    assert not fallisce(4, libero_vol=34 << 30, libero_export=34 << 30, stesso_volume=True)
+    assert fallisce(4, libero_vol=33 << 30, libero_export=33 << 30, stesso_volume=True)
     monkeypatch.setattr(shutil, "disk_usage", uso)

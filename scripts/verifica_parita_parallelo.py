@@ -209,17 +209,23 @@ def _corri_scadute(dsn: str, cartella: Path, workers: int, snapshot: str,
 
 
 def _conteggio_duckdb(percorso: Path, colonna: str = "id") -> tuple[int, int]:
-    if colonna not in ("id", "company_slug"):
+    # aziende: l'univocita' vera e' la COPPIA (ats, company_slug) — lo
+    # stesso slug puo' esistere su piu' piattaforme; il DISTINCT su
+    # company_slug da' solo falsi allarmi (righe > valori distinti).
+    if colonna not in ("id", "company_slug", "ats,company_slug"):
         raise ValueError(f"colonna non ammessa: {colonna}")
+    colonne = colonna.split(",")
+    espressione = colonne[0] if len(colonne) == 1 else f"({', '.join(colonne)})"
     import duckdb
     con = duckdb.connect(":memory:")
     try:
         con.execute("SET threads=1")
         con.execute("SET memory_limit='1GB'")
+        schema = ",".join(f"'{c}':'VARCHAR'" for c in colonne)
         riga = con.execute(
-            f"SELECT count(*), count(DISTINCT {colonna}) FROM read_json(?, "
+            f"SELECT count(*), count(DISTINCT {espressione}) FROM read_json(?, "
             "format='newline_delimited', compression='gzip', "
-            f"columns={{'{colonna}':'VARCHAR'}})", [str(percorso)]).fetchone()
+            f"columns={{{schema}}})", [str(percorso)]).fetchone()
         return int(riga[0]), int(riga[1])
     finally:
         con.close()
@@ -397,8 +403,8 @@ def main(argv: list[str] | None = None) -> int:
                                                  snapshot, intervallo_az, b1["indice_path"],
                                                  run_date, run_id)
                             _stampa_corsa("aziende: 1w (caldo)", az1)
-                            d_az4 = _conteggio_duckdb(az4["file"], colonna="company_slug")
-                            d_az1 = _conteggio_duckdb(az1["file"], colonna="company_slug")
+                            d_az4 = _conteggio_duckdb(az4["file"], colonna="ats,company_slug")
+                            d_az1 = _conteggio_duckdb(az1["file"], colonna="ats,company_slug")
                             diff.extend(_diff_coppia(az4, az1, d_az4, d_az1, "aziende"))
                             print(f"aziende: DuckDB {args.workers}w={d_az4} 1w={d_az1}, "
                                   f"speedup={az1['secondi'] / max(az4['secondi'], 0.01):.2f}x", flush=True)

@@ -511,25 +511,48 @@ def _pulisce_resti_orfani(lock_fd: int | None = None) -> None:
                 log.info("rimosso resto orfano (>=24h): %s", percorso)
 
 
+_VOLUME_PGDATA = "/mnt/HC_Volume_106941692"
+
+
+def _stesso_volume(percorso: str, volume: str) -> bool:
+    return os.stat(percorso).st_dev == os.stat(volume).st_dev
+
+
 def _preflight_spazio(workers: int) -> None:
     # 09/10/2026: l'export e' morto a META' per DiskFull — la query
     # principale riversa diversi GB di temporanei in pgdata (volume) e il
-    # file da ~6 GB finisce in exports (root). Il preflight misura i due
-    # dischi PRIMA: se non c'e' spazio si fallisce subito e in chiaro,
-    # non dopo due ore a meta' file. La sentinella allarma per l'export
-    # mancante: il messaggio nel log dice il perche'.
+    # file finisce in exports. Il preflight misura i dischi PRIMA: se non
+    # c'e' spazio si fallisce subito e in chiaro, non dopo ore a meta'
+    # file. La sentinella allarma per l'export mancante: il messaggio nel
+    # log dice il perche'.
     # 17/12/2026, export parallelo: le parti .part-NNN.gz convivono col
-    # .tmp per tutta la concatenazione — il picco su root e' il DOPPIO
-    # del file attive (~6+6 GB oltre a indice/aziende), non il file solo.
-    vol = shutil.disk_usage("/mnt/HC_Volume_106941692").free / 2**30
-    rad = shutil.disk_usage("/").free / 2**30
-    rad_necessari = 9 if workers <= 1 else 15
-    if vol < 10 or rad < rad_necessari:
+    # .tmp per tutta la concatenazione — il picco e' il DOPPIO del file
+    # attive (~12 GB; ~24 GB con piu' worker), non il file solo. Gli export
+    # stanno sul filesystem di CARTELLA: oggi e' lo STESSO volume di
+    # pgdata, quindi il filesystem vero di CARTELLA viene misurato e, se
+    # coincide col volume, i due fabbisogni si SOMMANO sullo stesso disco
+    # (10 GB temporanei Postgres + 12/24 GB di file attive).
+    necessari_export = 12 if workers <= 1 else 24
+    percorso_export = CARTELLA if os.path.isdir(CARTELLA) else "/"
+    vol = shutil.disk_usage(_VOLUME_PGDATA).free / 2**30
+    exp = shutil.disk_usage(percorso_export).free / 2**30
+    if _stesso_volume(percorso_export, _VOLUME_PGDATA):
+        necessari_vol = 10 + necessari_export
+        vol_ok = vol >= necessari_vol
+        exp_ok = True
+        misura = (f"{_VOLUME_PGDATA}: pgdata ed export sullo stesso filesystem, "
+                  f"{vol:.0f} GB liberi (servono ~{necessari_vol:.0f} = 10 temporanei "
+                  f"+ {necessari_export} export)")
+    else:
+        necessari_vol = 10
+        vol_ok = vol >= necessari_vol
+        exp_ok = exp >= necessari_export
+        misura = (f"volume pgdata {vol:.0f}/{necessari_vol} GB, export su "
+                  f"{percorso_export} {exp:.0f}/{necessari_export} GB")
+    if not (vol_ok and exp_ok):
         raise SystemExit(
-            f"esporta: spazio insufficiente — volume {vol:.0f} GB, "
-            f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
-            f"sul volume e ~{rad_necessari} GB su root con "
-            f"{max(workers, 1)} worker). Liberare spazio e rilanciare: "
+            f"esporta: spazio insufficiente — {misura} con "
+            f"{max(workers, 1)} worker. Liberare spazio e rilanciare: "
             f"l'export NON parte a meta'.")
 
 
