@@ -1,250 +1,297 @@
-"""Svuotamento dei numeri di registro UK/FR falsi (17/12/2026, classi v4).
+"""Svuotamento chirurgico delle schede UK/FR SMENTITA_FORTE (17/12/2026, v4).
 
-Rimuove dalle tabelle ATS le schede `aziende_registro` con fonte
-companies_house/sirene appartenenti alle classi del censimento v4
-(regole R1-R4, bonifica-ukfr4): SMENTITA_FORTE (ipotesi a) o
-SMENTITA_FORTE+SENZA_FONDAMENTO (ipotesi b), e azzera i campi derivati su
-ats_companies cosi' il passo con la regola esatta (nome normalizzato
-identico, mai piu' sottostringa) puo' riprocessarle.
+Accetta SOLO la lista esplicita `registri-ukfr-dati/svuota_ukfr4_lista.tsv`
+(195 golden_id = SMENTITA_FORTE meno i 19 campione tenuti dalla lettura del
+capocantiere: 19 F... v4 e 18 S... v3, questi ultimi gia' SMENTITA_DEBOLE in v4).
 
-NON tocca MAI: CONFERMATE, SOLO_ANNO (perde la conferma per R1 ma e'
-pubblicato: si conserva), SMENTITA_DEBOLE e PLAUSIBILE (si conservano),
-SUCCURSALE_ESTERA.
+Regole:
+- NIENTE ipotesi B: SENZA_FONDAMENTO, SOLO_ANNO, SMENTITA_DEBOLE, PLAUSIBILE,
+  CONFERMATA e SUCCURSALE_ESTERA non si toccano mai. Rifiuta censimenti v1/v3.
+- Se un golden e' sia nella lista sia fra i risolti (candidati/omonimi
+  CONFERMATA di scrivi_registri_ukfr.py), vince la sostituzione: lo svuotamento
+  lo salta e lascia la scheda nuova.
+- Cancella SOLO la riga `aziende_registro` `(company_id, fonte, registro_id)`
+  con il numero smentito (mai altri numeri sullo stesso golden, come Faculty
+  17397891 o le altre SARL Daniel Moquet) e i `company_claims` emessi da
+  quella specifica scheda (`source_record_id = fonte:registro_id:company_id`).
+- Azzera `ats_companies` (reg_source, industry_reg, employees_reg*,
+  reg_checked_at) solo se non resta un'altra scheda per quel reg_source, e
+  rinfresca i campi di registro in `aziende_dettagli`.
 
-RIFIUTA i censimenti v1 (`censimento_ukfr.tsv`) e v3 (`censimento_ukfr3.tsv`):
-classi obsolete (SMENTITA/NON_PROVABILE non splitte). Vuole il censimento v4
-(`censimento_ukfr4.tsv`) con le colonne classe nuove.
-
-DEFAULT: dry-run. Scrive solo con --esegui. Ogni esecuzione crea un
-backup (righe + manifest) e --annulla DIR lo ripristina.
-
-PREPARATO, NON ESEGUITO: richiede la lettura del censimento v4 e il via
-esplicito di Giuseppe dopo la scelta A/B.
+DEFAULT: dry-run. Per scrivere: `--esegui --attese N`. Prima di scrivere salva
+un backup compresso 0600 su /mnt/HC_Volume_106941692/ delle righe toccate.
+`--annulla <backup.jsonl.gz>` ripristina lo stato precedente.
 
 Uso:
-  python scripts/svuota_registri_ukfr.py --ipotesi a            # dry-run
-  python scripts/svuota_registri_ukfr.py --ipotesi b --esegui   # scrive
-  python scripts/svuota_registri_ukfr.py --annulla backup/...   # ripristina
+  python scripts/svuota_registri_ukfr.py --attese 184
+  python scripts/svuota_registri_ukfr.py --attese 184 --esegui
+  python scripts/svuota_registri_ukfr.py --annulla /mnt/HC_Volume_106941692/backups/registri-ukfr/svuota-....jsonl.gz
 """
 from __future__ import annotations
 
 import argparse
-import csv
-import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
 import sys
 
-FONTI = ("companies_house", "sirene")
-CENSIMENTO = ("/root/nivult-work/.kimi-logs/gennaio/registri-ukfr-dati/"
-              "censimento_ukfr4.tsv")
-ALIAS_GZ = ("/mnt/HC_Volume_106941692/exports-live/"
-            "aziende-aliases-2026-12-16-e39a427edecc.jsonl.gz")
-CAMPI_COMPANY = ("reg_source", "industry_reg", "employees_reg",
-                 "employees_reg_band", "reg_checked_at")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Classi v4 (R1-R4). Segnali obbligatori: se NESSUNA riga del censimento le
-# contiene, il file e' un censimento v1/v3 e va rifiutato.
-CLASSI_V4 = frozenset({"SMENTITA_FORTE", "SMENTITA_DEBOLE", "SENZA_FONDAMENTO",
-                       "PLAUSIBILE", "SOLO_ANNO", "CONFERMATA",
-                       "SUCCURSALE_ESTERA"})
-FILE_CENSIMENTO_RIFIUTATI = ("censimento_ukfr.tsv", "censimento_ukfr3.tsv")
+from registri_ukfr_comune import (
+    BACKUP_DIR_DEFAULT,
+    LOTTO,
+    annulla_backup,
+    carica_risolti,
+    leggi_tsv,
+    mappa_tenant,
+    normalize_registry_id,
+    rinfresca_dettagli_registro,
+    risolvi_file,
+    salva_backup,
+)
 
-
-def sha256(percorso: str) -> str:
-    h = hashlib.sha256()
-    with open(percorso, "rb") as f:
-        for blocco in iter(lambda: f.read(1 << 20), b""):
-            h.update(blocco)
-    return h.hexdigest()
+FILE_VIETATI = ("censimento_ukfr.tsv", "censimento_ukfr3.tsv")
+CLASSI_VIETATE = {"SMENTITA", "NON_PROVABILE", "SENZA_FONDAMENTO"}
 
 
-COLONNE_REG = ("company_id", "fonte", "legal_name", "registro_id",
-               "legal_form_code", "legal_form", "street", "postal_code", "city",
-               "region", "country", "latitude", "longitude", "founded",
-               "website", "categoria", "status", "fetched_at", "evidence")
-
-
-def carica_scope(censimento: str, ipotesi: str):
-    classi = (("SMENTITA_FORTE",) if ipotesi == "a"
-              else ("SMENTITA_FORTE", "SENZA_FONDAMENTO"))
-    base = os.path.basename(censimento)
-    if base in FILE_CENSIMENTO_RIFIUTATI:
-        raise SystemExit(
-            f"RIFIUTATO: {base} e' un censimento v1/v3 (classi obsolete "
-            f"SMENTITA/NON_PROVABILE). Usa censimento_ukfr4.tsv.")
-    scope = {}
-    classi_presenti = set()
-    with open(censimento) as f:
-        for r in csv.DictReader(f, delimiter="\t"):
-            classi_presenti.add(r["classe"])
-            if r["classe"] in classi:
-                scope[r["golden_id"]] = r["classe"]
-    if not (classi_presenti & CLASSI_V4):
-        raise SystemExit(
-            f"RIFIUTATO: {base} non contiene classi v4 (R1-R4): "
-            f"classi trovate {sorted(classi_presenti)[:6]}... "
-            f"Usa il censimento v4 (censimento_ukfr4.tsv).")
-    return scope, classi
-
-
-def tenant_da_alias(scope: dict) -> dict:
-    """golden_id -> insieme di (platform_id, slug) dagli alias 16/12."""
-    import gzip
-    out: dict[str, set[tuple[str, str]]] = {g: set() for g in scope}
-    with gzip.open(ALIAS_GZ, "rt", encoding="utf-8") as f:
-        for linea in f:
-            o = json.loads(linea)
-            gid = o.get("golden_id")
-            if gid in scope:
-                for a, s in ((o.get("ats"), o.get("company_slug")),
-                             (o.get("target_ats"), o.get("target_company_slug"))):
-                    if a and s:
-                        out[gid].add((a, s))
-    return out
-
-
-def company_ids(c, tenant: dict) -> dict:
-    """(platform_id, slug) -> id ats_companies."""
-    coppie = {t for ts in tenant.values() for t in ts}
+def carica_lista(percorso) -> list[dict]:
+    if percorso.name in FILE_VIETATI:
+        raise SystemExit(f"RIFIUTATO: {percorso.name} e' un censimento v1/v3, non la lista esplicita")
+    righe = leggi_tsv(percorso)
+    if not righe:
+        raise SystemExit(f"lista vuota: {percorso}")
+    obbligatorie = {"golden_id", "paese", "fonte", "registro_id", "classe_origine"}
+    if not obbligatorie <= set(righe[0]):
+        raise SystemExit(f"colonne mancanti in {percorso.name}: {sorted(obbligatorie - set(righe[0]))}")
     out = {}
-    lotto = list(coppie)
-    for i in range(0, len(lotto), 500):
-        blocco = lotto[i:i + 500]
-        righe = c.execute(
-            "SELECT id, platform_id, slug FROM ats_companies "
-            f"WHERE (platform_id, slug) IN ({','.join(['(%s,%s)'] * len(blocco))})",
-            [v for t in blocco for v in t]).fetchall()
-        for cid, p, s in righe:
-            out[(p, s)] = cid
-    return out
+    for r in righe:
+        classe = (r.get("classe_origine") or r.get("classe") or "").strip()
+        if classe in CLASSI_VIETATE or classe != "SMENTITA_FORTE":
+            raise SystemExit(f"RIFIUTATO: classe {classe!r} non ammessa (solo SMENTITA_FORTE)")
+        if r["fonte"] not in ("companies_house", "sirene"):
+            raise SystemExit(f"fonte non ammessa: {r['fonte']!r}")
+        norm = normalize_registry_id(r["paese"], r["registro_id"])
+        if not norm:
+            raise SystemExit(f"registro_id non valido: {r['registro_id']!r}")
+        r["reg_norm"] = norm[1]
+        out[(r["golden_id"], r["fonte"], r["reg_norm"])] = r
+    return sorted(out.values(), key=lambda r: (r["golden_id"], r["fonte"], r["reg_norm"]))
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(prog="svuota_registri_ukfr")
-    ap.add_argument("--ipotesi", choices=("a", "b"), default="a")
-    ap.add_argument("--esegui", action="store_true",
-                    help="esegue le scritture (default: dry-run)")
-    ap.add_argument("--annulla", metavar="DIR",
-                    help="ripristina il backup nella directory indicata")
-    ap.add_argument("--censimento", default=CENSIMENTO)
-    ap.add_argument("--backup-dir",
-                    default="/root/nivult-work/.kimi-logs/gennaio/registri-ukfr-dati")
-    a = ap.parse_args()
+def raccogli(c, lista: list[dict]) -> dict:
+    risolti, info_risolti = carica_risolti(
+        risolvi_file("candidati_ukfr4.tsv"), risolvi_file("omonimi_ukfr4.tsv"),
+        risolvi_file("stock_confermati_ukfr4.tsv"))
+    saltati = [r for r in lista if r["golden_id"] in risolti]
+    effettiva = [r for r in lista if r["golden_id"] not in risolti]
+    gids = sorted({r["golden_id"] for r in effettiva})
+    g2c, comp = mappa_tenant(c, gids)
+    cids = sorted({cid for v in g2c.values() for cid, _ in v})
 
-    import fcntl
+    reg_presenti: list[dict] = []
+    if cids:
+        fonti = sorted({r["fonte"] for r in effettiva})
+        attese_per_c: dict[str, set[tuple[str, str]]] = {}
+        for r in effettiva:
+            for cid, _stato in g2c.get(r["golden_id"], []):
+                attese_per_c.setdefault(cid, set()).add((r["fonte"], r["reg_norm"]))
+        cur = c.cursor()
+        cur.execute(
+            "SELECT * FROM aziende_registro WHERE company_id::text = ANY(%s) "
+            "AND fonte = ANY(%s) ORDER BY company_id, fonte", (cids, fonti))
+        colonne = [d.name for d in cur.description]
+        for raw in cur.fetchall():
+            row = dict(zip(colonne, raw))
+            norm = normalize_registry_id(row["country"] or "", row["registro_id"] or "")
+            if norm and (row["fonte"], norm[1]) in attese_per_c.get(str(row["company_id"]), set()):
+                reg_presenti.append(row)
 
+    claim_keys = sorted({f"{r['fonte']}:{r['registro_id']}:{r['company_id']}"
+                         for r in reg_presenti})
+    claims_presenti: list[dict] = []
+    for i in range(0, len(claim_keys), 500):
+        blocco = claim_keys[i:i + 500]
+        cur = c.cursor()
+        cur.execute("SELECT * FROM company_claims WHERE source IN ('companies_house','sirene') "
+                    "AND source_record_id = ANY(%s) ORDER BY claim_id", (blocco,))
+        colonne = [d.name for d in cur.description]
+        claims_presenti.extend(dict(zip(colonne, raw)) for raw in cur.fetchall())
+
+    comp_da_azzerrare: list[dict] = []
+    for r in reg_presenti:
+        cid = str(r["company_id"])
+        ac = comp.get(cid)
+        if not ac or ac["reg_source"] != r["fonte"]:
+            continue
+        altra = c.execute(
+            "SELECT 1 FROM aziende_registro WHERE company_id = %s::uuid AND fonte = %s "
+            "AND registro_id IS DISTINCT FROM %s LIMIT 1",
+            (cid, r["fonte"], r["registro_id"])).fetchone()
+        if not altra and not any(x["id"] == cid for x in comp_da_azzerrare):
+            comp_da_azzerrare.append(ac)
+
+    dettagli_presenti: list[dict] = []
+    det_cids = sorted({str(r["company_id"]) for r in reg_presenti}
+                      | {x["id"] for x in comp_da_azzerrare})
+    if det_cids:
+        cur = c.cursor()
+        cur.execute("SELECT * FROM aziende_dettagli WHERE company_id::text = ANY(%s) "
+                    "ORDER BY company_id", (det_cids,))
+        colonne = [d.name for d in cur.description]
+        dettagli_presenti = [dict(zip(colonne, raw)) for raw in cur.fetchall()]
+    comp_rows = [comp[cid] for cid in det_cids if cid in comp]
+
+    return {
+        "lista_righe": len(lista),
+        "saltati_risolti": len(saltati),
+        "golden_effettivi": len(gids),
+        "registro": reg_presenti,
+        "claims": claims_presenti,
+        "companies": comp_da_azzerrare,
+        "comp_rows": comp_rows,
+        "dettagli": dettagli_presenti,
+        "det_cids": det_cids,
+        "info_risolti": info_risolti,
+    }
+
+
+def applica_lotti(dsn: str, dati: dict, attese: int, lock_timeout: str) -> dict:
     import psycopg
 
-    from nivult.ats.runner import ATS_DSN
+    reg = dati["registro"]
+    comp_per_id = {x["id"]: x for x in dati["companies"]}
 
-    lock = open("/tmp/svuota_registri_ukfr.lock", "w")  # noqa: SIM115
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # un giro alla volta; fd aperto fino all'uscita
+    tot = {"registro": 0, "claims": 0, "companies": 0, "dettagli": 0}
+    with psycopg.connect(dsn, autocommit=False) as c:
+        for i in range(0, len(reg), LOTTO):
+            blocco = reg[i:i + LOTTO]
+            c.execute("BEGIN")
+            c.execute(f"SET LOCAL lock_timeout = '{lock_timeout}'")
+            c.execute("SET LOCAL statement_timeout = '60s'")
+            for r in blocco:
+                cid = str(r["company_id"])
+                cur = c.execute(
+                    "DELETE FROM company_claims WHERE source = %s AND source_record_id = %s",
+                    (r["fonte"], f"{r['fonte']}:{r['registro_id']}:{cid}"))
+                tot["claims"] += cur.rowcount
+                cur = c.execute(
+                    "DELETE FROM aziende_registro WHERE company_id = %s::uuid "
+                    "AND fonte = %s AND registro_id = %s",
+                    (cid, r["fonte"], r["registro_id"]))
+                tot["registro"] += cur.rowcount
+                if cid in comp_per_id:
+                    cur = c.execute(
+                        "UPDATE ats_companies SET reg_source = NULL, industry_reg = NULL, "
+                        "employees_reg = NULL, employees_reg_band = NULL, reg_checked_at = NULL, "
+                        "dettagli_at = NULL WHERE id = %s::uuid AND reg_source = %s "
+                        "AND NOT EXISTS (SELECT 1 FROM aziende_registro ar "
+                        "WHERE ar.company_id = ats_companies.id AND ar.fonte = %s)",
+                        (cid, r["fonte"], r["fonte"]))
+                    tot["companies"] += cur.rowcount
+            tot["dettagli"] += rinfresca_dettagli_registro(
+                c, sorted({str(r["company_id"]) for r in blocco}))
+            if tot["registro"] > attese:
+                raise RuntimeError(f"delete oltre --attese ({tot['registro']} > {attese}): rollback")
+            c.commit()
+    return tot
 
-    print("database ATS:", __import__("re").sub(
-        r"://([^:]+):[^@]*@", r"://\1:***@", ATS_DSN))
-    modo = "ESEGUI" if a.esegui else "DRY-RUN"
 
+def verifica_residui(dsn: str, dati: dict) -> dict:
+    import psycopg
+
+    coppie = [(str(r["company_id"]), r["fonte"], r["registro_id"]) for r in dati["registro"]]
+    residui_reg = residui_claims = 0
+    with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=60s") as c:
+        for cid, fonte, rid in coppie:
+            residui_reg += c.execute(
+                "SELECT count(*) FROM aziende_registro WHERE company_id = %s::uuid "
+                "AND fonte = %s AND registro_id = %s", (cid, fonte, rid)).fetchone()[0]
+            residui_claims += c.execute(
+                "SELECT count(*) FROM company_claims WHERE source = %s AND source_record_id = %s",
+                (fonte, f"{fonte}:{rid}:{cid}")).fetchone()[0]
+    if residui_reg or residui_claims:
+        raise RuntimeError(f"verifica post-commit fallita: reg={residui_reg} claims={residui_claims}")
+    return {"residui_registro": residui_reg, "residui_claims": residui_claims}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="svuota_registri_ukfr", description=__doc__)
+    ap.add_argument("--lista", help="TSV esplicito svuota_ukfr4_lista.tsv")
+    ap.add_argument("--dati-dir", help="directory dati UK/FR alternativa")
+    ap.add_argument("--attese", type=int,
+                    help="numero atteso di righe aziende_registro da rimuovere (obbligatorio senza --annulla)")
+    ap.add_argument("--esegui", action="store_true", help="scrive davvero (default: dry-run)")
+    ap.add_argument("--annulla", metavar="BACKUP_GZ", help="ripristina il backup compresso")
+    ap.add_argument("--dsn", default=os.environ.get("ATS_DATABASE_URL"))
+    ap.add_argument("--backup-dir", default=BACKUP_DIR_DEFAULT)
+    ap.add_argument("--lock-timeout", default="3s")
+    a = ap.parse_args(argv)
+
+    if not a.annulla and a.attese is None:
+        ap.error("--attese obbligatorio (tranne che con --annulla)")
+
+    from nivult.ats.gleif_bulk import _dsn_ats
+    dsn = a.dsn or _dsn_ats()
+    with open("/tmp/svuota_registri_ukfr.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _run(a, dsn)
+
+
+def _run(a, dsn: str) -> int:
     if a.annulla:
-        return annulla(ATS_DSN, a.annulla)
-
-    scope, classi = carica_scope(a.censimento, a.ipotesi)
-    print(f"[{modo}] ipotesi {a.ipotesi} classi={classi} golden in scope: {len(scope)}")
-    if len(scope) < 10:
-        print("ERRORE: scope anomalo (troppo piccolo), non proseguo", file=sys.stderr)
-        return 2
-
-    with psycopg.connect(ATS_DSN, autocommit=True, options="-c statement_timeout=60s") as c:
-        tenant = tenant_da_alias(scope)
-        ids = company_ids(c, tenant)
-        gid_a_id = {g: {ids[t] for t in ts if t in ids} for g, ts in tenant.items()}
-        id_voluti = sorted({i for ts in gid_a_id.values() for i in ts})
-        print(f"tenant risolti: {sum(bool(v) for v in gid_a_id.values())}/{len(scope)}; "
-              f"company_id unici: {len(id_voluti)}")
-        if not id_voluti:
-            print("ERRORE: nessuna company risolta", file=sys.stderr)
-            return 2
-        segnaposto = ",".join(["%s"] * len(id_voluti))
-        reg = c.execute(
-            f"SELECT {', '.join(COLONNE_REG)} FROM aziende_registro "
-            f"WHERE fonte IN ('companies_house','sirene') "
-            f"AND company_id IN ({segnaposto})", id_voluti).fetchall()
-        comp = c.execute(
-            f"SELECT id, {', '.join(CAMPI_COMPANY)} FROM ats_companies "
-            f"WHERE id IN ({segnaposto})", id_voluti).fetchall()
-        print(f"righe aziende_registro da rimuovere: {len(reg)}")
-        print(f"righe ats_companies da azzerare: {len(comp)}")
-
-    if not a.esegui:
-        print("dry-run: nessuna scrittura. Aggiungere --esegui per proseguire "
-              "(verra' creato il backup prima delle scritture).")
+        print(json.dumps(annulla_backup(dsn, a.annulla, a.lock_timeout), ensure_ascii=False))
         return 0
 
-    stampa = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
-    backup = os.path.join(a.backup_dir, f"backup-svuotamento-ukfr-{a.ipotesi}-{stampa}")
-    os.makedirs(backup, exist_ok=False)
-    with open(os.path.join(backup, "aziende_registro.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(COLONNE_REG)
-        w.writerows(reg)
-    with open(os.path.join(backup, "ats_companies.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(("id",) + CAMPI_COMPANY)
-        w.writerows(comp)
-    with open(os.path.join(backup, "manifest.json"), "w") as f:
-        json.dump({"ipotesi": a.ipotesi, "classi": list(classi),
-                   "censimento": a.censimento,
-                   "censimento_sha256": sha256(a.censimento),
-                   "n_scope": len(scope), "n_company": len(id_voluti),
-                   "n_registro": len(reg), "n_companies": len(comp),
-                   "eseguito_at": stampa}, f, indent=2)
-    print(f"backup scritto in {backup}")
+    lista_path = risolvi_file("svuota_ukfr4_lista.tsv", a.lista, a.dati_dir)
+    lista = carica_lista(lista_path)
+    sha = hashlib.sha256(lista_path.read_bytes()).hexdigest()
 
-    segnaposto = ",".join(["%s"] * len(id_voluti))
-    with psycopg.connect(ATS_DSN, autocommit=False,
-                         options="-c statement_timeout=300s") as c:
-        c.execute(f"DELETE FROM aziende_registro WHERE fonte IN "
-                  f"('companies_house','sirene') AND company_id IN ({segnaposto})",
-                  id_voluti)
-        c.execute(f"UPDATE ats_companies SET reg_source = NULL, industry_reg = NULL, "
-                  f"employees_reg = NULL, employees_reg_band = NULL, "
-                  f"reg_checked_at = NULL "
-                  f"WHERE id IN ({segnaposto}) AND reg_source IN "
-                  f"('companies_house','sirene')", id_voluti)
-        c.commit()
-    print("svuotamento completato. --annulla", backup, "per ripristinare.")
-    return 0
-
-
-def annulla(dsn: str, directory: str) -> int:
     import psycopg
-    with open(os.path.join(directory, "manifest.json")) as f:
-        manifest = json.load(f)
-    print(f"backup del {manifest.get('eseguito_at')} ipotesi {manifest.get('ipotesi')} "
-          f"(censimento sha256 {manifest.get('censimento_sha256', '')[:12]}...)")
-    with open(os.path.join(directory, "aziende_registro.csv")) as f:
-        reg = [[None if v == "" else v for v in r] for r in list(csv.reader(f))[1:]]
-    with open(os.path.join(directory, "ats_companies.csv")) as f:
-        comp = [[None if v == "" else v for v in r] for r in list(csv.reader(f))[1:]]
-    print(f"annullo backup {directory}: {len(reg)} righe registro, {len(comp)} companies")
-    with psycopg.connect(dsn, autocommit=False,
-                         options="-c statement_timeout=300s") as c:
-        if reg:
-            colonne = ", ".join(COLONNE_REG)
-            aggiorna = ", ".join(f"{k} = EXCLUDED.{k}" for k in COLONNE_REG
-                                 if k not in ("company_id", "fonte"))
-            c.executemany(
-                f"INSERT INTO aziende_registro ({colonne}) "
-                f"VALUES ({','.join(['%s'] * len(COLONNE_REG))}) "
-                f"ON CONFLICT (company_id, fonte) DO UPDATE SET {aggiorna}",
-                reg)
-        if comp:
-            c.executemany(
-                f"UPDATE ats_companies SET {', '.join(k + ' = %s' for k in CAMPI_COMPANY)} "
-                "WHERE id = %s", [tuple(r[1:]) + (r[0],) for r in comp])
-        c.commit()
-    print("ripristino completato.")
+    with psycopg.connect(dsn, autocommit=True,
+                         options="-c statement_timeout=60s -c default_transaction_read_only=on") as c:
+        dati = raccogli(c, lista)
+
+    n_reg = len(dati["registro"])
+    gia_pulito = (n_reg == 0 and not dati["claims"] and not dati["companies"])
+    riepilogo = {
+        "modalita": "ESEGUI" if a.esegui else "DRY-RUN",
+        "lista": str(lista_path),
+        "lista_sha256": sha,
+        "lista_golden": dati["lista_righe"],
+        "saltati_per_sostituzione": dati["saltati_risolti"],
+        "golden_effettivi": dati["golden_effettivi"],
+        "aziende_registro_da_rimuovere": n_reg,
+        "company_claims_da_rimuovere": len(dati["claims"]),
+        "ats_companies_da_azzerrare": len(dati["companies"]),
+        "aziende_dettagli_da_rinfrescare": len(dati["dettagli"]),
+        "attese": a.attese,
+    }
+    print(json.dumps(riepilogo, ensure_ascii=False))
+    if n_reg > a.attese or (n_reg < a.attese and not gia_pulito):
+        print(f"STOP: righe registro {n_reg} != attese {a.attese}", file=sys.stderr)
+        return 2
+    if not a.esegui:
+        return 0
+    if gia_pulito:
+        print("idempotente: gia' svuotato, nessuna scrittura.")
+        return 0
+
+    backup = salva_backup(
+        {"aziende_registro": [{"azione": "delete", "prima": r} for r in dati["registro"]],
+         "company_claims": [{"azione": "delete", "prima": r} for r in dati["claims"]],
+         "ats_companies": [{"azione": "update", "prima": r} for r in dati["comp_rows"]],
+         "aziende_dettagli": [{"azione": "update", "prima": r} for r in dati["dettagli"]]},
+        a.backup_dir, "svuota-ukfr4",
+        {"lista": str(lista_path), "lista_sha256": sha, "attese": a.attese,
+         "conteggi": {k: riepilogo[k] for k in ("aziende_registro_da_rimuovere",
+                                                "company_claims_da_rimuovere",
+                                                "ats_companies_da_azzerrare")}})
+    os.chmod(backup, 0o600)
+    print(f"backup: {backup}")
+    esito = applica_lotti(dsn, dati, a.attese, a.lock_timeout)
+    verifica = verifica_residui(dsn, dati)
+    print(json.dumps({**esito, **verifica, "annulla": backup}, ensure_ascii=False))
     return 0
 
 

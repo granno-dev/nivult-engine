@@ -831,9 +831,14 @@ def scrivi_scheda(c, company_id, fonte: str, scheda: dict | None,
 # dalla stessa scheda CH/SIRENE che dovevano verificare), per GB e FR il
 # nome esatto + candidato attivo unico NON basta piu': serve almeno una
 # prova indipendente gia' presente in Postgres, senza chiamate esterne.
-# Fonti ammesse in casa: PDL (pdl_locality / pdl_founded), sede da offerte/
-# sito/ATS/cctld (aziende_dettagli.hq_da non di registro nazionale), schede
-# aziende_registro non CH/SIRENE (es. GLEIF legato per dominio/nome+paese).
+# Fonti ammesse in casa per il LUOGO (B1/B2): PDL (pdl_locality) e sede da
+# offerte/sito/ATS (aziende_dettagli.hq_da non di registro nazionale).
+# GLEIF (aziende_registro fonte='gleif') NON e' una prova di luogo: il merge
+# bulk scrive city/postal_code solo se concordano con la citta' gia' sul
+# Golden (T2/T4 la usano per agganciare, T1 e' lo stesso numero di registro),
+# quindi rileggerla qui e' circolare (caso reale Ukmed -> UKMED LTD 06461129
+# mentre Wikidata Q126177727 da' la charity CE006615). GLEIF founded resta
+# solo come corroborazione B3, che da sola non conferma mai (R1).
 # NON verificabili in SQL vivo: A1/A3 (estratto sito non persistito in DB),
 # A4 (Wikidata P-ID non in tabella) e A2 (RegistrationAuthorityEntityID di
 # GLEIF non salvato in aziende_registro): il batch stock le usa da file.
@@ -910,8 +915,10 @@ def _valuta_prove_ukfr(paese: str, scheda: dict, pdl: dict,
     citta_s = _piega_citta(scheda.get("city") or "")
     cap_s = _cap_ukfr(paese, scheda.get("postal_code") or "")
     anno_s = _anno4(scheda.get("founded"))
+    # B1/B2 solo da sedi non di registro (dettagli offerte/sito): mai da
+    # reg_indip (GLEIF), la cui citta'/CAP e' eco del Golden o dello stesso
+    # registro (T1/T2). reg_indip resta solo per B3 (anno, mai sufficiente).
     sedi = [d for d in dettagli if d.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
-    sedi += [r for r in reg_indip if r.get("fonte") not in _FONTI_REGISTRO_NAZIONALI]
 
     b1 = b2 = b3 = None
     if cap_s and not (paese == "GB" and cap_s in _CAP_DOM_UK):
