@@ -73,6 +73,10 @@ def test_figlio_dopo_fork(snap):
         try:
             ok = _uno(CASI[1]) == base
             r = geonames.resolver_globale()
+            # la cache dei risultati sopravvive al fork: serve una query nuova
+            # per provare che il figlio ha la sua connessione
+            r._cache.clear()
+            _uno(CASI[1])
             ok = ok and r._pid == os.getpid()
         except Exception:  # noqa: BLE001
             ok = False
