@@ -37,6 +37,7 @@ from nivult.ats.esporta import (
     select_tecnologie,
     sorgente_tecnologie,
 )
+from nivult.ats.fonti_escluse import escludi_sql
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
@@ -267,6 +268,7 @@ def _dove(filtri: dict, portale: bool = False, *,
     """Filtri OpenSearch equivalenti; ogni valore resta parametrizzato."""
     _valida_ricerca_testuale(filtri, portale)
     dove = ["j.expired_at IS NULL",
+            escludi_sql("j.platform_id"),
             "(j.posted_at IS NULL OR j.posted_at <= now())",
             # un annuncio per chiave di dedup: il piu' vecchio del gruppo,
             # la stessa regola dell'export
@@ -757,19 +759,24 @@ def demo_technology_adoption(technologies: list[str]) -> list[dict]:
     names = [str(value).strip().lower() for value in technologies if str(value).strip()]
     if not names:
         return []
-    with _conn(3000) as conn:
+    with _conn(800) as conn:
         rows = conn.execute("""
-            SELECT c.canonical_name AS technology, a.job_count,
+            SELECT c.canonical_name AS technology,
+                   COALESCE(a.job_count, 0) AS job_count,
                    a.first_verified_at, a.last_verified_at,
                    COALESCE(m.mention_count, 0) AS mention_count
               FROM technology_catalog c
-              LEFT JOIN technology_adoption a ON a.technology_id = c.technology_id
-              LEFT JOIN (
-                SELECT al.technology_id, count(*) AS mention_count
+              LEFT JOIN LATERAL (
+                SELECT ad.job_count, ad.first_verified_at, ad.last_verified_at
+                  FROM technology_adoption ad
+                 WHERE ad.technology_id = c.technology_id
+              ) a ON true
+              LEFT JOIN LATERAL (
+                SELECT count(*) AS mention_count
                   FROM technology_aliases al
                   JOIN technology_mentions tm ON lower(tm.mention) = al.alias_fold
-                 GROUP BY al.technology_id
-              ) m ON m.technology_id = c.technology_id
+                 WHERE al.technology_id = c.technology_id
+              ) m ON true
              WHERE c.status = 'published'
                AND (lower(c.public_slug) = ANY(%(names)s)
                     OR lower(c.canonical_name) = ANY(%(names)s))

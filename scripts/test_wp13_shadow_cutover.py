@@ -142,8 +142,11 @@ def _build_api_db(tmp_path, projection):
         files.update({"golden_companies": "golden.jsonl.gz", "aliases": "aliases.jsonl.gz"})
     manifest = {
         "state": "ready", "rows": len(jobs), "companies_rows": len(legacy),
+        "coverage": {"country": 100.0, "description": 80.0,
+                     "salary_observed": 25.0, "recruiter": 10.0},
         "coverage_aziende": {"country": 100.0},
         "coverage_shadow": projection["coverage_shadow"] if projection else {},
+        "third_party_attributions": [{"name": "Test Source", "license": "CC BY 4.0"}],
         "technology_source": "tecnologie_v1", "files": files,
     }
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps(manifest))
@@ -203,6 +206,11 @@ def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatc
         legacy = dati.azienda("greenhouse", "acme-b")
         legacy_list = dati.aziende({}, None, 50)
         legacy_coverage = dati.copertura()
+        assert legacy_coverage["description"] == 80.0
+        assert legacy_coverage["companies"] == {"country": 100.0}
+        assert "recruiter" not in legacy_coverage
+        assert legacy_coverage["third_party_attributions"] == [
+            {"name": "Test Source", "license": "CC BY 4.0"}]
         legacy_export_count = dati.stima_export_aziende({"min_active_jobs": 2})
         assert legacy["company"] == "Acme B"
         assert legacy["open_jobs_count"] == legacy["active_jobs"] == 1
@@ -225,7 +233,13 @@ def test_switch_aliases_rollback_compare_and_missing_shadow(tmp_path, monkeypatc
         assert dati.azienda("workday", "acme-old")["golden_id"] == GOLDEN
         assert dati.azienda("workday", "quarantine-a")["company"] == "Quarantine A"
         assert dati.azienda("workday", "quarantine-b")["company"] == "Quarantine B"
-        assert dati.copertura()["aziende"]["golden_id"] == 25.0
+        shadow_coverage = dati.copertura()
+        assert shadow_coverage["companies"]["golden_id"] == 25.0
+        assert shadow_coverage["description"] == 80.0
+        assert shadow_coverage["salary_observed"] == 25.0
+        assert "recruiter" not in shadow_coverage
+        assert shadow_coverage["third_party_attributions"] == [
+            {"name": "Test Source", "license": "CC BY 4.0"}]
         assert dati.stima_export_aziende({"min_active_jobs": 4}) == 1
         export_path = tmp_path / "shadow-export.jsonl.gz"
         assert dati.scrivi_export_aziende({"min_active_jobs": 4}, str(export_path)) == 1
@@ -262,7 +276,7 @@ def test_shadow_absent_or_empty_is_safe(tmp_path, monkeypatch):
     monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
     try:
         assert dati.azienda("greenhouse", "acme-b")["company"] == "Acme B"
-        assert dati.copertura()["aziende"]["country"] == 100.0
+        assert dati.copertura()["companies"]["country"] == 100.0
         assert dati.stima_export_aziende({"min_active_jobs": 1}) == 6
     finally:
         dati._con.close()
@@ -329,3 +343,75 @@ def test_nightly_shadow_is_ordered_and_non_fatal():
     sezione = script[script.index("── company shadow"):]
     assert "company-shadow-report-prev.json" in sezione
     assert "company-shadow-stato.json" in sezione
+
+
+def test_coverage_endpoint_shadow_con_db_del_vecchio_builder(tmp_path, monkeypatch):
+    """Regressione 17/12/2026: il vecchio builder scriveva in copertura_shadow
+    SOLO chiavi az:*, e /v1/coverage in shadow restituiva solo companies,
+    aziende e third_party_attributions. Il reader deve rimettere i campi
+    offerta da `copertura` anche senza ricostruire il DuckDB."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from nivult.api_clienti import v1
+
+    db = tmp_path / "vecchio-builder.duckdb"
+    with duckdb.connect(str(db)) as con:
+        con.execute("CREATE TABLE copertura(chiave VARCHAR, valore DOUBLE)")
+        con.executemany("INSERT INTO copertura VALUES (?, ?)", [
+            ("country", 90.0), ("description", 96.4), ("salary_observed", 22.7),
+            ("recruiter", 5.0), ("az:country", 100.0),
+        ])
+        con.execute("CREATE TABLE copertura_shadow(chiave VARCHAR, valore DOUBLE)")
+        con.executemany("INSERT INTO copertura_shadow VALUES (?, ?)", [
+            ("az:country", 100.0), ("az:golden_id", 25.0),
+        ])
+        con.execute("CREATE TABLE meta(chiave VARCHAR, valore VARCHAR)")
+        con.execute("INSERT INTO meta VALUES ('third_party_attributions', ?)",
+                    [json.dumps([{"name": "Test Source"}])])
+
+    dati.apri(str(db))
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "shadow")
+    monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
+    app = FastAPI()
+    app.include_router(v1.router)
+    try:
+        r = TestClient(app).get("/v1/coverage")
+        assert r.status_code == 200
+        assert r.headers["X-Credits-Charged"] == "0"
+        body = r.json()
+        assert body["country"] == 90.0
+        assert body["description"] == 96.4
+        assert body["salary_observed"] == 22.7
+        assert "recruiter" not in body
+        assert body["companies"] == {"country": 100.0, "golden_id": 25.0}
+        assert "aziende" not in body
+        assert body["third_party_attributions"] == [{"name": "Test Source"}]
+    finally:
+        if dati._con is not None:
+            dati._con.close()
+        dati._con = None
+        dati._con_mtime = None
+
+
+def test_carica_copertura_popola_shadow_completa_e_ripiego_aziende():
+    from nivult.api_clienti.aggiorna import _carica_copertura
+
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE copertura(chiave VARCHAR, valore DOUBLE)")
+        con.execute("CREATE TABLE copertura_shadow(chiave VARCHAR, valore DOUBLE)")
+        _carica_copertura(con, {
+            "coverage": {"description": 96.4},
+            "coverage_aziende": {"country": 99.0},
+            "coverage_shadow": {"golden_id": 25.0},
+        })
+        righe = dict(con.execute("SELECT chiave, valore FROM copertura_shadow").fetchall())
+        assert righe == {"description": 96.4, "az:golden_id": 25.0}
+
+        con.execute("DELETE FROM copertura_shadow")
+        _carica_copertura(con, {
+            "coverage": {"description": 96.4},
+            "coverage_aziende": {"country": 99.0},
+        })
+        righe = dict(con.execute("SELECT chiave, valore FROM copertura_shadow").fetchall())
+        assert righe == {"description": 96.4, "az:country": 99.0}

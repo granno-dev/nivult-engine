@@ -134,11 +134,19 @@ def safe_dsn(url: str) -> str:
     return f"{scheme}{sep}{creds}@{tail}"
 
 # La revisione dei documenti che l'utente accetta creando l'account.
-# SI ALZA A MANO quando termini o privacy cambiano nella sostanza.
+# SI ALZA A MANO quando termini o privacy cambiano nella sostanza, e deve
+# coincidere con la data «last updated» di vetrina/terms.html: il test
+# scripts/test_versione_termini.py vieta che le due date divergano.
 #
 # La base giuridica del trattamento del CV e' il contratto, non il
 # consenso (art. 6(1)(b)): e' la scelta giusta, perche' senza CV non c'e'
 # prodotto. Ma di un contratto bisogna poter mostrare CHE COSA e' stato
 # accettato e QUANDO, e cambiare i documenti senza alzare questa stringa
 # significa perdere la risposta per tutti gli iscritti precedenti.
-VERSIONE_TERMINI = "2026-08-28"
+#
+# Come PRODUCT_NAME/SITE_URL si legge dall'ambiente: il codice e' condiviso
+# con Mavult, che ha termini propri e NON deve ereditare la data dei termini
+# Nivult. L'istanza Mavult tiene il suo valore attuale esportando
+# VERSIONE_TERMINI=2026-08-28 nel proprio ambiente.
+def versione_termini() -> str:
+    return os.environ.get("VERSIONE_TERMINI", "2026-12-16").strip() or "2026-12-16"

@@ -109,7 +109,7 @@ class AccountExportsUxBrowserTest(unittest.TestCase):
                     ], "acquisti": [],
                 }
             elif path == "/v1/demo/stats":
-                data = {"offerte": 12345, "aziende": 678, "nuove_24h": 12}
+                data = {"jobs": 12345, "companies": 678, "new_24h": 12}
             elif path in ("/portale/cerca", "/portale/cerca-aziende"):
                 data = {"data": [], "next_cursor": None, "totale": 0}
             elif path == "/portale/token-azienda":

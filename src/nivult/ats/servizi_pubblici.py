@@ -32,12 +32,27 @@ import httpx
 import psycopg
 
 from .adapters import senza_nulli
+from .fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO
 
 log = logging.getLogger("nivult.ats.servizi_pubblici")
 
 ATS_DSN = os.environ.get(
     "ATS_DATABASE_URL",
     "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")
+
+FONTI_ESCLUSE = set(PIATTAFORME_ESCLUSE_PUBBLICO)
+_MOTIVO_ESCLUSIONE = (
+    "raccolta disattivata il 16/12/2026 per decisione di compliance "
+    "(MyCareersFuture vieta la redistribuzione senza permesso scritto; "
+    "Bundesagentur usa credenziali non autorizzate alla redistribuzione, "
+    "cfr. CLAUDE.md; ePraca non ha licenza aperta verificata). "
+    "Nessuna variabile d'ambiente puo' riattivarle."
+)
+
+
+def _rifiuta_se_esclusa(platform_id: str) -> None:
+    if platform_id in FONTI_ESCLUSE:
+        raise RuntimeError(f"{platform_id}: {_MOTIVO_ESCLUSIONE}")
 
 
 def _parse_dt(v) -> datetime | None:
@@ -269,12 +284,8 @@ def scarica_francetravail(dsn: str, limite: int = 1000) -> dict:
 # ── BUNDESAGENTUR FÜR ARBEIT (Germania) ──────────────────────────
 
 def scarica_bundesagentur(dsn: str, limite: int = 2000) -> dict:
-    """Bundesagentur Jobsuche API v6 — 127.732 offerte, gratis.
-
-    La chiave 'jobboerse-jobsuche' è pubblica e documentata nella
-    specifica OpenAPI. Il v6 funziona (il v4 dà 403 a volte).
-    Le offerte hanno URL diretto all'annuncio originale.
-    """
+    """Disattivata il 16/12/2026: vedi FONTI_ESCLUSE e CLAUDE.md."""
+    _rifiuta_se_esclusa("bundesanstellung")
     stats = {"offerte": 0, "nuove": 0, "aggiornate": 0, "errori": 0}
     base = "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs"
     headers = {"X-API-Key": "jobboerse-jobsuche",
@@ -639,6 +650,8 @@ _MCF_TIPI = {"full time": "full_time", "part time": "part_time",
 
 
 def scarica_mycareersfuture(dsn: str, limite: int = 200000) -> dict:
+    """Disattivata il 16/12/2026: vedi FONTI_ESCLUSE."""
+    _rifiuta_se_esclusa("mycareersfuture")
     stats = {"pagine": 0, "viste": 0, "nuove": 0,
              "aggiornate": 0, "scadute": 0, "errori": 0}
     inizio = datetime.now(timezone.utc)
@@ -761,6 +774,8 @@ def _data_pl(v: str | None) -> datetime | None:
 
 
 def scarica_epraca(dsn: str, limite: int = 100000) -> dict:
+    """Disattivata il 16/12/2026: vedi FONTI_ESCLUSE."""
+    _rifiuta_se_esclusa("epraca")
     stats = {"pagine": 0, "viste": 0, "nuove": 0,
              "aggiornate": 0, "scadute": 0, "errori": 0}
     inizio = datetime.now(timezone.utc)
@@ -1070,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--francetravail", action="store_true",
                     help="scarica da France Travail (serve OAuth2)")
     ap.add_argument("--bundesanstellung", action="store_true",
-                    help="scarica da Bundesagentur (Germania, gratis)")
+                    help="DISATTIVATA il 16/12/2026 (compliance: vedi CLAUDE.md)")
     ap.add_argument("--francetravail-rome", action="store_true",
                     help="scarica FT per codeROME (25+ famiglie, fino a 75k)")
     ap.add_argument("--eures", action="store_true",
@@ -1078,9 +1093,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--nav", action="store_true",
                     help="NAV Arbeidsplassen (Norvegia): feed di eventi + dettaglio, scadenze dalla fonte")
     ap.add_argument("--mycareersfuture", action="store_true",
-                    help="MyCareersFuture (Singapore): ~95k offerte, UEN del datore")
+                    help="DISATTIVATA il 16/12/2026 (compliance: redistribuzione vietata)")
     ap.add_argument("--epraca", action="store_true",
-                    help="ePraca praca.gov.pl (Polonia): backend JSON della SPA")
+                    help="DISATTIVATA il 16/12/2026 (compliance: licenza non aperta)")
     ap.add_argument("--nva", action="store_true",
                     help="NVA (Lettonia): dump CSV giornaliero open-data")
     ap.add_argument("--paesi", default="IT",
@@ -1088,6 +1103,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limite", type=int, default=None)
     ap.add_argument("--stats", action="store_true")
     args = ap.parse_args(argv)
+
+    richieste_escluse = sorted(
+        nome for nome, attivo in (
+            ("bundesanstellung", args.bundesanstellung),
+            ("mycareersfuture", args.mycareersfuture),
+            ("epraca", args.epraca),
+        ) if attivo
+    )
+    if richieste_escluse:
+        ap.error(f"{', '.join(richieste_escluse)}: {_MOTIVO_ESCLUSIONE}")
 
     # --limite None = ogni fonte col suo default: i portali nazionali
     # nuovi fanno lo SNAPSHOT COMPLETO (serve per le scadenze oneste)

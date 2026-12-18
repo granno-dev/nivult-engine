@@ -16,6 +16,9 @@ dell'annuncio, scadenze oneste, e l'ATS usato da ogni azienda (il
 
 Lettura keyset a blocchi in autocommit: memoria limitata senza trattenere
 lo xmin di autovacuum. File .jsonl.gz datati + link "-ultimo" stabile.
+Con NIVULT_EXPORT_WORKERS=N (>1) attive/aziende/scadute leggono in N processi
+su intervalli disgiunti della stessa chiave e concatenano i membri gzip in
+ordine; default 1 = percorso seriale invariato.
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import socket
+import stat
 import tempfile
 import time
 import uuid
@@ -38,6 +44,14 @@ from nivult.ats.aziende_dettagli import dipendenti
 from nivult.ats.aziende_pdl import DATASET as PDL_DATASET
 from nivult.ats.export_fast import merge_indice, stream_fast
 from nivult.ats.export_io import PigzWriter, riga_orjson
+from nivult.ats.export_parallel import (
+    concatena_gzip,
+    confini_intervalli,
+    esegui_parallelo,
+    rimuovi_file,
+    somma_contatori,
+    workers_da_env,
+)
 from nivult.ats.export_quality import (
     InvariantError,
     aggiorna_indice,
@@ -48,6 +62,7 @@ from nivult.ats.export_quality import (
     scrivi_indice,
     valida_job_sample,
 )
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO, escludi_sql
 from nivult.ats.fx import valuta_benchmark
 from nivult.ats.normalizzazione import (
     categoria_canonica,
@@ -79,8 +94,15 @@ log = logging.getLogger("nivult.ats.esporta")
 
 CARTELLA = os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports")
 LOCK_PATH = os.environ.get("NIVULT_EXPORT_LOCK", "/var/lock/nivult-export.lock")
+OWNER_STAGING = "staging-owner.json"
+ETA_MIN_ORFANO_S = 24 * 3600
 RUN_ID = uuid.uuid4().hex[:12]
 RUN_DATE = dt.date.today().isoformat()
+
+
+class StagingSparitaError(RuntimeError):
+    """La staging dell'export e' stata rimossa o sostituita durante la corsa."""
+
 
 # Attribuzioni delle fonti aperte di terzi, a livello di manifest (non di
 # riga): la licenza CC BY 4.0 di PDL richiede nome della fonte, link,
@@ -257,14 +279,88 @@ def _ultimo_file(cartella: str, prefisso: str) -> str | None:
     return max(candidati) if candidati else None
 
 
+def _e_staging(percorso: str) -> bool:
+    return os.path.basename(os.path.normpath(percorso)).startswith(".staging-")
+
+
+def _avvio_processo(pid: int) -> int | None:
+    """Starttime (campo 22 di /proc/<pid>/stat, tick dal boot) del processo.
+
+    Distingue un processo vivo da un PID riciclato. None = processo morto;
+    -1 = esiste ma starttime non verificabile (in dubbio si tratta da vivo)."""
+    if not os.path.isdir("/proc"):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            pass
+        return -1
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            dati = f.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return -1
+    chiusa = dati.rfind(")")
+    if chiusa < 0:
+        return -1
+    campi = dati[chiusa + 2:].split()
+    if len(campi) <= 19:
+        return -1
+    try:
+        return int(campi[19])
+    except ValueError:
+        return -1
+
+
+def _scrivi_owner_staging(staging: str) -> None:
+    owner = {
+        "pid": os.getpid(),
+        "avvio": _avvio_processo(os.getpid()),
+        "host": socket.gethostname(),
+        "creato": dt.datetime.now(dt.UTC).isoformat(),
+        "run_id": RUN_ID,
+    }
+    percorso = os.path.join(staging, OWNER_STAGING)
+    tmp = percorso + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(owner, f, indent=1)
+    os.replace(tmp, percorso)
+
+
+def _verifica_staging(staging: str) -> None:
+    if not os.path.isdir(staging) or not os.path.isfile(
+            os.path.join(staging, OWNER_STAGING)):
+        raise StagingSparitaError(
+            f"esporta: staging sparita o sostituita durante la corsa: {staging} "
+            f"(manca {OWNER_STAGING}); interrompo subito senza pubblicare")
+
+
+def _verifica_parte(part_path: str) -> None:
+    if not os.path.isfile(part_path):
+        raise StagingSparitaError(
+            f"esporta: file di parte sparito durante la scrittura: {part_path}")
+
+
 def _apri(nome: str, fast: bool = False):
-    os.makedirs(CARTELLA, exist_ok=True)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
+    else:
+        os.makedirs(CARTELLA, exist_ok=True)
     oggi = f"{RUN_DATE}-{RUN_ID}"
     percorso = f"{CARTELLA}/{nome}-{oggi}.jsonl.gz"
-    if fast:
-        return percorso, PigzWriter(percorso + ".tmp")
-    return percorso, gzip.open(
-        percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
+    try:
+        if fast:
+            return percorso, PigzWriter(percorso + ".tmp")
+        return percorso, gzip.open(
+            percorso + ".tmp", "wt", encoding="utf-8", compresslevel=1)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita prima di aprire {percorso}") from exc
+        raise
 
 
 def _acquisisci_lock() -> int | None:
@@ -277,19 +373,214 @@ def _acquisisci_lock() -> int | None:
     return fd
 
 
+def _lock_tenuto_da_noi(lock_fd: int | None) -> bool:
+    """Prova che lock_fd sia il flock esclusivo vivo sull'inode di LOCK_PATH.
+
+    Un secondo open sullo stesso file e' un open file description distinto:
+    se il nostro flock e' ancora attivo, LOCK_EX|LOCK_NB sul secondo fd
+    fallisce con BlockingIOError. Se invece riesce, il lock e' libero (o e'
+    stato rilasciato/sostituito) e non si cancella nulla."""
+    if lock_fd is None:
+        return False
+    try:
+        nostro = os.fstat(lock_fd)
+        sul_disco = os.stat(LOCK_PATH)
+    except OSError:
+        return False
+    inode = (nostro.st_dev, nostro.st_ino)
+    if (sul_disco.st_dev, sul_disco.st_ino) != inode:
+        return False
+    try:
+        sonda = os.open(LOCK_PATH, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        sonda_stat = os.fstat(sonda)
+        if (sonda_stat.st_dev, sonda_stat.st_ino) != inode:
+            return False
+        try:
+            fcntl.flock(sonda, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(sonda, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(sonda)
+
+
+def _staging_da_cancellare(percorso: str, adesso: float) -> tuple[bool, str]:
+    """(True, motivo) solo con prova completa di orfano; altrimenti (False, perche')."""
+    try:
+        st_dir = os.lstat(percorso)
+    except OSError as exc:
+        return False, f"non leggibile ({exc})"
+    if not stat.S_ISDIR(st_dir.st_mode) or stat.S_ISLNK(st_dir.st_mode):
+        return False, "non e' una directory reale"
+    owner_path = os.path.join(percorso, OWNER_STAGING)
+    try:
+        with open(owner_path, encoding="utf-8") as f:
+            owner = json.load(f)
+    except FileNotFoundError:
+        return False, f"manca {OWNER_STAGING}: la lascio allo spazzino (>24h)"
+    except (OSError, ValueError) as exc:
+        return False, f"{OWNER_STAGING} illeggibile ({exc})"
+    if not isinstance(owner, dict):
+        return False, f"{OWNER_STAGING} non e' un oggetto JSON"
+    pid = owner.get("pid")
+    avvio = owner.get("avvio")
+    host = owner.get("host")
+    if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+            or not isinstance(avvio, int) or isinstance(avvio, bool) or avvio < 0
+            or not isinstance(host, str) or not host):
+        return False, f"{OWNER_STAGING} incompleto o non valido"
+    host_corrente = socket.gethostname()
+    if host != host_corrente:
+        return False, f"appartiene all'host {host!r} (qui {host_corrente!r})"
+    attuale = _avvio_processo(pid)
+    if attuale is not None:
+        if avvio < 0 or attuale == -1 or attuale == avvio:
+            return False, f"processo {pid} ancora vivo"
+        motivo_pid = f"pid {pid} riciclato (avvio {attuale} != {avvio})"
+    else:
+        motivo_pid = f"processo {pid} terminato"
+    limite = adesso - ETA_MIN_ORFANO_S
+
+    def _errore_walk(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for radice, dirs, files in os.walk(percorso, onerror=_errore_walk, followlinks=False):
+            for nome in [*dirs, *files]:
+                p = os.path.join(radice, nome)
+                st = os.lstat(p)
+                if st.st_dev != st_dir.st_dev:
+                    return False, f"mountpoint diverso dentro staging: {p}"
+                if st.st_mtime > limite:
+                    return False, f"file giovane (<24h): {os.path.relpath(p, percorso)}"
+    except OSError as exc:
+        return False, f"scansione incompleta ({exc})"
+    if st_dir.st_mtime > limite:
+        return False, "staging modificata da meno di 24h"
+    return True, f"{motivo_pid}, nessun file modificato da >=24h"
+
+
+def _pulisce_resti_orfani(lock_fd: int | None = None) -> None:
+    # Dopo un kill -9 restano staging, .part-*.gz e .tmp. Si tocca SOLO cio'
+    # che dimostra di essere orfano (incidente 17/12/2026: una pulizia basata
+    # sul solo lock cancellava una staging viva): lock reale su LOCK_PATH
+    # tenuto da noi, owner (pid + avvio processo + host) con processo morto
+    # e nessun file dentro modificato da almeno 24h. Staging senza owner:
+    # solo riga di log, ci pensa lo spazzino dopo 24h. Mai tmp/part giovani.
+    if not _lock_tenuto_da_noi(lock_fd):
+        log.info("pulizia resti saltata: lock esclusivo su %s non tenuto da noi", LOCK_PATH)
+        return
+    if not os.path.isdir(CARTELLA):
+        return
+    adesso = time.time()
+    limite = adesso - ETA_MIN_ORFANO_S
+    for nome in sorted(os.listdir(CARTELLA)):
+        percorso = os.path.join(CARTELLA, nome)
+        if nome.startswith(".staging-"):
+            if os.path.islink(percorso) or not os.path.isdir(percorso):
+                continue
+            cancellabile, motivo = _staging_da_cancellare(percorso, adesso)
+            if not cancellabile:
+                log.info("staging %s NON rimossa: %s", percorso, motivo)
+                continue
+            try:
+                shutil.rmtree(percorso)
+            except OSError as exc:
+                log.warning("rimozione staging orfana %s fallita: %s", percorso, exc)
+            else:
+                log.info("rimossa staging orfana (%s): %s", motivo, percorso)
+        elif (".part-" in nome and nome.endswith(".gz")) or nome.endswith(".tmp"):
+            try:
+                st = os.lstat(percorso)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_mtime > limite:
+                log.info("resto giovane (<24h) NON rimosso: %s", percorso)
+                continue
+            try:
+                os.remove(percorso)
+            except OSError as exc:
+                log.warning("rimozione resto orfano %s fallita: %s", percorso, exc)
+            else:
+                log.info("rimosso resto orfano (>=24h): %s", percorso)
+
+
+_VOLUME_PGDATA = "/mnt/HC_Volume_106941692"
+
+
+def _stesso_volume(percorso: str, volume: str) -> bool:
+    return os.stat(percorso).st_dev == os.stat(volume).st_dev
+
+
+def _preflight_spazio(workers: int) -> None:
+    # 09/10/2026: l'export e' morto a META' per DiskFull — la query
+    # principale riversa diversi GB di temporanei in pgdata (volume) e il
+    # file finisce in exports. Il preflight misura i dischi PRIMA: se non
+    # c'e' spazio si fallisce subito e in chiaro, non dopo ore a meta'
+    # file. La sentinella allarma per l'export mancante: il messaggio nel
+    # log dice il perche'.
+    # 17/12/2026, export parallelo: le parti .part-NNN.gz convivono col
+    # .tmp per tutta la concatenazione — il picco e' il DOPPIO del file
+    # attive (~12 GB; ~24 GB con piu' worker), non il file solo. Gli export
+    # stanno sul filesystem di CARTELLA: oggi e' lo STESSO volume di
+    # pgdata, quindi il filesystem vero di CARTELLA viene misurato e, se
+    # coincide col volume, i due fabbisogni si SOMMANO sullo stesso disco
+    # (10 GB temporanei Postgres + 12/24 GB di file attive).
+    necessari_export = 12 if workers <= 1 else 24
+    percorso_export = CARTELLA if os.path.isdir(CARTELLA) else "/"
+    vol = shutil.disk_usage(_VOLUME_PGDATA).free / 2**30
+    exp = shutil.disk_usage(percorso_export).free / 2**30
+    if _stesso_volume(percorso_export, _VOLUME_PGDATA):
+        necessari_vol = 10 + necessari_export
+        vol_ok = vol >= necessari_vol
+        exp_ok = True
+        misura = (f"{_VOLUME_PGDATA}: pgdata ed export sullo stesso filesystem, "
+                  f"{vol:.0f} GB liberi (servono ~{necessari_vol:.0f} = 10 temporanei "
+                  f"+ {necessari_export} export)")
+    else:
+        necessari_vol = 10
+        vol_ok = vol >= necessari_vol
+        exp_ok = exp >= necessari_export
+        misura = (f"volume pgdata {vol:.0f}/{necessari_vol} GB, export su "
+                  f"{percorso_export} {exp:.0f}/{necessari_export} GB")
+    if not (vol_ok and exp_ok):
+        raise SystemExit(
+            f"esporta: spazio insufficiente — {misura} con "
+            f"{max(workers, 1)} worker. Liberare spazio e rilanciare: "
+            f"l'export NON parte a meta'.")
+
+
 def _chiudi(percorso: str, f, righe: int) -> None:
     f.close()
-    os.replace(percorso + ".tmp", percorso)
-    stabile = percorso.rsplit("-", 3)[0] + "-ultimo.jsonl.gz"
-    tmp = stabile + ".tmp"
+    _pubblica_file(percorso, righe)
+
+
+def _pubblica_file(percorso: str, righe: int) -> None:
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    os.symlink(os.path.basename(percorso), tmp)
-    os.replace(tmp, stabile)
-    log.info("%s: %d righe, %.1f MB", percorso, righe,
-             os.path.getsize(percorso) / 1e6)
+        os.replace(percorso + ".tmp", percorso)
+        stabile = percorso.rsplit("-", 3)[0] + "-ultimo.jsonl.gz"
+        tmp = stabile + ".tmp"
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        os.symlink(os.path.basename(percorso), tmp)
+        os.replace(tmp, stabile)
+        dimensione = os.path.getsize(percorso) / 1e6
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita prima di pubblicare {percorso}") from exc
+        raise
+    log.info("%s: %d righe, %.1f MB", percorso, righe, dimensione)
 
 
 _SKILL_NO = {"dental", "vision", "medical", "life insurance", "401k", "401(k)", "pto", "benefits",
@@ -351,6 +642,68 @@ def _blocchi_keyset(conn, select: str, where: str, params=(), *, chiave: str,
         if len(righe) < limite or massimo is not None:
             break
         dopo = righe[-1][indice_id]
+
+
+def _where_attive() -> str:
+    return f"""j.expired_at IS NULL
+               AND {escludi_sql("j.platform_id")}
+               AND NOT EXISTS (SELECT 1 FROM ats_jobs d
+                                WHERE d.duplicate_key = j.duplicate_key
+                                  AND d.expired_at IS NULL
+                                  AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
+                                      < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))"""
+
+
+def _copertura_attive_vuota() -> dict[str, int]:
+    return {k: 0 for k in ("salary_observed", "salary_estimate",
+                           "description", "language", "category",
+                           "country", "skills", "employment_type",
+                           "seniority", "remote",
+                           "technologies", "summary", "benefits",
+                           "shift_schedule", "work_hours",
+                           "management_level", "valid_through",
+                           "state", "geo", "job_sources",
+                           "department", "salary_text")}
+
+
+def _aggiorna_copertura_attiva(copertura: dict, riga: dict,
+                               source_type_n: dict[str, int] | None = None) -> None:
+    copertura["salary_observed"] += bool(riga["has_salary"])
+    copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
+    copertura["description"] += bool(riga.get("description"))
+    copertura["salary_text"] += bool(riga.get("salary_text"))
+    if source_type_n is not None:
+        st = riga.get("source_type") or "direct"
+        source_type_n[st] = source_type_n.get(st, 0) + 1
+    for chiave, campo in (("language", "language"), ("category", "category"),
+                          ("country", "country"), ("employment_type", "employment_type"),
+                          ("seniority", "seniority"), ("remote", "remote"),
+                          ("valid_through", "valid_through"), ("state", "state"),
+                          ("geo", "geo"), ("department", "department"),
+                          ("management_level", "management_level"),
+                          ("shift_schedule", "shift_schedule"), ("work_hours", "work_hours")):
+        copertura[chiave] += riga.get(campo) is not None
+    for chiave, campo in (("skills", "skills"), ("technologies", "technologies"),
+                          ("summary", "summary"), ("benefits", "benefits"),
+                          ("job_sources", "job_sources")):
+        copertura[chiave] += bool(riga.get(campo))
+
+
+def _vetrina_riga_attiva(riga: dict, soglia_24h: dt.datetime,
+                         vet_paesi: set, vet_piattaforme: set) -> int:
+    if riga.get("country"):
+        vet_paesi.add(riga["country"])
+    if riga.get("ats"):
+        vet_piattaforme.add(riga["ats"])
+    fs = riga.get("first_seen")
+    if fs:
+        if not isinstance(fs, dt.datetime):
+            fs = dt.datetime.combine(fs, dt.time.min, tzinfo=dt.UTC)
+        elif fs.tzinfo is None:
+            fs = fs.replace(tzinfo=dt.UTC)
+        if fs >= soglia_24h:
+            return 1
+    return 0
 
 
 def _benchmark(conn) -> dict:
@@ -449,6 +802,8 @@ def _vetrina_merge(campi: dict) -> None:
     mattino, che si muove tutta insieme una volta al giorno. Il merge
     per-giorno evita che un giro parziale (solo --aziende, per dire)
     mescoli ieri e oggi."""
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome = f"{CARTELLA}/manifest-ultimo.json"
     try:
         with open(nome) as f:
@@ -460,35 +815,36 @@ def _vetrina_merge(campi: dict) -> None:
         vet = {"date": manifest["date"]}
     vet.update(campi)
     manifest["vetrina"] = vet
-    with open(nome + ".tmp", "w") as f:
-        json.dump(manifest, f, indent=1)
-    os.replace(nome + ".tmp", nome)
+    try:
+        with open(nome + ".tmp", "w") as f:
+            json.dump(manifest, f, indent=1)
+        os.replace(nome + ".tmp", nome)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura del manifest {nome}") from exc
+        raise
 
 
 def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
            fast: bool | None = None, page_size: int = 10000,
            selection_ids: list | None = None, snapshot: str | None = None,
-           index_now=None):
+           index_now=None, workers: int | None = None,
+           intervallo: tuple | None = None, now_ref: dt.datetime | None = None):
     imposta_indice_now(index_now)
     fast = os.environ.get("NIVULT_EXPORT_FAST") == "1" if fast is None else fast
     if fast and campione:
         raise ValueError("il fast path campione richiede selection_ids")
-    # 09/10/2026: l'export e' morto a META' per DiskFull — la query
-    # principale riversa diversi GB di temporanei in pgdata (volume) e il
-    # file da ~6 GB finisce in exports (root). Il preflight misura i due
-    # dischi PRIMA: se non c'e' spazio si fallisce subito e in chiaro,
-    # non dopo due ore a meta' file. La sentinella allarma per l'export
-    # mancante: il messaggio nel log dice il perche'.
-    import shutil as _sh
+    if workers is None:
+        workers = workers_da_env()
+    if campione is not None or selection_ids is not None or fast:
+        workers = 1
     if not campione and selection_ids is None:
-        vol = _sh.disk_usage("/mnt/HC_Volume_106941692").free / 2**30
-        rad = _sh.disk_usage("/").free / 2**30
-        if vol < 10 or rad < 9:
-            raise SystemExit(
-                f"esporta: spazio insufficiente — volume {vol:.0f} GB, "
-                f"root {rad:.0f} GB (servono ~10 GB di temporanei Postgres "
-                f"sul volume e ~9 GB di file su root). Liberare spazio e "
-                f"rilanciare: l'export NON parte a meta'.")
+        _preflight_spazio(workers)
+    if workers > 1:
+        return _attive_parallela(
+            dsn, return_index=return_index, snapshot=snapshot, index_now=index_now,
+            workers=workers, intervallo=intervallo, now_ref=now_ref)
     percorso, f = _apri("offerte-attive" + ("-campione" if campione else ""), fast=fast)
     n = 0
     # i contatori della vetrina si accumulano nel passaggio che c'e' gia':
@@ -496,34 +852,16 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
     vet_paesi: set = set()
     vet_piattaforme: set = set()
     vet_nuove = 0
-    soglia_24h = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
-    copertura = {k: 0 for k in ("salary_observed", "salary_estimate",
-                                "description", "language", "category",
-                                "country", "skills", "employment_type",
-                                "seniority", "remote",
-                                "technologies", "summary", "benefits",
-                                "shift_schedule", "work_hours",
-                                "management_level", "valid_through",
-                                "state", "geo", "job_sources",
-                                "department", "salary_text")}
+    soglia_24h = (now_ref or dt.datetime.now(dt.UTC)) - dt.timedelta(days=1)
+    copertura = _copertura_attive_vuota()
+    source_type_n: dict[str, int] = {}
     indice = indice_nuovo()
     inizio = time.monotonic()
     ultimo_avanzamento = inizio
 
     def scrivi(riga: dict, serialized: bytes | None = None, indicizza: bool = True) -> None:
         nonlocal n, vet_nuove, ultimo_avanzamento
-        if riga.get("country"):
-            vet_paesi.add(riga["country"])
-        if riga.get("ats"):
-            vet_piattaforme.add(riga["ats"])
-        fs = riga.get("first_seen")
-        if fs:
-            if not isinstance(fs, dt.datetime):
-                fs = dt.datetime.combine(fs, dt.time.min, tzinfo=dt.UTC)
-            elif fs.tzinfo is None:
-                fs = fs.replace(tzinfo=dt.UTC)
-            if fs >= soglia_24h:
-                vet_nuove += 1
+        vet_nuove += _vetrina_riga_attiva(riga, soglia_24h, vet_paesi, vet_piattaforme)
         if serialized is not None:
             if serialized:
                 f.write(serialized)
@@ -533,6 +871,8 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             aggiorna_indice(indice, riga)
         n += 1
         if not campione and n % 2000 == 0:
+            if _e_staging(CARTELLA):
+                _verifica_staging(CARTELLA)
             adesso = time.monotonic()
             if adesso - ultimo_avanzamento >= 60:
                 secondi = adesso - inizio
@@ -541,22 +881,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                          "%.1f MB (%.1f MB/min)", n, n / secondi, mb,
                          60 * mb / secondi)
                 ultimo_avanzamento = adesso
-        copertura["salary_observed"] += bool(riga["has_salary"])
-        copertura["salary_estimate"] += bool(riga.get("salary_is_estimate"))
-        copertura["description"] += bool(riga.get("description"))
-        copertura["salary_text"] += bool(riga.get("salary_text"))
-        for chiave, campo in (("language", "language"), ("category", "category"),
-                              ("country", "country"), ("employment_type", "employment_type"),
-                              ("seniority", "seniority"), ("remote", "remote"),
-                              ("valid_through", "valid_through"), ("state", "state"),
-                              ("geo", "geo"), ("department", "department"),
-                              ("management_level", "management_level"),
-                              ("shift_schedule", "shift_schedule"), ("work_hours", "work_hours")):
-            copertura[chiave] += riga.get(campo) is not None
-        for chiave, campo in (("skills", "skills"), ("technologies", "technologies"),
-                              ("summary", "summary"), ("benefits", "benefits"),
-                              ("job_sources", "job_sources")):
-            copertura[chiave] += bool(riga.get(campo))
+        _aggiorna_copertura_attiva(copertura, riga, source_type_n)
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         if snapshot:
@@ -571,12 +896,7 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
         bench = _benchmark(conn)
         proiezione = carica_proiezione_sicura(conn)
-        where = """j.expired_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM ats_jobs d
-                                WHERE d.duplicate_key = j.duplicate_key
-                                  AND d.expired_at IS NULL
-                                  AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id)
-                                      < (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))"""
+        where = _where_attive()
         filtri_campione = f"""
                AND j.country ~ '^[A-Za-z]{{2}}$'
                AND j.posted_at IS NOT NULL
@@ -587,6 +907,9 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
         if selection_ids is not None:
             filtri_campione += " AND j.id=ANY(%s)"
             params = (selection_ids,)
+        if intervallo is not None:
+            filtri_campione += " AND j.id >= %s AND j.id <= %s"
+            params = (*params, intervallo[0], intervallo[1])
         if fast_sql:
             for output, indice_parziale, records in stream_fast(
                     dsn, selection_ids, bench, proiezione, snapshot=snapshot):
@@ -619,6 +942,17 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
             conn.execute("COMMIT")
     scrivi_indice(percorso + ".indice.json.gz", indice)
     _chiudi(percorso, f, n)
+    _scrivi_manifest_attive(percorso, n, sorgente, source_type_n, copertura, campione)
+    if not campione:
+        _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
+                        "piattaforme": len(vet_piattaforme),
+                        "nuove_24h": vet_nuove})
+    return (n, percorso + ".indice.json.gz") if return_index else n
+
+
+def _scrivi_manifest_attive(percorso: str, n: int, sorgente: SorgenteTecnologie,
+                            source_type_n: dict[str, int], copertura: dict,
+                            campione: int | None) -> None:
     # il manifest: la copertura di ogni campo, dichiarata. I venditori
     # seri pubblicano i fill-rate; i buchi dichiarati sono un argomento
     # di vendita, quelli scoperti dal cliente sono un rimborso.
@@ -626,20 +960,156 @@ def attive(dsn: str, campione: int | None = None, *, return_index: bool = False,
                 "technology_source": sorgente.nome,
                 "technology_fallback": not sorgente.job_technologies,
                 "technology_fallback_reason": sorgente.motivo_fallback,
+                "source_type_counts": dict(sorted(source_type_n.items())),
                 "coverage": {k: round(100 * v / max(n, 1), 1)
                              for k, v in copertura.items()}}
     if sorgente.job_technologies:
         manifest["_technology_catalog"] = sorted(sorgente.canonici_pubblicati)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome_manifest = "manifest-campione" if campione else "manifest-ultimo"
-    with open(f"{CARTELLA}/{nome_manifest}.json.tmp", "w") as mf:
-        json.dump(manifest, mf, indent=1)
-    os.replace(f"{CARTELLA}/{nome_manifest}.json.tmp",
-               f"{CARTELLA}/{nome_manifest}.json")
+    try:
+        with open(f"{CARTELLA}/{nome_manifest}.json.tmp", "w") as mf:
+            json.dump(manifest, mf, indent=1)
+        os.replace(f"{CARTELLA}/{nome_manifest}.json.tmp",
+                   f"{CARTELLA}/{nome_manifest}.json")
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura di {nome_manifest}") from exc
+        raise
     log.info("manifest: %s", manifest["coverage"])
-    if not campione:
-        _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
-                        "piattaforme": len(vet_piattaforme),
-                        "nuove_24h": vet_nuove})
+
+
+def _worker_attive(task: dict) -> dict:
+    sorgente = SorgenteTecnologie(**task["sorgente"])
+    imposta_indice_now(task["index_now"])
+    copertura = _copertura_attive_vuota()
+    source_type_n: dict[str, int] = {}
+    indice = indice_nuovo()
+    vet_paesi: set = set()
+    vet_piattaforme: set = set()
+    vet_nuove = 0
+    n = 0
+    inizio = time.monotonic()
+    ultimo_avanzamento = inizio
+    part_path = task["part_path"]
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        conn.execute("SET enable_mergejoin = off")
+        blocchi = _blocchi_keyset(
+            conn, task["select"], "WHERE " + task["where"], task["params"], chiave="j.id")
+        with gzip.open(part_path, "wt", encoding="utf-8", compresslevel=1) as f:
+            for blocco in blocchi:
+                for r in blocco:
+                    riga = _riga_attiva(
+                        r, task["bench"], task["proiezione"], technology_source=sorgente.nome)
+                    vet_nuove += _vetrina_riga_attiva(
+                        riga, task["soglia_24h"], vet_paesi, vet_piattaforme)
+                    f.write(_riga(**riga))
+                    aggiorna_indice(indice, riga)
+                    n += 1
+                    _aggiorna_copertura_attiva(copertura, riga, source_type_n)
+                    if n % 2000 == 0:
+                        _verifica_parte(part_path)
+                        adesso = time.monotonic()
+                        if adesso - ultimo_avanzamento >= 60:
+                            log.info("attive worker %d avanzamento: %d righe, %.0f righe/s",
+                                     task["indice"], n, n / (adesso - inizio))
+                            ultimo_avanzamento = adesso
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    _verifica_parte(part_path)
+    return {"n": n, "copertura": copertura, "source_type_n": source_type_n,
+            "vet_paesi": vet_paesi, "vet_piattaforme": vet_piattaforme,
+            "vet_nuove": vet_nuove, "indice": indice,
+            "secondi": round(time.monotonic() - inizio, 3)}
+
+
+def _attive_parallela(dsn: str, *, return_index: bool, snapshot: str | None,
+                      index_now, workers: int, intervallo: tuple | None,
+                      now_ref: dt.datetime | None = None):
+    os.makedirs(CARTELLA, exist_ok=True)
+    percorso = f"{CARTELLA}/offerte-attive-{RUN_DATE}-{RUN_ID}.jsonl.gz"
+    riferimento = now_ref or dt.datetime.now(dt.UTC)
+    soglia_24h = riferimento - dt.timedelta(days=1)
+    indice_now = index_now if index_now is not None else riferimento
+    inizio = time.monotonic()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
+        sorgente = sorgente_tecnologie(conn)
+        bench = _benchmark(conn)
+        proiezione = carica_proiezione_sicura(conn)
+        if intervallo is None:
+            intervalli = confini_intervalli(conn, "ats_jobs", "j.id", workers)
+        else:
+            intervalli = confini_intervalli(
+                conn, "ats_jobs", "j.id", workers,
+                minimo=intervallo[0], massimo=intervallo[1])
+    select_attive = select_tecnologie(_ATTIVE_SELECT, sorgente)
+    where = _where_attive()
+    parti = []
+    tasks = []
+    for inter in intervalli:
+        range_sql, range_params = inter.filtro_sql("j.id")
+        part_path = f"{percorso}.part-{inter.indice:03d}.gz"
+        parti.append(part_path)
+        tasks.append({
+            "indice": inter.indice, "dsn": dsn, "snapshot": snapshot,
+            "select": select_attive, "where": where + range_sql,
+            "params": (*range_params,), "sorgente": {
+                "nome": sorgente.nome, "motivo_fallback": sorgente.motivo_fallback,
+                "canonici_pubblicati": sorgente.canonici_pubblicati},
+            "bench": bench, "proiezione": proiezione,
+            "soglia_24h": soglia_24h, "index_now": indice_now, "part_path": part_path,
+        })
+    try:
+        parziali = esegui_parallelo(_worker_attive, tasks)
+        n = 0
+        copertura = _copertura_attive_vuota()
+        source_type_n: dict[str, int] = {}
+        vet_paesi: set = set()
+        vet_piattaforme: set = set()
+        vet_nuove = 0
+        indice = indice_nuovo()
+        for idx, p in enumerate(parziali):
+            n += p["n"]
+            somma_contatori(copertura, p["copertura"])
+            somma_contatori(source_type_n, p["source_type_n"])
+            vet_paesi |= p["vet_paesi"]
+            vet_piattaforme |= p["vet_piattaforme"]
+            vet_nuove += p["vet_nuove"]
+            merge_indice(indice, p["indice"])
+            log.info("attive worker %d concluso: %d righe in %.1fs", idx, p["n"], p["secondi"])
+        if _e_staging(CARTELLA):
+            _verifica_staging(CARTELLA)
+        concatena_gzip(parti, percorso + ".tmp")
+        rimuovi_file(parti)
+        scrivi_indice(percorso + ".indice.json.gz", indice)
+        _pubblica_file(percorso, n)
+    except FileNotFoundError as exc:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita o parti mancanti per {percorso}") from exc
+        raise
+    except BaseException:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        raise
+    _scrivi_manifest_attive(percorso, n, sorgente, source_type_n, copertura, None)
+    _vetrina_merge({"offerte": n, "paesi": len(vet_paesi),
+                    "piattaforme": len(vet_piattaforme),
+                    "nuove_24h": vet_nuove})
+    log.info("attive parallele (%d worker): %d righe in %.1fs",
+             workers, n, time.monotonic() - inizio)
     return (n, percorso + ".indice.json.gz") if return_index else n
 
 
@@ -815,13 +1285,42 @@ def riga_azienda_da_record(r, canon: dict, cancello=None) -> tuple[dict, set[str
     return riga, provenienze
 
 
-def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None) -> int:
+def _worker_aziende(task: dict) -> dict:
+    archivio_chiavi = task["archivio_chiavi"]
+    arricchite = {}
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        blocchi = _blocchi_keyset(
+            conn, AZIENDE_SELECT.format(join_campione=""),
+            task["where"], task["params"], chiave="ac.id")
+        for blocco in blocchi:
+            for r in blocco:
+                key = f"{r[0]}\0{r[1]}"
+                if key in archivio_chiavi:
+                    arricchite[key] = r
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    return {"arricchite": arricchite}
+
+
+def aziende(dsn: str, campione: int | None = None, indice_path: str | None = None, *,
+            workers: int | None = None, snapshot: str | None = None,
+            intervallo: tuple | None = None) -> int:
+    if workers is None:
+        workers = workers_da_env()
+    if campione is not None:
+        workers = 1
     percorso, f = _apri("aziende-segnali" + ("-campione" if campione else ""))
     if indice_path is None:
         indice_path = percorso.replace("aziende-segnali", "offerte-attive") + ".indice.json.gz"
     archivio = carica_indice(indice_path)
     n = 0
     copertura: dict[str, int] = {}
+    source_type_az: dict[str, int] = {}
     provenienze_tp: set[str] = set()
     join_campione = ""
     parametri = ()
@@ -833,18 +1332,49 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
                AND richieste.slug = ac.slug"""
         parametri = ([c[0] for c in coppie], [c[1] for c in coppie])
     with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
         cancello = CancelloPdl.da_connessione(conn)
-        blocchi = _blocchi_keyset(
-            conn, AZIENDE_SELECT.format(join_campione=join_campione),
-            "WHERE true", parametri, chiave="ac.id")
-        arricchite = {}
-        for blocco in blocchi:
-            for r in blocco:
-                key = f"{r[0]}\0{r[1]}"
-                if key in archivio:
-                    arricchite[key] = r
+        where_az = f"WHERE {escludi_sql('ac.platform_id')}"
+        if workers > 1:
+            if intervallo is None:
+                intervalli = confini_intervalli(conn, "ats_companies", "ac.id", workers)
+            else:
+                intervalli = confini_intervalli(
+                    conn, "ats_companies", "ac.id", workers,
+                    minimo=intervallo[0], massimo=intervallo[1])
+            chiavi = frozenset(archivio)
+            tasks = []
+            for inter in intervalli:
+                range_sql, range_params = inter.filtro_sql("ac.id")
+                tasks.append({
+                    "dsn": dsn, "snapshot": snapshot, "where": where_az + range_sql,
+                    "params": range_params, "archivio_chiavi": chiavi})
+            arricchite = {}
+            for parziale in esegui_parallelo(_worker_aziende, tasks):
+                arricchite.update(parziale["arricchite"])
+        else:
+            if intervallo is not None:
+                where_az += " AND ac.id >= %s AND ac.id <= %s"
+                parametri = (*parametri, intervallo[0], intervallo[1])
+            blocchi = _blocchi_keyset(
+                conn, AZIENDE_SELECT.format(join_campione=join_campione),
+                where_az, parametri, chiave="ac.id")
+            arricchite = {}
+            for blocco in blocchi:
+                for r in blocco:
+                    key = f"{r[0]}\0{r[1]}"
+                    if key in archivio:
+                        arricchite[key] = r
+        if snapshot:
+            conn.execute("COMMIT")
 
     for key, canon in archivio.items():
+        if canon["ats"] in PIATTAFORME_ESCLUSE_PUBBLICO:
+            continue
         r = arricchite.get(key) or [None] * 54
         sito = r[15] if len(r) > 15 else None
         riga, provenienze_riga = riga_azienda_da_record(r, canon, cancello=cancello)
@@ -854,6 +1384,8 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         copertura["country"] = copertura.get("country", 0) + (riga["country"] is not None)
         copertura["domain"] = copertura.get("domain", 0) + bool(riga["domain"])
         copertura["website"] = copertura.get("website", 0) + bool(sito)
+        st = riga.get("source_type") or "direct"
+        source_type_az[st] = source_type_az.get(st, 0) + 1
         copertura["industry"] = copertura.get("industry", 0) + bool(riga["industry"])
         copertura["size_range"] = copertura.get("size_range", 0) + bool(riga["size_range"])
         copertura["employees"] = copertura.get("employees", 0) + (riga["employees"] is not None)
@@ -870,6 +1402,8 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
         copertura["lei"] = copertura.get("lei", 0) + bool(riga["lei"])
         copertura["languages"] = copertura.get("languages", 0) + bool(riga["languages"])
     _chiudi(percorso, f, n)
+    if _e_staging(CARTELLA):
+        _verifica_staging(CARTELLA)
     nome_manifest = f"{CARTELLA}/manifest-campione.json" if campione else f"{CARTELLA}/manifest-ultimo.json"
     try:
         with open(nome_manifest) as mf:
@@ -877,15 +1411,22 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     except (OSError, json.JSONDecodeError):
         manifest = {"date": RUN_DATE}
     manifest["companies_rows"] = n
+    manifest["source_type_counts_companies"] = dict(sorted(source_type_az.items()))
     if not campione:
         manifest["coverage_aziende"] = {k: round(100 * v / max(n, 1), 1)
                                         for k, v in copertura.items()}
     # le attribuzioni delle fonti aperte di terzi presenti nell'export
     # (voce PDL solo se l'export dichiara davvero campi di provenienza PDL)
     manifest["third_party_attributions"] = attribuzioni_visibili(provenienze_tp)
-    with open(nome_manifest + ".tmp", "w") as mf:
-        json.dump(manifest, mf, indent=1, default=str)
-    os.replace(nome_manifest + ".tmp", nome_manifest)
+    try:
+        with open(nome_manifest + ".tmp", "w") as mf:
+            json.dump(manifest, mf, indent=1, default=str)
+        os.replace(nome_manifest + ".tmp", nome_manifest)
+    except FileNotFoundError as exc:
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita durante la scrittura di {nome_manifest}") from exc
+        raise
     if not campione:
         _vetrina_merge({"aziende": n})
     return n
@@ -931,6 +1472,7 @@ def companies_only(dsn: str, rebaseline_coverage=(),
         raise ValueError("job_index non sicuro nel manifest")
     index_path = os.path.join(radice, index_name) if index_name else None
     staging = tempfile.mkdtemp(prefix=".staging-companies-", dir=radice)
+    _scrivi_owner_staging(staging)
     try:
         CARTELLA = staging
         with open(os.path.join(staging, "manifest-ultimo.json"), "w") as output:
@@ -944,7 +1486,9 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             scrivi_indice(index_path, indice)
             del indice
         n_aziende = aziende(dsn, indice_path=index_path)
+        _verifica_staging(staging)
         extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn)
+        _verifica_staging(staging)
         extra_files["job_index"] = index_path
         with open(os.path.join(staging, "manifest-ultimo.json")) as source:
             manifest = json.load(source)
@@ -953,28 +1497,39 @@ def companies_only(dsn: str, rebaseline_coverage=(),
             manifest["coverage_shadow"] = coverage_shadow
             _provenienze_manifest(manifest, provenienze_shadow)
         companies_path = _ultimo_file(staging, "aziende-segnali")
-        pubblica_generazione(
-            staging, radice, manifest, jobs_name, os.path.basename(companies_path),
-            "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
-            rebaseline_coverage=rebaseline_coverage, rebaseline_reason=rebaseline_reason,
-        )
+        try:
+            pubblica_generazione(
+                staging, radice, manifest, jobs_name, os.path.basename(companies_path),
+                "manifest-ultimo.json", extra_files=extra_files, jobs_in_place=True,
+                rebaseline_coverage=rebaseline_coverage, rebaseline_reason=rebaseline_reason,
+            )
+        except FileNotFoundError:
+            _verifica_staging(staging)
+            raise
         return n_aziende
     finally:
         CARTELLA = radice
         if os.path.isdir(staging):
-            import shutil
             shutil.rmtree(staging)
 
 
 def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     global CARTELLA
     radice = CARTELLA
+    if _e_staging(radice):
+        _verifica_staging(radice)
+    else:
+        os.makedirs(radice, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".staging-", dir=radice)
+    _scrivi_owner_staging(staging)
     try:
         CARTELLA = staging
         n_jobs, indice_path = attive(dsn, campione, return_index=True)
+        _verifica_staging(staging)
         n_aziende = aziende(dsn, campione, indice_path=indice_path)
+        _verifica_staging(staging)
         extra_files, shadow_summary, coverage_shadow, provenienze_shadow = proiezione_shadow(dsn, campione)
+        _verifica_staging(staging)
         extra_files["job_index"] = os.path.basename(indice_path)
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
@@ -985,14 +1540,17 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
             _provenienze_manifest(manifest, provenienze_shadow)
         jobs_path = _ultimo_file(staging, "offerte-attive-campione" if campione else "offerte-attive")
         companies_path = _ultimo_file(staging, "aziende-segnali-campione" if campione else "aziende-segnali")
-        pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
-                             os.path.basename(companies_path), nome_manifest,
-                             extra_files=extra_files)
+        try:
+            pubblica_generazione(staging, radice, manifest, os.path.basename(jobs_path),
+                                 os.path.basename(companies_path), nome_manifest,
+                                 extra_files=extra_files)
+        except FileNotFoundError:
+            _verifica_staging(staging)
+            raise
         return n_jobs, n_aziende
     finally:
         CARTELLA = radice
         if os.path.isdir(staging):
-            import shutil
             shutil.rmtree(staging)
 
 
@@ -1008,7 +1566,109 @@ def esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
     raise AssertionError("unreachable")
 
 
-def scadute(dsn: str, giorni: int | None = None) -> int:
+_SELECT_SCADUTE = """
+                SELECT id, title, platform_id, slug, url, country, city,
+                       lang, seniority, posted_at, expired_at,
+                       COALESCE(created_at, posted_at, fetched_at)
+                  FROM ats_jobs"""
+
+
+def _riga_scaduta(r) -> str:
+    return _riga(
+        id=str(r[0]), title=pulito(r[1]), ats=r[2], company_slug=r[3],
+        url=r[4], country=r[5], city=r[6], language=r[7],
+        seniority=r[8], posted_at=r[9], closed_at=r[10],
+        first_seen=r[11])
+
+
+def _worker_scadute(task: dict) -> dict:
+    n = 0
+    with psycopg.connect(task["dsn"], autocommit=True) as conn:
+        if task["snapshot"]:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(task["snapshot"])))
+        blocchi = _blocchi_keyset(
+            conn, _SELECT_SCADUTE, task["where"], task["params"], chiave="id")
+        with gzip.open(task["part_path"], "wt", encoding="utf-8", compresslevel=1) as f:
+            for blocco in blocchi:
+                for r in blocco:
+                    f.write(_riga_scaduta(r))
+                    n += 1
+                    if n % 2000 == 0:
+                        _verifica_parte(task["part_path"])
+        if task["snapshot"]:
+            conn.execute("COMMIT")
+    _verifica_parte(task["part_path"])
+    return {"n": n}
+
+
+def _scadute_parallela(dsn: str, giorni: int | None, *, workers: int,
+                       snapshot: str | None, intervallo: tuple | None) -> int:
+    os.makedirs(CARTELLA, exist_ok=True)
+    percorso = f"{CARTELLA}/offerte-chiuse-{RUN_DATE}-{RUN_ID}.jsonl.gz"
+    filtro = ("AND expired_at > now() - make_interval(days => %s)"
+              if giorni else "")
+    params = (giorni,) if giorni else ()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
+        with conn.cursor() as cur:
+            cur.execute(f"""SELECT count(*),
+                                  count(*) FILTER (WHERE expired_at >=
+                                     now() - make_interval(days => 1))
+                             FROM ats_jobs WHERE expired_at IS NOT NULL
+                               AND {escludi_sql('platform_id')}""")
+            storico_tot, chiuse_oggi_db = cur.fetchone()
+        if intervallo is None:
+            intervalli = confini_intervalli(conn, "ats_jobs", "id", workers)
+        else:
+            intervalli = confini_intervalli(
+                conn, "ats_jobs", "id", workers,
+                minimo=intervallo[0], massimo=intervallo[1])
+    where_base = f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}"
+    parti = []
+    tasks = []
+    for inter in intervalli:
+        range_sql, range_params = inter.filtro_sql("id")
+        part_path = f"{percorso}.part-{inter.indice:03d}.gz"
+        parti.append(part_path)
+        tasks.append({
+            "dsn": dsn, "snapshot": snapshot, "where": where_base + range_sql,
+            "params": (*params, *range_params), "part_path": part_path})
+    try:
+        parziali = esegui_parallelo(_worker_scadute, tasks)
+        n = sum(p["n"] for p in parziali)
+        if _e_staging(CARTELLA):
+            _verifica_staging(CARTELLA)
+        concatena_gzip(parti, percorso + ".tmp")
+        rimuovi_file(parti)
+        _pubblica_file(percorso, n)
+    except FileNotFoundError as exc:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        if _e_staging(CARTELLA):
+            raise StagingSparitaError(
+                f"esporta: staging sparita o parti mancanti per {percorso}") from exc
+        raise
+    except BaseException:
+        rimuovi_file([*parti, percorso + ".tmp"])
+        raise
+    _vetrina_merge({"chiuse_storico": storico_tot,
+                    "chiuse_24h": chiuse_oggi_db})
+    return n
+
+
+def scadute(dsn: str, giorni: int | None = None, *, workers: int | None = None,
+            snapshot: str | None = None, intervallo: tuple | None = None) -> int:
+    if workers is None:
+        workers = workers_da_env()
+    if workers > 1:
+        return _scadute_parallela(
+            dsn, giorni, workers=workers, snapshot=snapshot, intervallo=intervallo)
     percorso, f = _apri("offerte-chiuse")
     filtro = ("AND expired_at > now() - make_interval(days => %s)"
               if giorni else "")
@@ -1016,34 +1676,37 @@ def scadute(dsn: str, giorni: int | None = None) -> int:
     chiuse_24h = 0
     soglia_24h = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
     with psycopg.connect(dsn, autocommit=True) as conn:
+        if snapshot:
+            from psycopg import sql as pg_sql
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {}").format(
+                pg_sql.Literal(snapshot)))
         # 09/10/2026: i contatori della vetrina NON possono venire dal
         # conteggio del file — il giro notturno scrive solo le chiuse
         # degli ultimi 7 giorni (--giorni), e lo storico si misura sul
         # database intero. Due conteggi SQL a parte: il file resta la
         # settimana, il manifest dice il totale vero.
         with conn.cursor() as cur:
-            cur.execute("""SELECT count(*),
+            cur.execute(f"""SELECT count(*),
                                   count(*) FILTER (WHERE expired_at >=
                                      now() - make_interval(days => 1))
-                             FROM ats_jobs WHERE expired_at IS NOT NULL""")
+                             FROM ats_jobs WHERE expired_at IS NOT NULL
+                               AND {escludi_sql('platform_id')}""")
             storico_tot, chiuse_oggi_db = cur.fetchone()
-        blocchi = _blocchi_keyset(conn, """
-                SELECT id, title, platform_id, slug, url, country, city,
-                       lang, seniority, posted_at, expired_at,
-                       COALESCE(created_at, posted_at, fetched_at)
-                  FROM ats_jobs""",
-            f"WHERE expired_at IS NOT NULL {filtro}",
-            (giorni,) if giorni else (), chiave="id")
+        where_sc = f"WHERE expired_at IS NOT NULL {filtro} AND {escludi_sql('platform_id')}"
+        params = (giorni,) if giorni else ()
+        if intervallo is not None:
+            where_sc += " AND id >= %s AND id <= %s"
+            params = (*params, intervallo[0], intervallo[1])
+        blocchi = _blocchi_keyset(conn, _SELECT_SCADUTE, where_sc, params, chiave="id")
         for blocco in blocchi:
             for r in blocco:
-                f.write(_riga(
-                    id=str(r[0]), title=pulito(r[1]), ats=r[2], company_slug=r[3],
-                    url=r[4], country=r[5], city=r[6], language=r[7],
-                    seniority=r[8], posted_at=r[9], closed_at=r[10],
-                    first_seen=r[11]))
+                f.write(_riga_scaduta(r))
                 n += 1
                 if r[10] and r[10] >= soglia_24h:
                     chiuse_24h += 1
+        if snapshot:
+            conn.execute("COMMIT")
     _chiudi(percorso, f, n)
     _vetrina_merge({"chiuse_storico": storico_tot,
                     "chiuse_24h": chiuse_oggi_db})
@@ -1077,17 +1740,19 @@ def _salva_hash(conn, batch: list[tuple]) -> None:
 def _chiusure_massive_delta(conn, da: str, adesso: dt.datetime) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             WITH chiusi AS (
                 SELECT platform_id, slug, count(*) AS n FROM ats_jobs
                  WHERE expired_at > %s::timestamptz
                    AND expired_at <= %s::timestamptz
+                   AND {escludi_sql('platform_id')}
                    AND COALESCE(closure_reason, '') NOT IN
                        ('zombie_365d', 'zombie_365d_backlog', 'last_seen_7d_backlog')
                  GROUP BY 1, 2),
             tot_tenant AS (
                 SELECT platform_id, slug, count(*) AS tot FROM ats_jobs
-                 WHERE expired_at IS NULL OR expired_at > %s::timestamptz
+                 WHERE (expired_at IS NULL OR expired_at > %s::timestamptz)
+                   AND {escludi_sql('platform_id')}
                  GROUP BY 1, 2),
             rifiuto_tenant AS (
                 SELECT c.platform_id, c.slug, c.n, t.tot
@@ -1097,7 +1762,8 @@ def _chiusure_massive_delta(conn, da: str, adesso: dt.datetime) -> list[tuple]:
                 SELECT platform_id, sum(n) AS n FROM chiusi GROUP BY 1),
             tot_platform AS (
                 SELECT platform_id, count(*) AS tot FROM ats_jobs
-                 WHERE expired_at IS NULL OR expired_at > %s::timestamptz
+                 WHERE (expired_at IS NULL OR expired_at > %s::timestamptz)
+                   AND {escludi_sql('platform_id')}
                  GROUP BY 1)
             SELECT platform_id || '/' || slug, n, tot FROM rifiuto_tenant
             UNION ALL
@@ -1205,8 +1871,9 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.created_at > %s::timestamptz "
-            "AND j.created_at <= %s::timestamptz AND j.expired_at IS NULL",
+            f"WHERE j.created_at > %s::timestamptz "
+            f"AND j.created_at <= %s::timestamptz AND j.expired_at IS NULL "
+            f"AND {escludi_sql('j.platform_id')}",
             (da, cutoff_ts), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
@@ -1225,15 +1892,16 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
             "SELECT ", f"SELECT {chiave}, j.id, ", 1)
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.content_updated_at > %s::timestamptz "
-            "AND j.content_updated_at <= %s::timestamptz "
-            "AND COALESCE(j.created_at, j.posted_at, j.fetched_at) "
-            "<= %s::timestamptz AND j.expired_at IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM ats_jobs d "
-            "WHERE d.duplicate_key = j.duplicate_key "
-            "AND j.duplicate_key IS NOT NULL AND d.expired_at IS NULL "
-            "AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id) "
-            "< (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))",
+            f"WHERE j.content_updated_at > %s::timestamptz "
+            f"AND j.content_updated_at <= %s::timestamptz "
+            f"AND COALESCE(j.created_at, j.posted_at, j.fetched_at) "
+            f"<= %s::timestamptz AND j.expired_at IS NULL "
+            f"AND {escludi_sql('j.platform_id')} "
+            f"AND NOT EXISTS (SELECT 1 FROM ats_jobs d "
+            f"WHERE d.duplicate_key = j.duplicate_key "
+            f"AND j.duplicate_key IS NOT NULL AND d.expired_at IS NULL "
+            f"AND (COALESCE(d.created_at, d.posted_at, d.fetched_at), d.id) "
+            f"< (COALESCE(j.created_at, j.posted_at, j.fetched_at), j.id))",
             (da, cutoff_ts, da), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
@@ -1267,8 +1935,9 @@ def flusso(dsn: str, *, dry_run: bool = False) -> dict:
                       FROM ats_jobs j"""
         blocchi = _blocchi_delta_keyset(
             conn, select,
-            "WHERE j.expired_at > %s::timestamptz "
-            "AND j.expired_at <= %s::timestamptz",
+            f"WHERE j.expired_at > %s::timestamptz "
+            f"AND j.expired_at <= %s::timestamptz "
+            f"AND {escludi_sql('j.platform_id')}",
             (da, cutoff_ts), chiave=chiave)
         for blocco in blocchi:
             for r in blocco:
@@ -1335,6 +2004,8 @@ def main(argv: list[str] | None = None) -> int:
         log.info("export già in corso: questo lancio si ferma (%s)", LOCK_PATH)
         return 0
     try:
+        if serve_lock:
+            _pulisce_resti_orfani(lock_fd)
         dsn = os.environ.get(
             "ATS_DATABASE_URL",
             "postgresql://giusepperanno@127.0.0.1:5432/nivult_ats")

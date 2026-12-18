@@ -9,6 +9,7 @@ Configurazione del server, versionata. Nessun segreto qui dentro.
 | `backup.env.example` | `/opt/nivult/backup.env` (0600) | credenziali Storage Box, **mai** nel repo |
 | `52nivult-security` | `/etc/apt/apt.conf.d/` | solo canale security, niente riavvio automatico (riavvio manuale coordinato) |
 | `cron.sh` | resta in `deploy/` | installa TUTTI i lavori periodici, senza cancellare gli altri |
+| `riscalda-api.sh` | `/opt/nivult/engine/deploy/riscalda-api.sh` (0755) | una tornata locale (`/v1/coverage`, `demo/stats`, `demo/companies`, `demo/jobs?q=python`, `demo/technologies?q=python`), timeout 30 s, mai bloccante; chiamato da `export-giornaliero.sh`, `rete-aggiorna.sh` e dal drop-in `systemd/nivult-api.service.d/warmup.conf` (`ExecStartPost`) |
 
 ## I lavori periodici si installano con `cron.sh`, mai a mano
 
@@ -23,7 +24,53 @@ sudo deploy/cron.sh --check  # verifica e basta, esce 1 se manca qualcosa
 | 02:30 | ATS/Wikidata (`ats-nightly.sh`) | dopo l'ingestione, prima del backup |
 | 03:17 | backup (`backup-primario.sh`) | a valle della manutenzione; nessun riavvio automatico lo interrompe piu' |
 | ogni ora al :10 | digest (`digests.sh`) | l'orario di invio e' quello dell'utente, nel suo fuso: un giro al giorno consegnerebbe in ritardo |
-| 05:50 | pagine SEO (`nivult.ats.pagine_seo`) | dopo l'ATS delle 02:30: rigenera `vetrina/ats/`, `vetrina/job-board/`, `vetrina/solutions/`, le sitemap e l'indice; date dinamiche solo per ATS, date editoriali per gli altri contenuti; log in `/var/log/nivult-pagine-seo.log` |
+| 05:50 | pagine SEO (`nivult.ats.pagine_seo` + `pubblica-vetrina.sh`) | dopo l'ATS delle 02:30: genera in `/mnt/HC_Volume_106941692/vetrina-seo` (staging + swap atomico, `vetrina/` del clone operativo mai toccata); pubblica su `origin/main` partendo dal checkout fresco di `origin/main` + pagine generate; log in `/var/log/nivult-pagine-seo.log` |
+
+### Pagine SEO fuori dal clone operativo (`vetrina-seo`)
+
+`pagine_seo` scrive solo in `--vetrina` (default
+`/mnt/HC_Volume_106941692/vetrina-seo`, env `NIVULT_VETRINA_SEO_DIR`) e legge i
+file statici da `--vetrina-base` (default `vetrina/` del repo, sola lettura).
+A giro riuscito scrive `.generazione.json` con la data UTC: se la generazione
+fallisce, la cartella precedente resta com'era e `pubblica-vetrina.sh` rifiuta
+di pubblicare pagine non generate oggi.
+
+`pubblica-vetrina.sh` crea un worktree temporaneo da `origin/main`, copia solo
+`ats/`, `job-board/`, `solutions/` e le quattro sitemap generate, aggiorna i
+contatori live su `index.html` e `llms.txt` **di `origin/main`**
+(`--solo-stats`), lancia `scripts/audit_ats_seo.py` sull'albero assemblato e
+solo allora committa e pusha. `_redirects`, `terms.html`, `privacy.html`,
+`docs/` e ogni altra modifica manuale su `main` non vengono mai sovrascritti
+da copie del clone operativo.
+
+**Prima attivazione (una tantum, dopo aver rilasciato questi file in
+`/opt/nivult/engine`, fuori dalla finestra 05:45–08:00):**
+
+```bash
+cd /opt/nivult/engine
+# 1. Verifica che i file sporchi siano SOLO gli output del cron delle 05:50
+#    (29 vetrina/ats/*/index.html + sitemap-ats.xml + sitemap.xml = 31):
+inattesi=$(git diff --name-only | grep -Ev \
+  '^vetrina/ats/[^/]+/index\.html$|^vetrina/sitemap-(ats|sito)\.xml$' || true)
+[[ -z "$inattesi" ]] || { printf 'STOP, file sporchi non generati:\n%s\n' "$inattesi"; }
+git diff --name-only | wc -l   # atteso: 31
+# 2. Copia di sicurezza reversibile fuori dal repo (niente stash/reset).
+tar -czf "/root/vetrina-seo-pre-1217-$(date -u +%F).tar.gz" \
+  vetrina/ats vetrina/sitemap-ats.xml vetrina/sitemap.xml
+# 3. Riporta quei soli path generati allo stato di HEAD (modifiche manuali: 0).
+git restore --source=HEAD --worktree -- \
+  vetrina/ats vetrina/sitemap-ats.xml vetrina/sitemap.xml
+# 4. Controlla che vetrina/ non abbia piu' file tracciati sporchi.
+git status --short -- vetrina/
+# 5. Prima generazione nella nuova cartella + audit standalone.
+export NIVULT_VETRINA_SEO_DIR=/mnt/HC_Volume_106941692/vetrina-seo
+.venv/bin/python -m nivult.ats.pagine_seo --vetrina "$NIVULT_VETRINA_SEO_DIR"
+.venv/bin/python scripts/audit_ats_seo.py --vetrina "$NIVULT_VETRINA_SEO_DIR"
+# 6. Installa la riga cron aggiornata (la vecchia e' in OBSOLETE).
+sudo deploy/cron.sh && sudo deploy/cron.sh --check
+# 7. Facoltativo: pubblica subito (altrimenti parte alle 05:50).
+./deploy/pubblica-vetrina.sh
+```
 
 **Perche' esiste questo script.** Il 2026-08-28 alle 17:53 il crontab e'
 stato riscritto a mano per installare `ats-nightly`, e `crontab <file>`

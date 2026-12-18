@@ -415,14 +415,15 @@ def test_duckdb_export_applies_limit_and_deterministic_freshness_order(
         tmp_path, monkeypatch):
     database = tmp_path / "filtered-export.duckdb"
     with duckdb.connect(str(database)) as connection:
-        connection.execute("CREATE TABLE offerte(raw VARCHAR, posted_at TIMESTAMP, id VARCHAR)")
+        connection.execute(
+            "CREATE TABLE offerte(raw VARCHAR, posted_at TIMESTAMP, id VARCHAR, ats VARCHAR)")
         connection.execute(
             "CREATE TABLE aziende(raw VARCHAR, company VARCHAR, ats VARCHAR, company_slug VARCHAR)")
         connection.executemany(
-            "INSERT INTO offerte VALUES (?, ?, ?)", [
-                (json.dumps({"id": "old"}), "2026-01-01", "old"),
-                (json.dumps({"id": "a"}), "2026-03-01", "a"),
-                (json.dumps({"id": "b"}), "2026-03-01", "b"),
+            "INSERT INTO offerte VALUES (?, ?, ?, ?)", [
+                (json.dumps({"id": "old"}), "2026-01-01", "old", "greenhouse"),
+                (json.dumps({"id": "a"}), "2026-03-01", "a", "greenhouse"),
+                (json.dumps({"id": "b"}), "2026-03-01", "b", "greenhouse"),
             ])
         connection.executemany(
             "INSERT INTO aziende VALUES (?, ?, ?, ?)", [
@@ -877,7 +878,10 @@ def test_opensearch_export_query_maps_every_normalized_filter_and_tech_all():
     assert {"term": {"has_salary": True}} in filters
     assert {"range": {"salary_min": {"gte": 40000.0}}} in filters
     assert {"range": {"salary_max": {"lte": 90000.0}}} in filters
-    assert query["bool"]["must_not"] == [{"term": {"ats": "icims"}}]
+    assert query["bool"]["must_not"] == [
+        {"terms": {"ats": ["bundesanstellung", "epraca", "mycareersfuture"]}},
+        {"term": {"ats": "icims"}},
+    ]
     assert any("multi_match" in item for item in query["bool"]["must"])
     ranges = json.dumps(filters)
     assert "2026-11-01T00:00:00" in ranges
@@ -951,3 +955,132 @@ def test_export_quote_abort_controller_and_debounce_contract():
     assert "setTimeout(stimaExport" in html
     assert 'e.name !== "AbortError"' in html
     assert "setInterval" not in quote
+
+
+def test_duckdb_public_reads_and_portal_explorer_exclude_disabled_sources(monkeypatch):
+    con = duckdb.connect(":memory:")
+    con.execute("SET memory_limit='256MB'")
+    con.execute("CREATE TABLE offerte(id VARCHAR, ats VARCHAR, company_slug VARCHAR, "
+                "company VARCHAR, title VARCHAR, city VARCHAR, country VARCHAR, category VARCHAR, "
+                "seniority VARCHAR, language VARCHAR, remote VARCHAR, "
+                "technologies VARCHAR[], posted_at TIMESTAMP, raw VARCHAR)")
+    con.execute("CREATE TABLE aziende(ats VARCHAR, company_slug VARCHAR, company VARCHAR, "
+                "country VARCHAR, industry VARCHAR, employees INTEGER, "
+                "technologies VARCHAR[], raw VARCHAR)")
+    con.execute("CREATE TABLE aziende_golden AS SELECT * FROM aziende")
+    con.execute("CREATE TABLE flusso(t TIMESTAMP, id VARCHAR, event VARCHAR, raw VARCHAR)")
+    piattaforme = ["greenhouse", "bundesanstellung", "mycareersfuture", "epraca"]
+    for i, ats in enumerate(piattaforme):
+        job = {"id": f"j{i}", "ats": ats, "company_slug": f"acme-{i}", "company": f"Acme {i}",
+               "title": "SAP Engineer", "country": "DE", "technologies": ["SAP"],
+               "posted_at": "2026-12-16T10:00:00"}
+        con.execute("INSERT INTO offerte VALUES (?, ?, ?, ?, ?, 'Berlin', 'DE', 'Software', "
+                    "'mid', 'en', 'remote', ['SAP'], '2026-12-16 10:00:00', ?)",
+                    [f"j{i}", ats, f"acme-{i}", f"Acme {i}", "SAP Engineer", json.dumps(job)])
+        azienda = {"ats": ats, "company_slug": f"acme-{i}", "company": f"Acme {i}",
+                   "country": "DE", "industry": "Software", "employees": 100 + i,
+                   "active_jobs": 1, "technologies": ["SAP"]}
+        for tab in ("aziende", "aziende_golden"):
+            con.execute(f"INSERT INTO {tab} VALUES (?, ?, ?, 'DE', 'Software', ?, ['SAP'], ?)",
+                        [ats, f"acme-{i}", f"Acme {i}", 100 + i, json.dumps(azienda)])
+        for ev_idx, ev in enumerate(("new", "updated", "closed")):
+            evento = {**job, "id": f"{ev}-{i}", "event": ev, "closed_at": "2026-12-16T11:00:00"}
+            con.execute("INSERT INTO flusso VALUES (?, ?, ?, ?)",
+                        [f"2026-12-16 11:00:0{ev_idx}", f"{ev}-{i}", ev, json.dumps(evento)])
+    null_job = {"id": "j-null", "company_slug": "acme-null", "company": "Acme Null",
+                "title": "SAP Engineer", "country": "DE", "technologies": ["SAP"]}
+    con.execute("INSERT INTO offerte VALUES ('j-null', NULL, 'acme-null', 'Acme Null', "
+                "'SAP Engineer', 'Berlin', 'DE', 'Software', 'mid', 'en', 'remote', "
+                "['SAP'], '2026-12-16 10:00:00', ?)", [json.dumps(null_job)])
+    con.execute("INSERT INTO flusso VALUES ('2026-12-16 10:30:00', 'e-null-missing', 'new', ?)",
+                [json.dumps({**null_job, "id": "e-null-missing", "event": "new"})])
+    con.execute("INSERT INTO flusso VALUES ('2026-12-16 10:31:00', 'e-null-key', 'closed', ?)",
+                [json.dumps({**null_job, "id": "e-null-key", "ats": None, "event": "closed"})])
+    con.execute("INSERT INTO flusso VALUES ('2026-12-16 11:00:03', 'e-escluso-coda', 'new', ?)",
+                [json.dumps({**null_job, "id": "e-escluso-coda", "ats": "epraca", "event": "new"})])
+
+    monkeypatch.setattr(dati, "_conn", lambda: con)
+    monkeypatch.setattr(dati, "company_source", lambda: "live")
+    monkeypatch.setattr(dati, "_meta", lambda: {"flusso_dal": "2026-12-16T00:00:00"})
+    try:
+        for fn in (dati.offerte, dati.cerca_portale):
+            righe, _, *_rest = fn({}, None, 20)
+            assert [r["id"] for r in righe] == ["j-null", "j0"]
+        righe, _, _ = dati.cerca_aziende_portale({}, None, 20)
+        assert [r["company_slug"] for r in righe] == ["acme-0"]
+        righe, _ = dati.aziende({}, None, 20)
+        assert [r["company_slug"] for r in righe] == ["acme-0"]
+        attesi_delta = ["e-null-missing", "e-null-key", "new-0", "updated-0", "closed-0"]
+        eventi, _ = dati.cambiamenti(None, None, 20)
+        assert [e["id"] for e in eventi] == attesi_delta
+        for since in (None, "2026-12-16T00:00:00Z"):
+            visti, cursore = [], None
+            while True:
+                pagina, cursore = dati.cambiamenti(since, cursore, 2)
+                visti.extend(e["id"] for e in pagina)
+                if cursore is None:
+                    break
+            assert visti == attesi_delta
+        chiuse, _, totale_chiuse = dati.cerca_chiuse_portale({}, None, 20)
+        assert [e["id"] for e in chiuse] == ["closed-0", "e-null-key"]
+        assert totale_chiuse == 2
+        tec = dati.demo_tecnologie("SAP")
+        assert tec["esempi"] and all(e["country"] == "DE" for e in tec["esempi"])
+        assert len(tec["esempi"]) == 1
+        assert [v for v, _, _ in dati._carica_catalogo("ats")] == ["greenhouse"]
+        assert dati.rivela_offerta("j0")["ats"] == "greenhouse"
+        assert dati.rivela_offerta("j-null")["id"] == "j-null"
+        for idx in (1, 2, 3):
+            assert dati.rivela_offerta(f"j{idx}") is None
+            assert dati.azienda(piattaforme[idx], f"acme-{idx}") is None
+            assert dati.rivela_azienda(f"{piattaforme[idx]}:acme-{idx}") is None
+            assert dati.azienda_jobs_portale(f"{piattaforme[idx]}:acme-{idx}") == []
+        assert dati.azienda("bundesagentur", "acme-1") is None
+        assert dati.rivela_azienda("bundesagentur:acme-1") is None
+        assert dati.rivela_azienda(" Bundesagentur :acme-1") is None
+        profili = dati.profili_aziende(["bundesanstellung:acme-1", "greenhouse:acme-0"])
+        assert set(profili) == {"greenhouse:acme-0"}
+        assert profili["greenhouse:acme-0"]["ats"] == "greenhouse"
+        assert dati._carica_catalogo("technology") == (("SAP", "sap", 2),)
+        from nivult.ats.fonti_escluse import escludi_sql
+        tenute_sql = con.execute(
+            f"SELECT id FROM offerte WHERE {escludi_sql('ats')} ORDER BY id").fetchall()
+        assert [r[0] for r in tenute_sql] == ["j-null", "j0"]
+    finally:
+        con.close()
+
+
+def test_backfill_duckdb_opensearch_esclude_fonti_e_conserva_null(tmp_path, monkeypatch):
+    from nivult.api_clienti import opensearch_sync
+
+    db = tmp_path / "clienti.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE offerte(id VARCHAR, ats VARCHAR, raw VARCHAR)")
+    for i, ats in enumerate(("greenhouse", "bundesanstellung", "mycareersfuture", "epraca", None)):
+        con.execute("INSERT INTO offerte VALUES (?, ?, ?)",
+                    [f"j{i}", ats, json.dumps({"id": f"j{i}", "ats": ats})])
+    con.close()
+    monkeypatch.setattr(dati, "_percorso", str(db))
+    inviati = []
+    monkeypatch.setattr(opensearch_sync, "_bulk",
+                        lambda ops, index=None: inviati.extend(doc for _, doc in ops))
+    assert opensearch_sync._backfill_duckdb(index="test-idx") == 2
+    assert sorted(d["id"] for d in inviati) == ["j0", "j4"]
+
+
+def test_stream_export_senza_pii_filtra_anche_campioni_pre_esclusione(tmp_path):
+    percorso = tmp_path / "campione.jsonl.gz"
+    righe = [
+        {"id": "ok", "ats": "greenhouse", "contact_email": "a@b.c"},
+        {"id": "no1", "ats": "bundesanstellung"},
+        {"id": "no2", "ats": "mycareersfuture"},
+        {"id": "no3", "ats": "epraca"},
+        {"id": "null-ats", "ats": None},
+    ]
+    with gzip.open(percorso, "wt", encoding="utf-8") as f:
+        for r in righe:
+            f.write(json.dumps(r) + "\n")
+    out = [json.loads(linea) for linea in gzip.decompress(
+        b"".join(dati.stream_export_senza_pii(str(percorso)))).decode().splitlines()]
+    assert [r["id"] for r in out] == ["ok", "null-ats"]
+    assert "contact_email" not in out[0]

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import datetime as dt
 import gzip
 import json
@@ -39,6 +40,7 @@ import zlib
 
 import duckdb
 
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO, SLUG_PUBBLICI_ESCLUSI
 from nivult.ats.pii import sanitize_record
 
 from .explorer import clean_company_name, employer_key
@@ -58,7 +60,13 @@ def stream_export_senza_pii(percorso: str):
         compressore = zlib.compressobj(wbits=31)
         with gzip.open(percorso, "rt", encoding="utf-8") as f:
             for linea in f:
-                riga = _senza_pii(json.loads(linea))
+                riga = json.loads(linea)
+                # il campione su disco puo' essere stato generato prima
+                # dell'esclusione: filtriamo anche in streaming.
+                if (isinstance(riga, dict)
+                        and riga.get("ats") in PIATTAFORME_ESCLUSE_PUBBLICO):
+                    continue
+                riga = _senza_pii(riga)
                 dati = (json.dumps(riga, ensure_ascii=False, separators=(",", ":"))
                         + "\n").encode()
                 blocco = compressore.compress(dati)
@@ -265,6 +273,8 @@ def apri(percorso: str | None = None) -> None:
             _con = None
         _con_mtime = None
         _percorso = percorso or os.environ.get("API_CLIENTI_DB") or PERCORSO
+    with _copertura_cache_lock:
+        _copertura_cache.clear()
 
 
 def _iso(v):
@@ -375,6 +385,7 @@ def offerte(filtri: dict, cursore: str | None,
     # finche' l'export non e' ricostruito, fuori dalla risposta.
     dove = ["(posted_at IS NULL OR posted_at <= current_timestamp)"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     for campo in ("country", "category", "ats", "seniority", "language"):
         if filtri.get(campo):
             dove.append(f"{campo} = ${campo}")
@@ -427,6 +438,7 @@ def cerca_portale(filtri: dict, cursore: str | None,
     # in cima alla vetrina. Fino al prossimo export si filtrano qui.
     dove = ["(posted_at IS NULL OR posted_at <= current_timestamp)"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     for campo in ("country", "category", "ats", "seniority", "language"):
         if filtri.get(campo):
             dove.append(f"{campo} = ${campo}")
@@ -499,10 +511,13 @@ def cerca_portale(filtri: dict, cursore: str | None,
 
 def rivela_offerta(offerta_id: str) -> dict | None:
     """La riga intera, per chi ha pagato il reveal: azienda e URL dentro."""
+    dove = ["id = $id"]
+    par: dict = {"id": offerta_id}
+    _escludi_fonti(dove, par)
     with _lock:
         r = _conn().execute(
-            "SELECT raw FROM offerte WHERE id = $id",
-            {"id": offerta_id}).fetchone()
+            f"SELECT raw FROM offerte WHERE {' AND '.join(dove)}",
+            par).fetchone()
     return _senza_pii(json.loads(r[0])) if r else None
 
 
@@ -693,6 +708,12 @@ def _where_in(dove: list[str], par: dict, expression: str, nome: str,
     dove.append(f"{column} {'NOT IN' if negate else 'IN'} ({', '.join(keys)})")
 
 
+def _escludi_fonti(dove: list[str], par: dict, expression: str = "ats",
+                   nome: str = "excluded_platform") -> None:
+    _where_in(dove, par, expression, nome,
+              sorted(PIATTAFORME_ESCLUSE_PUBBLICO), negate=True)
+
+
 def _where_tech(dove: list[str], par: dict, filtri: dict) -> None:
     values = _valori_export(filtri, "technologies", "technology")
     conditions = []
@@ -709,6 +730,7 @@ def _dove_export(filtri: dict) -> tuple[str, dict]:
     """I filtri del download, condivisi fra stima e scrittura."""
     dove = ["(posted_at IS NULL OR posted_at <= current_timestamp)"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     _where_in(dove, par, "country", "country",
               _valori_export(filtri, "countries", "country"), upper=True)
     _where_tech(dove, par, filtri)
@@ -768,6 +790,7 @@ def scrivi_export(filtri: dict, percorso: str, tetto: int = 0) -> int:
 def _dove_export_aziende(filtri: dict) -> tuple[str, dict]:
     dove = ["company IS NOT NULL"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     _where_in(dove, par, "country", "country",
               _valori_export(filtri, "countries", "country"), upper=True)
     _where_tech(dove, par, filtri)
@@ -874,6 +897,7 @@ def cerca_aziende_portale(filtri: dict, cursore: str | None,
     limite = max(1, min(int(limite or 20), 20))
     dove = ["company IS NOT NULL"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     for campo in ("country", "industry"):
         if filtri.get(campo):
             dove.append(f"{campo} = ${campo}")
@@ -936,7 +960,7 @@ def _parse_company_ref(riferimento: str) -> tuple[str, str, str | None] | None:
 
 def board_multi_employer(riferimento: str) -> bool:
     parti = _parse_company_ref(riferimento)
-    if not parti or parti[2] is not None:
+    if not parti or parti[2] is not None or parti[0].strip().lower() in SLUG_PUBBLICI_ESCLUSI:
         return False
     ats, slug, _ = parti
     with _lock:
@@ -951,7 +975,8 @@ def _profili_scoped(riferimenti: list[str]) -> dict[str, dict]:
     parsed = [(riferimento, _parse_company_ref(riferimento))
               for riferimento in riferimenti]
     scoped = [(riferimento, parti) for riferimento, parti in parsed
-              if parti and parti[2] is not None]
+              if parti and parti[2] is not None
+              and parti[0].strip().lower() not in SLUG_PUBBLICI_ESCLUSI]
     if not scoped:
         return {}
     basi = sorted({(parti[0], parti[1]) for _, parti in scoped})
@@ -1029,7 +1054,8 @@ def profili_aziende(riferimenti: list[str]) -> dict[str, dict]:
     parsed = [(riferimento, _parse_company_ref(riferimento))
               for riferimento in riferimenti]
     direct = [(riferimento, parti) for riferimento, parti in parsed
-              if parti and parti[2] is None]
+              if parti and parti[2] is None
+              and parti[0].strip().lower() not in SLUG_PUBBLICI_ESCLUSI]
     out = {}
     if direct:
         par: dict = {}
@@ -1053,6 +1079,8 @@ def rivela_azienda(riferimento: str) -> dict | None:
     if parti is None:
         return None
     ats, slug, employer = parti
+    if ats.strip().lower() in SLUG_PUBBLICI_ESCLUSI:
+        return None
     if employer is not None:
         return _profili_scoped([riferimento]).get(riferimento)
     multi = board_multi_employer(riferimento)
@@ -1096,7 +1124,7 @@ def rivela_azienda(riferimento: str) -> dict | None:
 def azienda_jobs_portale(riferimento: str) -> list[dict]:
     """Le offerte attive dell'azienda rivelata (titolo, luogo, data)."""
     parti = _parse_company_ref(riferimento)
-    if parti is None:
+    if parti is None or parti[0].strip().lower() in SLUG_PUBBLICI_ESCLUSI:
         return []
     ats, slug, employer = parti
     profilo = None
@@ -1137,6 +1165,7 @@ def cerca_chiuse_portale(filtri: dict, cursore: str | None,
                    "AND a.company_slug = (f.raw->>'company_slug') LIMIT 1)")
     dove = ["f.event = 'closed'"]
     par: dict = {}
+    _escludi_fonti(dove, par, "f.raw->>'ats'", "excluded_delta_platform")
     if filtri.get("country"):
         dove.append("(f.raw->>'country') = $country")
         par["country"] = str(filtri["country"])
@@ -1208,6 +1237,7 @@ def _aziende(filtri: dict, cursore: str | None, limite: int,
     limite = _limite(limite)
     dove = ["TRUE"]
     par: dict = {}
+    _escludi_fonti(dove, par)
     for campo in ("country", "industry"):
         if filtri.get(campo):
             dove.append(f"{campo} = ${campo}")
@@ -1258,6 +1288,8 @@ def aziende(filtri: dict, cursore: str | None,
 
 
 def _azienda_legacy(piattaforma: str, slug: str) -> dict | None:
+    if str(piattaforma or "").strip().lower() in SLUG_PUBBLICI_ESCLUSI:
+        return None
     with _lock:
         r = _conn().execute(
             "SELECT raw FROM aziende"
@@ -1267,6 +1299,8 @@ def _azienda_legacy(piattaforma: str, slug: str) -> dict | None:
 
 
 def _azienda_shadow(piattaforma: str, slug: str, cursor=None) -> dict | None:
+    if str(piattaforma or "").strip().lower() in SLUG_PUBBLICI_ESCLUSI:
+        return None
     target = cursor or _conn()
     if not _table_exists("aziende_golden", target):
         raise ValueError("aziende_golden assente")
@@ -1310,17 +1344,21 @@ _catalogo_fetch_locks: dict[tuple[str, str], threading.Lock] = {}
 
 
 def _carica_catalogo(campo: str) -> tuple[_CatalogoItem, ...]:
+    dove: list[str] = []
+    par: dict = {}
+    _escludi_fonti(dove, par)
+    filtro = " AND ".join(dove)
     if campo == "technology":
         sorgente = ("SELECT unnest(technologies) AS value FROM offerte "
-                    "WHERE technologies IS NOT NULL")
+                    "WHERE technologies IS NOT NULL AND " + filtro)
     else:
-        sorgente = f"SELECT {campo} AS value FROM {_CATALOGO_CAMPI[campo]}"
+        sorgente = f"SELECT {campo} AS value FROM {_CATALOGO_CAMPI[campo]} WHERE {filtro}"
     with _lock:
         righe = _conn().execute(f"""
             SELECT min(value) AS value, count(*) AS count
               FROM ({sorgente}) AS catalogo
              WHERE value IS NOT NULL AND trim(value) <> ''
-             GROUP BY lower(value)""").fetchall()
+             GROUP BY lower(value)""", par).fetchall()
     return tuple(sorted(
         ((str(r[0]), str(r[0]).casefold(), int(r[1])) for r in righe),
         key=lambda item: (-item[2], item[1])))
@@ -1479,82 +1517,32 @@ def demo_snapshot() -> tuple[list[dict], list[dict], str | None, tuple]:
     return companies, [], _demo_snapshot_date(), loaded_key
 
 
-def demo_companies(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
-    limite = max(1, min(int(limite or 5), 5))
-    par: dict = {}
-    dove = ["company IS NOT NULL", "trim(company) <> ''", *_demo_quality("aziende", par)]
-    if filtri.get("q"):
-        par["q"] = _like(filtri["q"])
-        dove.append("(company ILIKE $q ESCAPE '\\'"
-                    " OR coalesce(raw->>'domain', raw->>'website', '') ILIKE $q ESCAPE '\\'"
-                    " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
-    if filtri.get("country"):
-        dove.append("upper(country) = $country")
-        par["country"] = filtri["country"]
-    if filtri.get("ats"):
-        dove.append("lower(ats) = lower($ats)")
-        par["ats"] = filtri["ats"]
-    _where_tech(dove, par, filtri)
-    condizione = " AND ".join(dove)
-    with _lock:
-        righe = _conn().execute(f"""
-            SELECT raw FROM aziende
-             WHERE {condizione}
-             ORDER BY employees DESC NULLS LAST, lower(company), ats, company_slug
-             LIMIT {limite + 1}""", par).fetchall()
-    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            len(righe) > limite, _demo_snapshot_date())
-
-
-def demo_jobs(filtri: dict, limite: int = 5) -> tuple[list[dict], bool, str | None]:
-    limite = max(1, min(int(limite or 5), 5))
-    mapped = {
-        "country": filtri.get("country"),
-        "technologies": filtri.get("technologies"),
-        "ats": filtri.get("ats"),
-        "remote_values": [filtri["remote"]] if filtri.get("remote") else None,
-        "dal": filtri.get("posted_after"),
-    }
-    dove, par = _dove_export(mapped)
-    dove += " AND company IS NOT NULL AND trim(company) <> ''"
-    dove += " AND " + " AND ".join(_demo_quality("offerte", par))
-    if filtri.get("q"):
-        par["q"] = _like(filtri["q"])
-        dove += (" AND (title ILIKE $q ESCAPE '\\'"
-                 " OR company ILIKE $q ESCAPE '\\'"
-                 " OR coalesce(raw->>'company_domain', '') ILIKE $q ESCAPE '\\'"
-                 " OR coalesce(array_to_string(technologies, ' '), '') ILIKE $q ESCAPE '\\')")
-    with _lock:
-        righe = _conn().execute(f"""
-            SELECT raw FROM offerte
-             WHERE {dove}
-             ORDER BY posted_at DESC NULLS LAST, id DESC
-             LIMIT {limite + 1}""", par).fetchall()
-    return ([_senza_pii(json.loads(r[0])) for r in righe[:limite]],
-            len(righe) > limite, _demo_snapshot_date())
-
-
 def demo_tecnologie(q: str) -> dict:
     """Demo pubblica anonima: tecnologie e metadati, mai identita' aziendali."""
+    dove = ["contains(lower(array_to_string(technologies, ' ')), lower($q))",
+            "company IS NOT NULL"]
+    par: dict = {"q": q}
+    _escludi_fonti(dove, par)
     with _lock:
-        righe = _conn().execute("""
-            SELECT company, country, industry,
-                   list_filter(technologies,
-                               lambda x: contains(lower(x), lower($q))) AS tec
+        righe = _conn().execute(f"""
+            SELECT company, country, industry, technologies
               FROM aziende
-             WHERE len(list_filter(technologies,
-                                  lambda x: contains(lower(x), lower($q)))) > 0
-               AND company IS NOT NULL
+             WHERE {' AND '.join(dove)}
              ORDER BY employees DESC NULLS LAST, company
-             LIMIT 24""", {"q": q}).fetchall()
+             LIMIT 24""", par).fetchall()
+    q_cf = q.casefold()
     visti: set[str] = set()
     out = []
-    for c, paese, settore, tec in righe:
+    for c, paese, settore, technologies in righe:
         if c.lower() in visti or re.fullmatch(r"Q\d+", c):
+            continue
+        tec = [t for t in (technologies or [])
+               if isinstance(t, str) and q_cf in t.casefold()]
+        if not tec:
             continue
         visti.add(c.lower())
         out.append({"country": paese, "industry": settore,
-                    "technologies": list(tec)[:5]})
+                    "technologies": tec[:5]})
         if len(out) == 2:
             break
     return {"esempi": out, "altre": len(righe) > len(out)}
@@ -1582,14 +1570,14 @@ def demo_stats() -> dict:
             chiuse_oggi = v.get("chiuse_24h")
             cambiamenti = (None if nuove is None or chiuse_oggi is None
                            else nuove + chiuse_oggi)
-            return {"offerte": v["offerte"], "aziende": aziende_manifest,
-                    "paesi": v["paesi"],
-                    "piattaforme": v.get("piattaforme"),
-                    "nuove_24h": nuove,
-                    "cambiamenti_24h": cambiamenti,
-                    "chiuse_storico": v.get("chiuse_storico"),
-                    "copertura": m.get("coverage") or {},
-                    "copertura_aziende": m.get("coverage_aziende") or {},
+            return {"jobs": v["offerte"], "companies": aziende_manifest,
+                    "countries": v["paesi"],
+                    "platforms": v.get("piattaforme"),
+                    "new_24h": nuove,
+                    "changes_24h": cambiamenti,
+                    "closed_total": v.get("chiuse_storico"),
+                    "coverage": m.get("coverage") or {},
+                    "company_coverage": m.get("coverage_aziende") or {},
                     "export_date": m.get("date"),
                     "jobs_rows": m.get("rows"),
                     "companies_rows": m.get("companies_rows")}
@@ -1616,18 +1604,16 @@ def demo_stats() -> dict:
             cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
             cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
             export_meta = _meta()
-            return {"offerte": sal["offerte_attive"],
-                    "aziende": sal.get("aziende_con_offerte"),
-                    "paesi": sal.get("paesi"),
-                    "piattaforme": piattaforme,
-                    "nuove_24h": nuove,
-                    # 04/10/2026: TUTTI i numeri della landing vengono da
-                    # qui — sezioni diverse, stessa fonte, mai mele e pere
-                    "cambiamenti_24h": cambiamenti,
-                    "chiuse_storico": (d.get("v", {}).get("magazzino", {})
-                                       .get("storico_chiuse")),
-                    "copertura": cop,
-                    "copertura_aziende": cop_az,
+            return {"jobs": sal["offerte_attive"],
+                    "companies": sal.get("aziende_con_offerte"),
+                    "countries": sal.get("paesi"),
+                    "platforms": piattaforme,
+                    "new_24h": nuove,
+                    "changes_24h": cambiamenti,
+                    "closed_total": (d.get("v", {}).get("magazzino", {})
+                                     .get("storico_chiuse")),
+                    "coverage": cop,
+                    "company_coverage": cop_az,
                     "export_date": export_meta.get("data_export"),
                     "jobs_rows": export_meta.get("offerte"),
                     "companies_rows": export_meta.get("aziende")}
@@ -1651,12 +1637,12 @@ def demo_stats() -> dict:
     cop = {k: v for k, v in righe_cop if not k.startswith("az:")}
     cop_az = {k[3:]: v for k, v in righe_cop if k.startswith("az:")}
     export_meta = _meta()
-    return {"offerte": offerte, "aziende": aziende,
-            "paesi": paesi, "piattaforme": piattaforme,
-            "nuove_24h": nuove, "cambiamenti_24h": cambiamenti,
-            "chiuse_storico": None,
-            "copertura": cop,
-            "copertura_aziende": cop_az,
+    return {"jobs": offerte, "companies": aziende,
+            "countries": paesi, "platforms": piattaforme,
+            "new_24h": nuove, "changes_24h": cambiamenti,
+            "closed_total": None,
+            "coverage": cop,
+            "company_coverage": cop_az,
             "export_date": export_meta.get("data_export"),
             "jobs_rows": export_meta.get("offerte"),
             "companies_rows": export_meta.get("aziende")}
@@ -1692,12 +1678,35 @@ def cambiamenti(da: str, cursore: str | None,
         dove.append("(t > CAST($ct AS TIMESTAMP)"
                     " OR (t = CAST($ct AS TIMESTAMP) AND id > $cid))")
         par.update(ct=_norm_ts(t), cid=cid)
-    sql = f"""SELECT raw, t, id
-                FROM flusso
-               WHERE {' AND '.join(dove)}
-               ORDER BY t, id
-               LIMIT {limite + 1}"""
-    return _pagina(sql, par, limite, lambda r: [_iso(r[1]), r[2]])
+    # Filtrare raw->>'ats' in SQL costringe DuckDB a parsare il JSON di
+    # vettori interi (2048 righe, ~4x piu' lento sul delta). Qui la scansione
+    # keyset resta su (t, id) e le fonti escluse si scartano sul JSON gia'
+    # deserializzato, fermandosi appena si ha la pagina (piu' il controllo).
+    batch = limite + 1
+    tenute: list[tuple[dict, object, str]] = []
+    prossimo = None
+    with _lock:
+        while len(tenute) <= limite:
+            righe = _conn().execute(
+                f"SELECT raw, t, id FROM flusso WHERE {' AND '.join(dove)} "
+                f"ORDER BY t, id LIMIT {batch}", par).fetchall()
+            if not righe:
+                break
+            for raw, t, cid in righe:
+                par["ct"], par["cid"] = t, cid
+                rec = json.loads(raw)
+                if (isinstance(rec, dict)
+                        and rec.get("ats") in PIATTAFORME_ESCLUSE_PUBBLICO):
+                    continue
+                tenute.append((_senza_pii(rec), t, cid))
+                if len(tenute) > limite:
+                    break
+            if len(righe) < batch:
+                break
+    if len(tenute) > limite:
+        tenute = tenute[:limite]
+        prossimo = _cursore([_iso(tenute[-1][1]), tenute[-1][2]])
+    return [r for r, _, _ in tenute], prossimo
 
 
 def _copertura(tabella: str = "copertura", cursor=None) -> dict:
@@ -1710,27 +1719,69 @@ def _copertura(tabella: str = "copertura", cursor=None) -> dict:
            if not k.startswith("az:") and k not in {"contact_email", "recruiter"}}
     az = {k[3:]: v for k, v in righe if k.startswith("az:")}
     if az:
-        out["aziende"] = az
+        out["companies"] = az
     return out
 
 
+_copertura_cache: dict[tuple[str, float | None, str], dict] = {}
+_copertura_cache_lock = threading.Lock()
+_copertura_fetch_lock = threading.Lock()
+
+
 def copertura() -> dict:
+    """I fill-rate dichiarati dal manifest dell'export, con cache in RAM.
+
+    La copertura cambia solo quando il builder sostituisce il file DuckDB
+    (o cambia la modalita' di lettura aziende): la chiave e' (file, mtime,
+    mode), come per demo.technologies(). Una copia difensiva evita che un
+    chiamante muti il payload condiviso.
+    """
+    try:
+        mtime = os.path.getmtime(_percorso)
+    except OSError:
+        mtime = None
+    mode = company_source()
+    key = (_percorso, mtime, mode)
+    with _copertura_cache_lock:
+        cached = _copertura_cache.get(key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+    with _copertura_fetch_lock:
+        with _copertura_cache_lock:
+            cached = _copertura_cache.get(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+        calcolata = _copertura_calcola(mode)
+        with _copertura_cache_lock:
+            _copertura_cache.clear()
+            _copertura_cache[key] = calcolata
+        return copy.deepcopy(calcolata)
+
+
+def _copertura_calcola(mode: str) -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
-    Forma: {campo: pct} per le offerte, piu' la chiave "aziende" col
-    fill-rate dei campi azienda. I campi PII recruiter non sono esposti,
-    nemmeno leggendo un DuckDB generato prima della loro rimozione. Chiave
-    nuova (Sprint 2): "third_party_attributions", le licenze delle fonti
-    aperte di terzi presenti nell'export (voce PDL solo se l'export dichiara
-    campi di provenienza PDL, licenza CC BY 4.0)."""
-    mode = company_source()
+    Forma: {campo: pct} per le offerte, piu' la chiave "companies" col
+    fill-rate dei campi azienda. Le percentuali delle offerte arrivano sempre
+    da `copertura` (in shadow/legacy `offerte` e' la stessa tabella); in
+    modalita' shadow `companies` arriva da `copertura_shadow`, con ripiego su
+    `copertura` se lo shadow non e' stato costruito. Prima leggeva tutto da
+    `copertura_shadow`, dove il builder scriveva solo chiavi `az:*`, e le
+    percentuali delle offerte sparivano da /v1/coverage. I campi PII recruiter
+    non sono esposti, nemmeno leggendo un DuckDB generato prima della loro
+    rimozione. Chiave "third_party_attributions": licenze delle fonti aperte
+    di terzi presenti nell'export (voce PDL solo se l'export dichiara campi
+    di provenienza PDL, licenza CC BY 4.0)."""
+    out = _copertura()
     if mode == "shadow":
-        out = _copertura(_shadow_table("copertura_shadow"))
-    else:
-        out = _copertura()
-        if mode == "compare":
-            _compare_shadow("coverage", out, lambda cursor: _copertura(
-                _shadow_table("copertura_shadow", cursor), cursor))
+        shadow = _copertura(_shadow_table("copertura_shadow"))
+        if "companies" in shadow:
+            out["companies"] = shadow["companies"]
+    elif mode == "compare":
+        _compare_shadow(
+            "coverage_companies", out.get("companies"),
+            lambda cursor: _copertura(
+                _shadow_table("copertura_shadow", cursor), cursor).get("companies"))
     # le attribuzioni delle fonti aperte di terzi viaggiano nella tabella
     # meta (scritta da aggiorna.py dal manifest dell'export): CAMPO NUOVO
     # dell'endpoint — si aggiunge ai fill-rate, le chiavi esistenti restano

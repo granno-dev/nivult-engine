@@ -389,5 +389,9 @@ def test_demo_stats_exposes_export_metadata(monkeypatch):
     assert stats["export_date"] == "2026-11-30"
     assert stats["jobs_rows"] == 6453175
     assert stats["companies_rows"] == 72760
-    assert stats["cambiamenti_24h"] == 90952
-    assert stats["chiuse_storico"] is None
+    assert stats["jobs"] == 6453175
+    assert stats["companies"] == 72760
+    assert stats["countries"] == 243
+    assert stats["platforms"] == 66
+    assert stats["changes_24h"] == 90952
+    assert stats["closed_total"] is None

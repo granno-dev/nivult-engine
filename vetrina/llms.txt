@@ -1,6 +1,6 @@
 # Nivult
 
-> Nivult is a B2B-only job postings and company intelligence platform with no candidate profiles. As of the 2026-12-12 daily export, the index holds 6.4M+ active job postings (6,466,024) and 74,000+ company records (74,208) across 240+ countries and territories (248), drawn from 77+ active ATS and public employment sources (66 sources carried live rows in that export). The index is refreshed daily, and a posting is marked closed when it leaves the source, never by age alone. API and exports are metered in credits (1 credit per job posting, 3 per company record, 0 on empty queries), with 500 one-time free trial credits and no credit card required.
+> Nivult is a B2B-only job postings and company intelligence platform with no candidate profiles. As of the 2026-12-17 daily export, the index holds 5.8M+ active job postings (5,896,694) and 73,000+ company records (73,732) across 240+ countries and territories (248), drawn from 60+ active ATS, public employment and third-party job portal sources (63 sources carried live rows in that export; each posting carries source_type: direct, aggregator, staffing or public_board). The index is refreshed daily; closed reflects a source check after complete snapshots and a grace period, and postings active for over a year without confirmation are retired. API and exports are metered in credits (1 credit per job posting, 3 per company record, 0 on empty queries), with 500 one-time free trial credits and no credit card required.
 
 ## API and developer resources
 
@@ -8,7 +8,7 @@
 - [OpenAPI 3.1.0 specification](https://nivult.com/openapi.json): Machine-readable schema for Nivult API v1.4.2 (jobs, companies, delta feed, coverage, usage and public demo endpoints).
 - [APIs.json 0.24 manifest](https://nivult.com/.well-known/apis.json): API discovery document linking the OpenAPI specification, documentation, pricing and policies.
 - [RFC 9727 API catalog](https://nivult.com/.well-known/api-catalog): Linkset catalog pointing to the OpenAPI description, human documentation and service metadata.
-- [ATS source coverage](https://nivult.com/ats/): Live posting and company counts across 77+ employer and public sources, with dedicated source pages and real sample rows.
+- [ATS source coverage](https://nivult.com/ats/): Live posting and company counts across 60+ employer, public and third-party sources, with dedicated source pages and real sample rows.
 - [Job board software feeds](https://nivult.com/job-board/): Import formats, native backfill behavior and integration notes for 14 job board platforms.
 - [Field coverage snapshot](https://nivult.com/#coverage): Published daily fill rates for job posting and company fields, plus 500-record JSONL sample downloads.
 - [Pricing and credit metering](https://nivult.com/#pricing): Self-serve monthly and annual plans from €49/month, credit top-ups and Enterprise terms.
@@ -22,7 +22,6 @@
 - [SmartRecruiters jobs API and dataset](https://nivult.com/ats/smartrecruiters/): Live SmartRecruiters postings, hiring companies and field fill rates.
 - [SAP SuccessFactors jobs API and dataset](https://nivult.com/ats/successfactors/): Live SAP SuccessFactors postings, hiring companies and field fill rates.
 - [Personio jobs API and dataset](https://nivult.com/ats/personio/): Live Personio postings, hiring companies and field fill rates.
-- [Bundesagentur für Arbeit jobs API and dataset](https://nivult.com/ats/bundesagentur/): German federal employment portal postings and access notes.
 - [Arbetsförmedlingen jobs API and dataset](https://nivult.com/ats/arbetsformedlingen/): Swedish public employment service postings and access notes.
 - [France Travail jobs API and dataset](https://nivult.com/ats/francetravail/): French public employment service postings and access notes.
 

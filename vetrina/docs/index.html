@@ -80,9 +80,9 @@
         <tbody>
           <tr><td><code>GET /v1/jobs</code></td><td>Search active postings with structured filters, text search and keyset pagination. Use <code>next_cursor</code> unchanged to continue.</td></tr>
           <tr><td><code>GET /v1/companies</code></td><td>Search company records keyed by ATS and company slug, with country, industry, technology, employee and platform filters.</td></tr>
-          <tr><td><code>GET /v1/companies/{piattaforma}/{slug}</code></td><td>Retrieve one full company record for the requested source platform and employer slug.</td></tr>
+          <tr><td><code>GET /v1/companies/{ats}/{slug}</code></td><td>Retrieve one full company record for the requested source platform and employer slug.</td></tr>
           <tr><td><code>GET /v1/changes</code></td><td>Read new, updated and closed events since an ISO 8601 timestamp or cursor. Requires an active Growth subscription or higher.</td></tr>
-          <tr><td><code>GET /v1/coverage</code></td><td>Read field fill-rate percentages measured on the latest export, including company coverage nested under <code>aziende</code>.</td></tr>
+          <tr><td><code>GET /v1/coverage</code></td><td>Read field fill-rate percentages measured on the latest export, including company coverage nested under <code>companies</code>.</td></tr>
           <tr><td><code>GET /v1/usage</code></td><td>Inspect account-wide current usage, plan consumption and available balances without spending credits.</td></tr>
           <tr><td><code>GET /v1/demo/jobs</code><br><code>GET /v1/demo/companies</code></td><td>Query anonymous, sanitized previews capped at five records from the current daily snapshot.</td></tr>
           <tr><td><code>GET /v1/demo/stats</code></td><td>Read anonymous dataset counters and the export date used for current public statistics.</td></tr>

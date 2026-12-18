@@ -6,6 +6,8 @@ from collections import defaultdict
 from copy import deepcopy
 from typing import Any
 
+from .fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO, escludi_sql
+
 _GOLDEN_FIELDS = (
     "primary_domain", "trade_name", "legal_name", "hq_country", "industry",
     "headcount", "size_range", "founded_date", "description", "linkedin_url",
@@ -92,7 +94,8 @@ def provenienze_da_riga(row: dict[str, Any]) -> set[str]:
 def _legacy_rows(path: str) -> dict[tuple[str, str], dict[str, Any]]:
     with gzip.open(path, "rt", encoding="utf-8") as source:
         rows = [json.loads(line) for line in source]
-    return {(row["ats"], row["company_slug"]): row for row in rows}
+    return {(row["ats"], row["company_slug"]): row for row in rows
+            if row["ats"] not in PIATTAFORME_ESCLUSE_PUBBLICO}
 
 
 def _lineage(golden: dict[str, Any]) -> dict[str, Any]:
@@ -151,6 +154,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
           JOIN companies_golden o ON o.golden_id=m.golden_id
           JOIN companies_golden g ON g.golden_id=COALESCE(o.merged_into,o.golden_id)
          WHERE m.link_status IN ('active','quarantined')
+           AND {escludi_sql('a.platform_id')}
            AND (o.status='quarantined'
                 OR (o.status='active' AND g.status='active')
                 OR (o.status='merged' AND g.status='active'))
@@ -159,7 +163,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     if not rows:
         return None
     legacy = _legacy_rows(legacy_path)
-    golden_job_counts = dict(conn.execute("""
+    golden_job_counts = dict(conn.execute(f"""
         SELECT COALESCE(o.merged_into,o.golden_id)::text AS golden_id,
                COUNT(DISTINCT COALESCE(j.duplicate_key,j.id::text))
           FROM company_entity_members m
@@ -168,11 +172,12 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
           JOIN ats_companies a ON a.id=m.ats_company_id
           JOIN ats_jobs j ON j.platform_id=a.platform_id AND j.slug=a.slug
          WHERE j.expired_at IS NULL
+           AND {escludi_sql('j.platform_id')}
            AND ((o.status='active' AND g.status='active')
                 OR (o.status='merged' AND g.status='active'))
          GROUP BY COALESCE(o.merged_into,o.golden_id)::text
     """).fetchall())
-    tenant_job_counts = dict(conn.execute("""
+    tenant_job_counts = dict(conn.execute(f"""
         SELECT a.id::text AS tenant_id,COUNT(DISTINCT COALESCE(j.duplicate_key,j.id::text))
           FROM company_entity_members m
           JOIN companies_golden o ON o.golden_id=m.golden_id
@@ -180,6 +185,7 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
           JOIN ats_companies a ON a.id=m.ats_company_id
           JOIN ats_jobs j ON j.platform_id=a.platform_id AND j.slug=a.slug
          WHERE j.expired_at IS NULL
+           AND {escludi_sql('j.platform_id')}
            AND ((o.status='active' AND g.status='active')
                 OR (o.status='merged' AND g.status='active'))
          GROUP BY a.id::text

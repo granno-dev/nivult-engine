@@ -270,8 +270,13 @@ def test_refresh_offline_preserva_contenuto_ats_ed_e_idempotente():
 
 
 def test_cron_non_pubblica_se_generazione_fallisce():
-    righe = [line for line in (ROOT / "deploy/cron.sh").read_text().splitlines()
-             if "nivult.ats.pagine_seo" in line]
-    assert len(righe) == 2
+    testo = (ROOT / "deploy/cron.sh").read_text()
+    righe = [line for line in testo.splitlines()
+             if "nivult.ats.pagine_seo" in line and not line.startswith("#")]
+    attive = [line for line in righe if "vetrina-seo" in line]
+    obsolete = [line for line in righe if "vetrina-seo" not in line]
+    assert len(attive) == 1 and len(obsolete) == 2
+    assert "--vetrina /mnt/HC_Volume_106941692/vetrina-seo" in attive[0]
     assert all("2>&1 && /opt/nivult/engine/deploy/pubblica-vetrina.sh" in line
                for line in righe)
+    assert testo.index("OBSOLETE=$(cat") < testo.index(obsolete[0])

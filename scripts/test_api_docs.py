@@ -113,8 +113,8 @@ class ApiDocsTest(unittest.TestCase):
         self.assertNotIn("v2 parameters", jobs)
         for marker in (
                 "Data%20%26%20Analytics", "technology</code> versus <code>skills",
-                "ats=greenhouse,Bundesagentur", "case-insensitively", "exclude_ats",
-                "comma-separated lists", "exclusion wins", "complete schema sample",
+                "ats=workday,greenhouse", "exclude_ats",
+                "Exclusion wins", "complete schema sample",
                 "salary_min &gt;= N", "salary_max &lt;= N", "null <code>salary_min",
                 "null <code>salary_max", "not annualized", "not normalized for gross or net",
                 "salary_period", "not implicitly add", "annual gross", "return 400",
@@ -175,7 +175,7 @@ class ApiDocsTest(unittest.TestCase):
         )
         self.assertIsInstance(detail["locations"][0]["offerte"], int)
         self.assertIsInstance(detail["locations"][0]["is_primary"], bool)
-        self.assertIn("{piattaforma}", section("doc-company-detail"))
+        self.assertIn("{ats}", section("doc-company-detail"))
 
     def test_delta_events_and_retention_object(self):
         changes = EXAMPLES["changes-page"]["data"]
@@ -212,8 +212,8 @@ class ApiDocsTest(unittest.TestCase):
             "legal_form", "registration_id", "founded", "headquarters", "description",
             "technologies", "top_skills", "locations", "external_urls", "lei", "languages",
         }
-        self.assertEqual(set(coverage), job_keys | {"aziende"})
-        self.assertEqual(set(coverage["aziende"]), company_keys)
+        self.assertEqual(set(coverage), job_keys | {"companies"})
+        self.assertEqual(set(coverage["companies"]), company_keys)
         self.assertFalse(any(key.startswith("company:") for key in coverage))
 
     def test_usage_scale_arithmetic_and_all_fields(self):
@@ -361,12 +361,12 @@ class OpenApiTest(unittest.TestCase):
                         self.assertIn("name", parameter)
                         self.assertIn("schema", parameter)
 
-    def test_all_thirteen_v1_paths_are_documented(self):
+    def test_all_fourteen_v1_paths_are_documented(self):
         self.assertEqual(set(OPENAPI["paths"]), {
-            "/v1/jobs", "/v1/companies", "/v1/companies/{piattaforma}/{slug}",
+            "/v1/jobs", "/v1/companies", "/v1/companies/{ats}/{slug}",
             "/v1/changes", "/v1/coverage", "/v1/usage",
             "/v1/demo/companies", "/v1/demo/jobs", "/v1/demo/postings",
-            "/v1/demo/tecnologie", "/v1/demo/stats",
+            "/v1/demo/technologies", "/v1/demo/tecnologie", "/v1/demo/stats",
             "/v1/demo/sample-export", "/v1/demo/export-campione",
         })
         for path in OPENAPI["paths"]:
@@ -412,8 +412,8 @@ class OpenApiTest(unittest.TestCase):
         example = self.response("/v1/demo/stats", "200")["content"]["application/json"]["example"]
         for field in ("export_date", "jobs_rows", "companies_rows"):
             self.assertIn(field, example)
-        self.assertEqual(example["jobs_rows"], example["offerte"])
-        self.assertEqual(example["companies_rows"], example["aziende"])
+        self.assertEqual(example["jobs_rows"], example["jobs"])
+        self.assertEqual(example["companies_rows"], example["companies"])
 
     def test_jobs_parameter_surface_is_complete(self):
         parameters = OPENAPI["paths"]["/v1/jobs"]["get"]["parameters"]
@@ -457,7 +457,7 @@ class OpenApiTest(unittest.TestCase):
 
     def test_paid_and_unmetered_credit_headers(self):
         paid = (
-            "/v1/jobs", "/v1/companies", "/v1/companies/{piattaforma}/{slug}", "/v1/changes",
+            "/v1/jobs", "/v1/companies", "/v1/companies/{ats}/{slug}", "/v1/changes",
         )
         for path in paid:
             for status in OPENAPI["paths"][path]["get"]["responses"]:
@@ -535,11 +535,11 @@ class OpenApiTest(unittest.TestCase):
         ])
         expected = {
             "/v1/jobs": "Jobs", "/v1/companies": "Companies",
-            "/v1/companies/{piattaforma}/{slug}": "Companies", "/v1/changes": "Delta Feed",
+            "/v1/companies/{ats}/{slug}": "Companies", "/v1/changes": "Delta Feed",
             "/v1/coverage": "Account & Coverage", "/v1/usage": "Account & Coverage",
             "/v1/demo/companies": "Public Demo", "/v1/demo/jobs": "Public Demo",
-            "/v1/demo/postings": "Public Demo", "/v1/demo/tecnologie": "Public Demo",
-            "/v1/demo/stats": "Public Demo",
+            "/v1/demo/postings": "Public Demo", "/v1/demo/technologies": "Public Demo",
+            "/v1/demo/tecnologie": "Public Demo", "/v1/demo/stats": "Public Demo",
             "/v1/demo/sample-export": "Public Demo", "/v1/demo/export-campione": "Public Demo",
         }
         for path, tag in expected.items():
@@ -548,6 +548,7 @@ class OpenApiTest(unittest.TestCase):
                    if parameter.get("name") == "dal")
         self.assertTrue(dal["deprecated"])
         self.assertTrue(OPENAPI["paths"]["/v1/demo/export-campione"]["get"]["deprecated"])
+        self.assertTrue(OPENAPI["paths"]["/v1/demo/tecnologie"]["get"]["deprecated"])
 
 
 if __name__ == "__main__":

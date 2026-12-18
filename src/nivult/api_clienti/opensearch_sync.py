@@ -14,6 +14,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from nivult.api_clienti import dati, vivo
+from nivult.ats.fonti_escluse import escludi_sql
 
 INDEX_NAME = os.environ.get("OPENSEARCH_INDEX_NAME", "nivult_jobs_v3")
 INDEX = os.environ.get("OPENSEARCH_INDEX", "nivult_jobs_active")
@@ -22,7 +23,8 @@ MAPPING = Path(__file__).resolve().parents[3] / "deploy/opensearch/jobs-index-v3
 BATCH = 500
 _OUTBOX = frozenset({"ats_jobs_search_outbox", "ats_jobs_search_outbox_v3"})
 
-_CANONICO = """j.expired_at IS NULL
+_CANONICO = f"""j.expired_at IS NULL
+    AND {escludi_sql('j.platform_id')}
     AND (j.posted_at IS NULL OR j.posted_at <= now())
     AND NOT EXISTS (SELECT 1 FROM ats_jobs d
         WHERE d.duplicate_key = j.duplicate_key
@@ -138,7 +140,7 @@ def _backfill_duckdb(*, index: str | None = None) -> int:
         con.execute("SET threads = 4")
         tmp = os.path.join(os.path.dirname(os.path.abspath(dati._percorso)), "duckdb-tmp")
         con.execute("SET temp_directory = '" + tmp.replace("'", "''") + "'")
-        lettore = con.execute("SELECT raw FROM offerte")
+        lettore = con.execute(f"SELECT raw FROM offerte WHERE {escludi_sql('ats')}")
         while True:
             blocco = lettore.fetchmany(BATCH)
             if not blocco:

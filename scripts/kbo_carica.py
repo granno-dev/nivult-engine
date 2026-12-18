@@ -54,13 +54,23 @@ def estrai(percorso_zip: str, out: str) -> int:
         if r["Category"] == "JuridicalForm" and r["Language"] == "FR":
             forme[r["Code"]] = r["Description"]
     imprese: dict[str, dict] = {}
+    persone_fisiche = 0
     for r in _righe(z, "enterprise.csv"):
+        tipo = (r.get("TypeOfEnterprise") or "").strip().casefold()
+        forma_cod = (r.get("JuridicalForm") or "").strip()
+        # 16/12/2026 (compliance KBO): le persone fisiche (TypeOfEnterprise
+        # «Personne physique»/«Natuurlijke persoon» o senza forma giuridica)
+        # non entrano nel dataset: vietato il riuso per direct marketing.
+        if tipo in {"personne physique", "natuurlijke persoon", "1", "pf"} or not forma_cod:
+            persone_fisiche += 1
+            continue
         imprese[r["EnterpriseNumber"]] = {"numero": r["EnterpriseNumber"], "stato": r["Status"],
-                                          "forma_codice": r["JuridicalForm"] or None,
-                                          "forma": forme.get(r["JuridicalForm"] or ""), "inizio": _data(r["StartDate"]),
+                                          "forma_codice": forma_cod,
+                                          "forma": forme.get(forma_cod), "inizio": _data(r["StartDate"]),
                                           "nome": None, "nomi": [], "via": None, "civico": None, "cap": None,
                                           "comune": None, "nace": None, "_nace_v": ""}
     print("imprese:", len(imprese), file=sys.stderr)
+    print("persone fisiche escluse:", persone_fisiche, file=sys.stderr)
     for r in _righe(z, "denomination.csv"):
         e = imprese.get(r["EntityNumber"])
         if not e:

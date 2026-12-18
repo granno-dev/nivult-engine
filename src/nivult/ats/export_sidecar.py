@@ -7,6 +7,7 @@ from multiprocessing import Pool
 
 import psycopg
 
+from .fonti_escluse import escludi_sql
 from .testo import pulito
 
 CLEANER_VERSION = "pulito-v1"
@@ -47,13 +48,15 @@ def _clean_row(row):
 
 
 def stratified_ids(conn, limit: int) -> list[uuid.UUID]:
-    return [r[0] for r in conn.execute("""
+    return [r[0] for r in conn.execute(f"""
         WITH ranked AS (
             SELECT j.id, row_number() OVER (PARTITION BY j.platform_id ORDER BY j.id) rn
               FROM ats_jobs j WHERE j.expired_at IS NULL
+                AND {escludi_sql('j.platform_id')}
         ), bounded AS (
             SELECT id, rn, ceil(%s::numeric /
-                (SELECT count(DISTINCT platform_id) FROM ats_jobs WHERE expired_at IS NULL)) cap
+                (SELECT count(DISTINCT platform_id) FROM ats_jobs
+                  WHERE expired_at IS NULL AND {escludi_sql('platform_id')})) cap
               FROM ranked
         ), selected AS (
             SELECT id FROM bounded WHERE rn <= cap

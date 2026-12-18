@@ -8,6 +8,12 @@
       "title": "Results",
       "description": "The records matching your filters, in the default dataset — view them as a table or download as JSON, CSV, Excel.",
       "template": "{{links.apiDefaultDatasetUrl}}/items"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Run summary",
+      "description": "Run summary with rows written, result type and applied filters, stored as SUMMARY in the default key-value store.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
     }
   }
 }

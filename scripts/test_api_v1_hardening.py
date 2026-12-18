@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import uuid
+from unittest import mock
 from urllib.parse import urlsplit
 
 import psycopg
@@ -508,3 +509,85 @@ def test_postgres_fallback_keyset_pagination_has_no_gaps_or_duplicates(pg_vivo):
 def test_postgres_q_any_limit_matches_opensearch(pg_vivo):
     with pytest.raises(ValueError, match="at most 15"):
         vivo.offerte({"q_any": ",".join(f"term{i}" for i in range(16))}, None, 10)
+
+
+def test_temporary_italian_aliases_removed(monkeypatch, tmp_path):
+    manifest = {
+        "date": "2026-12-16", "rows": 100, "companies_rows": 10,
+        "coverage": {"country": 90.0}, "coverage_aziende": {"country": 96.0},
+        "vetrina": {
+            "offerte": 100, "aziende": 10, "paesi": 5, "piattaforme": 3,
+            "nuove_24h": 7, "chiuse_24h": 4, "chiuse_storico": 42,
+        },
+    }
+    real_demo_stats = dati.demo_stats
+
+    def _stats_da_manifest():
+        with mock.patch("builtins.open", mock.mock_open(read_data=json.dumps(manifest))):
+            return real_demo_stats()
+
+    stats = _stats_da_manifest()
+    monkeypatch.setattr(dati, "demo_stats", _stats_da_manifest)
+    expected_stats = {
+        "jobs": stats["jobs"], "companies": stats["companies"],
+        "countries": stats["countries"], "platforms": stats["platforms"],
+        "new_24h": stats["new_24h"], "changes_24h": stats["changes_24h"],
+        "closed_total": stats["closed_total"], "coverage": stats["coverage"],
+        "company_coverage": stats["company_coverage"],
+        "export_date": stats["export_date"], "jobs_rows": stats["jobs_rows"],
+        "companies_rows": stats["companies_rows"],
+    }
+    monkeypatch.setattr(dati, "company_source", lambda: "live")
+    monkeypatch.setattr(dati, "_copertura", lambda: {
+        "country": 90.0, "companies": {"country": 96.0}})
+    monkeypatch.setattr(dati, "_meta", lambda: {})
+    monkeypatch.setattr(dati, "demo_tecnologie", lambda q: {
+        "esempi": [{"country": "DE", "industry": "Software", "technologies": [q]}],
+        "altre": True,
+    })
+    monkeypatch.setattr(dati, "azienda", lambda ats, slug: {"ats": ats, "company_slug": slug})
+    monkeypatch.setattr(v1, "_addebita", lambda *a, **k: None)
+    monkeypatch.setattr(v1, "_limite_con_saldo", lambda c, n, costo: n)
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    (tmp_path / "manifest-campione.json").write_text(json.dumps({
+        "state": "ready", "files": {"jobs": "jobs.jsonl.gz", "companies": "companies.jsonl.gz"}}))
+    with gzip.open(tmp_path / "jobs.jsonl.gz", "wt") as f:
+        f.write("{}\n")
+    with gzip.open(tmp_path / "companies.jsonl.gz", "wt") as f:
+        f.write("{}\n")
+
+    assert not hasattr(v1, "CHIAVI_DOPPIE_TEMPORANEE")
+    assert not hasattr(v1, "_con_chiavi_italiane")
+    client = _client(monkeypatch)
+    v1._demo_rate_limiter.clear()
+    try:
+        r_stats = client.get("/v1/demo/stats")
+        assert r_stats.status_code == 200
+        body_stats = r_stats.json()
+        assert body_stats == expected_stats
+        for italian in ("offerte", "aziende", "paesi", "piattaforme", "nuove_24h",
+                        "cambiamenti_24h", "chiuse_storico", "copertura", "copertura_aziende"):
+            assert italian not in body_stats
+
+        for headers in ({"X-Api-Key": "nv-test"}, {}):
+            r_cov = client.get("/v1/coverage", headers=headers)
+            assert r_cov.status_code == 200
+            body_cov = r_cov.json()
+            assert body_cov == {"country": 90.0, "companies": {"country": 96.0}}
+            assert "aziende" not in body_cov
+
+        t_en = client.get("/v1/demo/technologies", params={"q": "SAP"})
+        t_it = client.get("/v1/demo/tecnologie", params={"q": "SAP"})
+        assert t_en.status_code == t_it.status_code == 200
+        assert t_en.json() == t_it.json()
+        assert t_en.json()["has_more"] is True
+        assert t_en.json()["notice"] == (
+            "Anonymous public demo. Company names are available with an API key.")
+        assert "altre" not in t_en.json() and "campione" not in t_en.json()
+
+        assert client.get("/v1/companies/greenhouse/acme", headers={"X-Api-Key": "nv-test"}).json() == {
+            "ats": "greenhouse", "company_slug": "acme"}
+        assert client.get("/v1/demo/export-campione?tipo=offerte").status_code == 200
+        assert client.get("/v1/demo/sample-export?type=jobs").status_code == 200
+    finally:
+        v1._demo_rate_limiter.clear()

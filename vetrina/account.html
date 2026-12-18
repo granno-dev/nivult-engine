@@ -880,7 +880,6 @@ body { font-variant-numeric: tabular-nums; }
             <tr><td><code>posted_before</code></td><td>ISO 8601 date or timestamp; exclusive (<code>posted_at &lt; value</code>).</td><td><code>posted_before=2026-12-01T00:00:00Z</code></td></tr>
             <tr><td><code>dal</code></td><td>Legacy string alias used only when <code>posted_after</code> is absent; same inclusive semantics.</td><td><code>dal=2026-11-01</code></td></tr>
           </tbody></table></div>
-          <div class="doc-note"><b>ATS alias:</b> <code>bundesagentur</code> maps to <code>bundesanstellung</code> case-insensitively, token by token, including inside comma-separated lists such as <code>ats=greenhouse,Bundesagentur</code>. The normalization applies to both <code>ats</code> and <code>exclude_ats</code>. If the same slug appears in both parameters, directly or through the alias, exclusion wins.</div>
           <h3>Pagination</h3>
           <p>There is no <code>total_count</code>. Follow the opaque keyset cursor until it is null; start with <code>limit=5</code> to cap initial spend and use Coverage for field availability.</p>
           <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Parameter</th><th>Type and matching</th><th>Real example</th></tr></thead><tbody>
@@ -1049,10 +1048,10 @@ body { font-variant-numeric: tabular-nums; }
 
         <section id="doc-company-detail" class="doc-section app-card p-5">
           <h2>Company detail</h2>
-          <div class="doc-endpoint"><span class="doc-method">GET</span><code>/v1/companies/{piattaforma}/{slug}</code></div>
+          <div class="doc-endpoint"><span class="doc-method">GET</span><code>/v1/companies/{ats}/{slug}</code></div>
           <p>Returns one full company object for 3 credits. A missing company or any other error costs 0 credits.</p>
           <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Path parameter</th><th>Type</th><th>Example</th></tr></thead><tbody>
-            <tr><td><code>{piattaforma}</code></td><td>String ATS/source identifier from the record's <code>ats</code>.</td><td><code>bamboohr</code></td></tr>
+            <tr><td><code>{ats}</code></td><td>String ATS/source identifier from the record's <code>ats</code>.</td><td><code>bamboohr</code></td></tr>
             <tr><td><code>{slug}</code></td><td>String employer slug within that ATS.</td><td><code>italgas</code></td></tr>
           </tbody></table></div>
           <div class="flex flex-wrap items-center gap-2"><div class="doc-code-tabs" data-doc-tabs="companyDetail"><button type="button" class="is-active" onclick="docCode('companyDetail','curl')">cURL</button><button type="button" onclick="docCode('companyDetail','python')">Python</button></div><button type="button" onclick="copyDoc('doc-companyDetail-code',this)" class="app-btn app-btn-secondary ml-auto !min-h-8 !py-1">Copy</button></div>
@@ -1232,7 +1231,7 @@ body { font-variant-numeric: tabular-nums; }
           <h2>Coverage</h2>
           <div class="doc-endpoint"><span class="doc-method">GET</span><code>/v1/coverage</code></div>
           <p>Returns fill-rate percentages from 0 to 100 for the documented posting fields and nested company fields, measured on the latest export. Costs 0 credits and works at zero balance. This is a field-coverage report, not a schema or a facet-discovery endpoint.</p>
-          <p>All top-level keys and all nested <code>aziende</code> keys are shown below. Company coverage is nested under <code>aziende</code>; there are no <code>company:*</code> keys.</p>
+          <p>All top-level keys and all nested <code>companies</code> keys are shown below. Company coverage is nested under <code>companies</code>; there are no <code>company:*</code> keys.</p>
           <div class="code-block mt-3 p-4"><pre data-json-example="coverage">{
   "salary_observed": 23.2,
   "salary_estimate": 31.4,
@@ -1256,7 +1255,7 @@ body { font-variant-numeric: tabular-nums; }
   "job_sources": 17.9,
   "department": 44.1,
   "salary_text": 21.7,
-  "aziende": {
+  "companies": {
     "country": 96.2,
     "domain": 70.0,
     "website": 68.4,
@@ -1328,7 +1327,7 @@ body { font-variant-numeric: tabular-nums; }
           <p>There are no <code>X-RateLimit-*</code> headers. Leave client-side capacity for bursts and implement exponential backoff for temporary failures.</p>
           <h3>Headers you can rely on</h3>
           <div class="doc-table-wrap"><table class="doc-table"><thead><tr><th>Header</th><th>When it appears</th><th>Meaning</th></tr></thead><tbody>
-            <tr><td><code>X-Credits-Charged: N</code></td><td>Every direct paid response: <code>/v1/jobs</code>, <code>/v1/companies</code>, <code>/v1/companies/{piattaforma}/{slug}</code> and <code>/v1/changes</code></td><td>Actual credits charged to this request. It is <code>0</code> on empty pages and managed errors (<code>400</code>, <code>404</code>, <code>422</code>, <code>429</code>, <code>503</code>).</td></tr>
+            <tr><td><code>X-Credits-Charged: N</code></td><td>Every direct paid response: <code>/v1/jobs</code>, <code>/v1/companies</code>, <code>/v1/companies/{ats}/{slug}</code> and <code>/v1/changes</code></td><td>Actual credits charged to this request. It is <code>0</code> on empty pages and managed errors (<code>400</code>, <code>404</code>, <code>422</code>, <code>429</code>, <code>503</code>).</td></tr>
             <tr><td><code>X-Credits-Charged: 0</code></td><td>Successful direct usage, coverage, export manifest and bulk download responses</td><td>Explicit unmetered service response.</td></tr>
             <tr><td><code>Retry-After</code></td><td>Only rate-limit 429 responses</td><td>Seconds to wait before retrying. Credit 429 responses do not include it.</td></tr>
             <tr><td><code>X-RapidAPI-Billing: Credits=N</code></td><td>RapidAPI responses below status 500</td><td>Credits assigned to that marketplace call, including 0.</td></tr>
@@ -1368,7 +1367,7 @@ body { font-variant-numeric: tabular-nums; }
             <tr><td>400</td><td>Invalid date, cursor, <code>source_type</code>, <code>has_salary</code>, salary number/range, invalid <code>employees_min</code>/<code>employees_max</code> values or range, too many <code>q_any</code> terms, or expired Delta retention.</td><td>Correct the parameter. Salary and employee-range validation is 400. On <code>delta_retention_exceeded</code>, run a full resync.</td></tr>
             <tr><td>401</td><td>Missing, invalid or revoked API key.</td><td>Send an active key in <code>X-Api-Key</code>; create a replacement if needed.</td></tr>
             <tr><td>403</td><td>Required Delta or Bulk subscription entitlement is missing.</td><td>Upgrade to an eligible active plan; top-ups alone do not help.</td></tr>
-            <tr><td>404</td><td>Company or export not found, or unknown export name.</td><td>Check <code>piattaforma + slug</code>, use <code>jobs</code> or <code>companies</code> (or the legacy <code>offerte</code>/<code>aziende</code> aliases), or retry when the daily export is ready.</td></tr>
+            <tr><td>404</td><td>Company or sample export not found, or unknown sample type.</td><td>Check <code>ats + slug</code>, use <code>type=jobs</code> or <code>type=companies</code> (or the legacy <code>offerte</code>/<code>aziende</code> aliases), or retry when the daily export is ready.</td></tr>
             <tr><td>422</td><td>FastAPI typed parameter validation failed, such as <code>limit=0</code> or a non-integer <code>limit</code>.</td><td>Fix types and constraints from the <code>detail</code> array. Salary and employee-range validation is 400, not 422.</td></tr>
             <tr><td>429</td><td>Rate limit or insufficient direct credits. There is no 402 on <code>/v1</code>.</td><td>For rate limits, honor <code>Retry-After</code> and back off. For credits, stop immediately and never retry automatically; add credits or change plan first.</td></tr>
             <tr><td>503</td><td>Database, credit counter or query timeout.</td><td>Retry with exponential backoff and jitter; narrow an expensive query if it times out repeatedly.</td></tr>
@@ -4563,20 +4562,20 @@ window.addEventListener('pageshow', (e) => {
     .then(r => r.ok ? r.json() : Promise.reject())
     .then(s => {
       const el = document.getElementById("cerca-totale");
-      if (s.offerte) el.innerHTML = `<b class="text-emerald-600">${s.offerte.toLocaleString("en-US")}</b> active postings right now`;
+      if (s.jobs) el.innerHTML = `<b class="text-emerald-600">${s.jobs.toLocaleString("en-US")}</b> active postings right now`;
       const f = n => (n || 0).toLocaleString("en-US");
       const compact = n => n >= 1000000 ? (n / 1000000).toFixed(2).replace(/\.00$/, "") + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n || 0);
-      if (s.offerte) {
-        document.getElementById("hero-offerte").textContent = compact(s.offerte);
-        document.getElementById("hero-offerte").title = f(s.offerte) + " active postings";
-        document.getElementById("top-offerte").textContent = f(s.offerte);
+      if (s.jobs) {
+        document.getElementById("hero-offerte").textContent = compact(s.jobs);
+        document.getElementById("hero-offerte").title = f(s.jobs) + " active postings";
+        document.getElementById("top-offerte").textContent = f(s.jobs);
       }
-      if (s.aziende) {
-        document.getElementById("hero-aziende").textContent = compact(s.aziende);
-        document.getElementById("hero-aziende").title = f(s.aziende) + " companies";
-        document.getElementById("top-aziende").textContent = f(s.aziende);
+      if (s.companies) {
+        document.getElementById("hero-aziende").textContent = compact(s.companies);
+        document.getElementById("hero-aziende").title = f(s.companies) + " companies";
+        document.getElementById("top-aziende").textContent = f(s.companies);
       }
-      if (s.nuove_24h != null) document.getElementById("hero-nuove").textContent = "+" + f(s.nuove_24h);
+      if (s.new_24h != null) document.getElementById("hero-nuove").textContent = "+" + f(s.new_24h);
     }).catch(() => {});
   document.getElementById("cerca-freschezza").textContent = "the index refreshes every morning";
   await verificaGettone();

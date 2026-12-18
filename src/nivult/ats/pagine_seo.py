@@ -15,10 +15,19 @@ due metà che non si mescolano:
 editoriale, la piattaforma è attiva, e ha almeno --min-attive offerte vive
 (default 500). Gli HTML ATS che non superano il giro vengono rimossi.
 
-**Idempotente e solo scrittura di vetrina/.** Il modulo non tocca il DB
-(sole SELECT) e riscrive ogni volta gli stessi file. --dry-run stampa senza
-scrivere. --offline non apre database, conserva i dati ATS già committati e
-rigenera soltanto contenuti editoriali, wrapper HTML e sitemap statiche.
+**Idempotente e fuori dal repo.** Il modulo non tocca il DB in scrittura
+(sole SELECT) e non scrive più in `vetrina/` del repo: genera in
+`/mnt/HC_Volume_106941692/vetrina-seo` (`--vetrina` o `NIVULT_VETRINA_SEO_DIR`),
+leggendo le pagine statiche da `--vetrina-base` (default `vetrina/` del repo,
+sola lettura). La generazione avviene in una directory di staging sorella e
+viene pubblicata con uno scambio atomico solo a giro riuscito: se fallisce,
+la generazione precedente resta intatta e `/opt/nivult/engine/vetrina` non
+si sporca. --dry-run stampa senza scrivere. --offline non apre database,
+conserva i dati ATS già presenti e rigenera soltanto contenuti editoriali,
+wrapper HTML e sitemap statiche. --solo-stats aggiorna solo `index.html` e
+`llms.txt` nella `--vetrina` indicata (usato da `pubblica-vetrina.sh` sul
+checkout fresco di `origin/main`, così le modifiche manuali su `main` non
+vengono mai sovrascritte da una copia stantia).
 
     .venv/bin/python -m nivult.ats.pagine_seo --dry-run
     .venv/bin/python -m nivult.ats.pagine_seo
@@ -31,18 +40,21 @@ import argparse
 import html
 import json
 import logging
+import os
 import re
 import shutil
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
 
 from nivult.ats.esporta import _skills_pulite
+from nivult.ats.fonti_escluse import PIATTAFORME_ESCLUSE_PUBBLICO, SLUG_PUBBLICI_ESCLUSI
 from nivult.ats.profilo import ha_rest_tecnico
 from nivult.ponte_ats import ats_database_url
 
@@ -51,6 +63,11 @@ log = logging.getLogger("nivult.ats.pagine_seo")
 SITO = "https://nivult.com"
 RADICE = Path(__file__).resolve().parents[3]
 TRUTH_TABLE_PATH = RADICE / "dati" / "seo" / "truth_table.json"
+VETRINA_SEO_DEFAULT = Path(os.environ.get(
+    "NIVULT_VETRINA_SEO_DIR", "/mnt/HC_Volume_106941692/vetrina-seo"))
+_GENERAZIONE_FILE = ".generazione.json"
+_IGNORE_STAGING = (".vetrina-seo.build-*", ".vetrina-seo.old-*",
+                   ".build-*", ".old-*", _GENERAZIONE_FILE)
 
 
 def carica_truth_table(percorso: Path | None = None) -> dict:
@@ -70,9 +87,9 @@ TRIAL_CREDITS = int(_valore_truth("free_trial_credits", 500))
 OG_IMAGE = f"{SITO}/spotlight/spotlight-1.png"
 SOLUTIONS_LASTMOD = "2026-12-02"
 STATIC_LASTMOD = {
-    "/": "2026-12-02",
-    "/privacy": "2026-11-25",
-    "/terms": "2026-12-01",
+    "/": "2026-12-16",
+    "/privacy": "2026-12-16",
+    "/terms": "2026-12-16",
     "/docs/": "2026-12-02",
     "/solutions/": SOLUTIONS_LASTMOD,
     "/solutions/technographics/": SOLUTIONS_LASTMOD,
@@ -142,7 +159,7 @@ def _n(n: int) -> str:
     return f"{n:,}"
 
 
-def _arrotonda(n: int) -> str:
+def _arrotonda(n: int, passo: int = 500) -> str:
     if n >= 1_000_000:
         valore = (n // 100_000) * 100_000
         cifre = f"{valore / 1_000_000:.1f}".rstrip("0").rstrip(".")
@@ -151,7 +168,9 @@ def _arrotonda(n: int) -> str:
         return f"{((n // 5_000) * 5_000) // 1_000}K+"
     if n >= 10_000:
         return f"{n // 1_000}K+"
-    return f"{_n((n // 500) * 500)}+"
+    if 0 < n < passo:
+        return f"{_n(n)}+"
+    return f"{_n((n // passo) * passo)}+"
 
 
 def _testo_pulito(valore: object) -> str:
@@ -191,7 +210,7 @@ _PAESI_FINALI = {
 
 
 _PORTALI_PUBBLICI = frozenset({
-    "francetravail", "bundesanstellung", "arbetsformedlingen",
+    "francetravail", "arbetsformedlingen",
 })
 _SUFFISSO_PAGINA_AZIENDA = re.compile(
     r"\s+(?:careers?|jobs?|employment)(?:\s+(?:page|site|portal|board))+\s*$",
@@ -459,11 +478,172 @@ def misura(conn: psycopg.Connection, platform_id: str,
 
 
 def piattaforme(conn: psycopg.Connection) -> list[dict]:
-    """Le piattaforme attive col nome: il «66+» del copy si misura, non si scrive."""
+    """Le piattaforme attive col nome, senza le fonti escluse il 16/12/2026."""
     with conn.cursor() as cur:
         cur.execute("SELECT id, name FROM ats_platforms WHERE is_active "
-                    "ORDER BY id")
+                    "AND NOT (id = ANY(%s)) ORDER BY id",
+                    (sorted(PIATTAFORME_ESCLUSE_PUBBLICO),))
         return [{"slug": s, "name": n} for s, n in cur.fetchall()]
+
+
+def _fonti_plus(n: int) -> str:
+    """Conteggio fonti pubblico: arrotondato per difetto alla decina con «+»."""
+    n = int(n or 0)
+    return f"{(n // 10) * 10}+" if n >= 10 else f"{n}+"
+
+
+def _manifest_export_path() -> Path:
+    radice = Path(os.environ.get("NIVULT_EXPORT_DIR", "/opt/nivult/exports"))
+    return radice / "manifest-ultimo.json"
+
+
+def leggi_manifest_export(percorso: Path | None = None) -> dict:
+    file = percorso or _manifest_export_path()
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def sincronizza_truth_da_manifest(manifest: dict,
+                                  percorso: Path | None = None,
+                                  scrivi: bool = False) -> dict | None:
+    """Fonde truth_table.json col manifest dell'export (stessa fonte di /v1/demo/stats).
+
+    Pura in memoria di default: il cron non sporca dati/seo/truth_table.json.
+    Cosi' homepage, /ats/, llms.txt e meta/JSON-LD raccontano tutti lo stesso
+    export deduplicato: al primo export senza le tre fonti escluse i numeri
+    scendono da soli al valore reale arrotondato per difetto.
+    """
+    v = (manifest or {}).get("vetrina") or {}
+    if not v.get("offerte") or not v.get("piattaforme"):
+        return None
+    file = percorso or TRUTH_TABLE_PATH
+    truth = carica_truth_table(file)
+    if not truth:
+        return None
+    truth = json.loads(json.dumps(truth))
+    facts = truth.setdefault("facts", {})
+    data_export = manifest.get("date") or truth.get("last_updated")
+    fonti = int(v["piattaforme"])
+    offerte = int(v["offerte"])
+    aziende = v.get("aziende") or manifest.get("companies_rows")
+    paesi = v.get("paesi")
+
+    facts["ats_sources_live"] = {
+        "value": fonti,
+        "display": _fonti_plus(fonti),
+        "meaning": ("Distinct source platforms carrying live deduplicated rows in the "
+                    "daily JSONL export, excluding compliance-excluded sources; public "
+                    "copy shows the count floored to the nearest ten with '+'."),
+        "source": ("/opt/nivult/exports/manifest-ultimo.json:vetrina.piattaforme "
+                   "(written by src/nivult/ats/esporta.py) and GET /v1/demo/stats"),
+        "as_of": data_export,
+    }
+    for chiave, valore, passo in (
+            ("active_job_postings", offerte, 500),
+            ("companies_count", aziende, 1_000),
+            ("countries_count", paesi, 10)):
+        if valore:
+            n = int(valore)
+            if 0 < n < passo:
+                arrotondato = f"{n:,}+"
+            elif chiave == "companies_count":
+                arrotondato = f"{(n // 1_000) * 1_000:,}+"
+            else:
+                arrotondato = _arrotonda(n, passo)
+            facts[chiave] = {
+                "value": int(valore),
+                "rounded": arrotondato,
+                "source": (f"/opt/nivult/exports/manifest-ultimo.json (rows={offerte}) "
+                           "and GET /v1/demo/stats"),
+                "as_of": data_export,
+            }
+    for chiave, valore in (
+            ("new_postings_24h", v.get("nuove_24h")),
+            ("closed_postings_24h", v.get("chiuse_24h")),
+            ("closed_postings_total", v.get("chiuse_storico"))):
+        if valore is not None:
+            facts[chiave] = {
+                "value": int(valore),
+                "source": "/opt/nivult/exports/manifest-ultimo.json:vetrina",
+                "as_of": data_export,
+            }
+    truth["last_updated"] = max(truth.get("last_updated", data_export), data_export)
+    if scrivi and (not file.exists()
+                   or json.loads(file.read_text(encoding="utf-8")) != truth):
+        file.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+    return truth
+
+
+def _sostituisci_stats_html(testo: str, truth: dict) -> str:
+    facts = truth.get("facts") or {}
+    valori = {
+        "jobs": (facts.get("active_job_postings") or {}).get("rounded"),
+        "companies": (facts.get("companies_count") or {}).get("rounded"),
+        "countries": (facts.get("countries_count") or {}).get("rounded"),
+        "platforms": (facts.get("ats_sources_live") or {}).get("display"),
+    }
+    for chiave, valore in valori.items():
+        if not valore or valore == "0+":
+            continue
+        testo = re.sub(
+            rf'(<b\b[^>]*\bdata-stat="{chiave}"[^>]*>)[^<]*(</b>)',
+            lambda m, v=valore: m.group(1) + v + m.group(2), testo)
+        testo = re.sub(
+            rf'(<span\b[^>]*\bdata-stat="{chiave}"[^>]*>)[^<]*(</span>)',
+            lambda m, v=valore: m.group(1) + v + m.group(2), testo)
+    fonti = valori.get("platforms")
+    if fonti and fonti != "0+":
+        testo = re.sub(r"\b\d+\+ ATS platforms\b", f"{fonti} ATS platforms", testo)
+    return testo
+
+
+def blocco_llms_stats(truth: dict) -> str:
+    facts = truth.get("facts") or {}
+    job = facts.get("active_job_postings") or {}
+    az = facts.get("companies_count") or {}
+    pa = facts.get("countries_count") or {}
+    pi = facts.get("ats_sources_live") or {}
+    data = job.get("as_of", "2026-12-16")
+    return (
+        f"> Nivult is a B2B-only job postings and company intelligence platform with no "
+        f"candidate profiles. As of the {data} daily export, the index holds "
+        f"{job.get('rounded')} active job postings ({_n(job.get('value', 0))}) and "
+        f"{az.get('rounded')} company records ({_n(az.get('value', 0))}) across "
+        f"{pa.get('rounded')} countries and territories ({_n(pa.get('value', 0))}), drawn "
+        f"from {pi.get('display')} active ATS, public employment and third-party job "
+        f"portal sources ({_n(pi.get('value', 0))} sources carried live rows in that "
+        f"export; each posting carries source_type: direct, aggregator, staffing or "
+        f"public_board). The index is refreshed daily; closed reflects a source check "
+        f"after complete snapshots and a grace period, and postings active for over a "
+        f"year without confirmation are retired. API and exports are metered in credits "
+        f"(1 credit per job posting, 3 per company record, 0 on empty queries), with "
+        f"{facts.get('free_trial_credits', {}).get('value', 500)} one-time free trial "
+        f"credits and no credit card required."
+    )
+
+
+def aggiorna_homepage_e_llms(vetrina: Path, truth: dict,
+                             dry_run: bool = False) -> None:
+    home = vetrina / "index.html"
+    if home.is_file():
+        vecchio = home.read_text(encoding="utf-8")
+        nuovo = _sostituisci_stats_html(vecchio, truth)
+        if nuovo != vecchio:
+            _scrivi(home, nuovo, dry_run)
+    llms = vetrina / "llms.txt"
+    if llms.is_file():
+        vecchio = llms.read_text(encoding="utf-8")
+        nuovo = re.sub(r"^> .*$", lambda _: blocco_llms_stats(truth),
+                       vecchio, count=1, flags=re.MULTILINE)
+        fonti = _fonti_plus((truth.get("facts", {}).get("ats_sources_live") or {})
+                            .get("value", 0))
+        nuovo = re.sub(r"\b\d+\+ employer and public sources\b",
+                       f"{fonti} employer, public and third-party sources", nuovo)
+        if nuovo != vecchio:
+            _scrivi(llms, nuovo, dry_run)
 
 
 # ── dati editoriali ────────────────────────────────────────────────────────
@@ -805,11 +985,11 @@ def _faq_ats(nome: str, edit: dict, m: Misure, fonti: int, slug: str) -> list[di
                f"holds {_n(m.attive)} active {nome} postings across "
                f"{datori}. A posting counts as active only "
                f"while it appears on the employer's own board; when it "
-               f"leaves the source we mark it closed, we never let it age "
-               f"out silently.")},
+               f"leaves the source after complete snapshots we mark it closed; "
+               f"postings active for over a year without confirmation are retired.")},
         {"q": f"How do I get all {nome} jobs in one feed?",
          "a": (f"Through the Nivult index: {nome} postings arrive already "
-               f"unified with {fonti}+ employer and public sources in one schema, "
+               f"unified with {_fonti_plus(fonti)} employer, public and third-party sources in one schema, "
                f"enriched with seniority, workplace, language, skills and a "
                f"salary signal. Get a free Nivult API key and sample from "
                f"your account, or book a call for the full daily export.")},
@@ -863,7 +1043,7 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
     title = _titolo_ats(nome, m.attive)
     description = (f"{_n(m.attive)} live {nome} job postings from "
                    f"{datori}. Access the Nivult API and "
-                   f"daily dataset, refreshed across {fonti}+ ATS sources.")
+                   f"daily dataset, refreshed across {_fonti_plus(fonti)} ATS sources.")
 
     faq = _faq_ats(nome, edit, m, fonti, slug)
     ld = [{
@@ -956,9 +1136,9 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
 <section class="py-14 border-t border-slate-900/5">
   <div class="max-w-5xl mx-auto px-6">
     <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-mint-600 mb-3">The Nivult route</p>
-    <h2 class="text-3xl font-black tracking-tight">One schema across {fonti}+ sources, closures included</h2>
+    <h2 class="text-3xl font-black tracking-tight">One schema across {_fonti_plus(fonti)} sources, closures included</h2>
     <p class="mt-4 text-[16px] text-slate-600 leading-relaxed max-w-3xl">
-      Reading {html.escape(nome)} yourself buys you one source and a maintenance burden. The Nivult index already reads {html.escape(nome)} within {fonti}+ employer and public sources, every day, in one schema: seniority, workplace, language, skills and a salary signal added by our own measured models. A posting is marked closed only when it leaves the employer's page, never because it grew old.
+      Reading {html.escape(nome)} yourself buys you one source and a maintenance burden. The Nivult index already reads {html.escape(nome)} within {_fonti_plus(fonti)} employer, public and third-party sources, every day, in one schema: seniority, workplace, language, skills and a salary signal added by our own measured models. Closed reflects a source check after complete snapshots; postings active for over a year without confirmation are retired.
     </p>
     <div class="mt-7 flex flex-wrap gap-3.5">
       <a href="/#query-widget" class="rounded-xl border border-brand-500/30 bg-brand-50 px-6 py-3 font-bold text-brand-600 hover:bg-brand-100 transition">Try live query on Nivult →</a>
@@ -1083,7 +1263,7 @@ def pagina_ats(plat: dict, m: Misure, edit: dict,
   <div class="max-w-5xl mx-auto px-6">
     <h2 class="text-2xl font-black tracking-tight">We also read</h2>
     <div class="mt-5 flex flex-wrap gap-2.5">{link_altri}
-      <a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600 hover:bg-brand-100 transition">All {fonti}+ sources →</a>
+      <a href="/ats/" class="rounded-xl border border-brand-500/30 bg-brand-50 px-4 py-2.5 text-[13.5px] font-bold text-brand-600 hover:bg-brand-100 transition">All {_fonti_plus(fonti)} sources →</a>
     </div>
   </div>
 </section>
@@ -1111,10 +1291,10 @@ def pagina_hub_ats(pubblicate: list[dict], fonti: int, totale_reale: int) -> str
     # 11/10/2026: il numero in testa e' l'indice INTERO, non la somma delle
     # pagine pubblicate — 2,5M contro 4,03M reali, segnalato da Giuseppe.
     # Le piattaforme senza pagina esistono lo stesso, e si dicono.
-    title = (f"ATS Jobs API & Coverage: {fonti}+ Sources, "
+    title = (f"ATS Jobs API & Coverage: {_fonti_plus(fonti)} Sources, "
              f"{_arrotonda(totale_reale)} Live Postings | Nivult")
-    description = (f"Access {_n(totale_reale)} live postings across {fonti}+ "
-                   f"employer and public sources through one API and dataset. "
+    description = (f"Access {_n(totale_reale)} live postings across {_fonti_plus(fonti)} "
+                   f"employer, public and third-party sources through one API and dataset. "
                    f"Explore dedicated coverage pages for {len(pubblicate)} "
                    f"major sources, with exact counts and real sample rows.")
     ld = [{
@@ -1158,7 +1338,7 @@ def pagina_hub_ats(pubblicate: list[dict], fonti: int, totale_reale: int) -> str
       ATS Jobs API &amp; Coverage, <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">measured live</span>
     </h1>
     <p class="mt-5 text-lg text-slate-600 max-w-2xl leading-relaxed">
-      {_n(totale_reale)} active postings across {fonti}+ employer and public sources in the Nivult index. The {len(pubblicate)} major sources below have dedicated detail pages; every source is available through the same API and daily dataset.
+      {_n(totale_reale)} active postings across {_fonti_plus(fonti)} employer, public and third-party sources in the Nivult index. The {len(pubblicate)} major sources below have dedicated detail pages; every source is available through the same API and daily dataset.
     </p>
   </div>
 </header>
@@ -1215,7 +1395,7 @@ def pagina_jobboard(edit: dict, altri: list[dict], fonti: int) -> str:
     title = f"{nome} job backfill: real employer postings, daily | Nivult"
     description = (f"Backfill your {nome} board with verified employer job "
                    f"postings: refreshed daily, closures included, one "
-                   f"schema across {fonti}+ ATS sources. Free sample export.")
+                   f"schema across {_fonti_plus(fonti)} ATS sources. Free sample export.")
 
     faq = _faq_jobboard(nome, edit)
     ld = [
@@ -1758,7 +1938,31 @@ def pulisci_orfani_ats(vetrina: Path, pubblicati: list[dict],
     return rimossi
 
 
-def _rinfresca_ats_statico(testo: str) -> str:
+def _aggiorna_copy_ats(testo: str, fonti: int | None = None) -> str:
+    for slug in sorted(SLUG_PUBBLICI_ESCLUSI):
+        testo = re.sub(rf'<a href="/ats/{re.escape(slug)}/"[^>]*>.*?</a>',
+                       "", testo, flags=re.DOTALL)
+    testo = testo.replace(
+        "A posting is marked closed only when it leaves the employer's page, "
+        "never because it grew old.",
+        "Closed reflects a source check after complete snapshots; postings "
+        "active for over a year without confirmation are retired.")
+    testo = testo.replace(
+        "when it leaves the source we mark it closed, we never let it age out silently.",
+        "when it leaves the source after complete snapshots we mark it closed; "
+        "postings active for over a year without confirmation are retired.")
+    if fonti:
+        plus = _fonti_plus(fonti)
+        testo = re.sub(r"\b\d+\+ ATS sources\b", f"{plus} ATS sources", testo)
+        testo = re.sub(r"\b\d+\+ employer and public sources\b",
+                       f"{plus} employer, public and third-party sources", testo)
+        testo = re.sub(r"\b\d+\+ sources\b", f"{plus} sources", testo)
+        testo = re.sub(r"\b\d+\+ Sources\b", f"{plus} Sources", testo)
+    return testo
+
+
+def _rinfresca_ats_statico(testo: str, fonti: int | None = None) -> str:
+    testo = _aggiorna_copy_ats(testo, fonti)
     titolo = _accorcia_titolo_ats(html.unescape(
         re.search(r"<title>(.*?)</title>", testo, re.DOTALL).group(1)))
     testo = re.sub(r"<title>.*?</title>",
@@ -1799,6 +2003,14 @@ def _rinfresca_ats_statico(testo: str) -> str:
     if not blocco:
         raise ValueError("JSON-LD ATS non trovato")
     data = json.loads(blocco.group(1))
+    for node in data.get("@graph", []):
+        items = (node.get("mainEntity") or {}).get("itemListElement") \
+            if isinstance(node.get("mainEntity"), dict) else None
+        if node.get("@type") == "CollectionPage" and isinstance(items, list):
+            kept = [el for el in items if not any(
+                f"/ats/{s}/" in str(el.get("url", "")) for s in SLUG_PUBBLICI_ESCLUSI)]
+            node["mainEntity"]["itemListElement"] = kept
+            node["mainEntity"]["numberOfItems"] = len(kept)
     dataset = next((x for x in data["@graph"] if x.get("@type") == "Dataset"), None)
     if dataset is not None:
         dataset["isPartOf"] = {
@@ -1810,13 +2022,14 @@ def _rinfresca_ats_statico(testo: str) -> str:
     return testo[:blocco.start()] + nuovo + testo[blocco.end():]
 
 
-def rinfresca_ats_statici(vetrina: Path, dry_run: bool = False) -> int:
+def rinfresca_ats_statici(vetrina: Path, dry_run: bool = False,
+                          fonti: int | None = None) -> int:
     aggiornati = 0
     files = sorted((vetrina / "ats").glob("*/index.html"))
     files.append(vetrina / "ats" / "index.html")
     for file in files:
         vecchio = file.read_text(encoding="utf-8")
-        nuovo = _rinfresca_ats_statico(vecchio)
+        nuovo = _rinfresca_ats_statico(vecchio, fonti=fonti)
         if nuovo != vecchio:
             aggiornati += 1
             _scrivi(file, nuovo, dry_run)
@@ -1857,59 +2070,85 @@ def genera_sitemap_editoriali(vetrina: Path, voci_jb: list[dict],
         max((lm for _, lm in sito if lm), default=None), dry_run)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(
-        prog="python -m nivult.ats.pagine_seo",
-        description="Genera le pagine SEO della vetrina con dati live oppure offline.")
-    ap.add_argument("--min-attive", type=int, default=500,
-                    help="soglia minima di offerte attive per pubblicare una pagina ATS")
-    ap.add_argument("--vetrina", type=Path, default=RADICE / "vetrina",
-                    help="cartella della vetrina (default: vetrina/ del repo)")
-    ap.add_argument("--dati", type=Path, default=RADICE / "dati" / "seo",
-                    help="cartella dei file editoriali (default: dati/seo/)")
-    ap.add_argument("--solo", metavar="SLUG",
-                    help="genera solo questa piattaforma ATS (debug, niente pulizia orfani)")
-    ap.add_argument("--offline", action="store_true",
-                    help="nessun DB: rigenera editoriali e conserva i dati ATS committati")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="stampa il riepilogo senza scrivere file")
-    args = ap.parse_args()
-    if args.offline and args.solo:
-        ap.error("--offline e --solo sono incompatibili")
+def _semina_vetrina(base: Path, target: Path, staging: Path, *,
+                    preserva_generate: bool) -> None:
+    if base.resolve() == target.resolve() or staging.resolve().is_relative_to(base.resolve()):
+        raise ValueError("--vetrina deve essere fuori da --vetrina-base (che resta in sola lettura)")
+    if preserva_generate and (target / "ats").is_dir():
+        shutil.copytree(target, staging, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(*_IGNORE_STAGING))
+        ignore = shutil.ignore_patterns(
+            *_IGNORE_STAGING, "ats", "job-board", "solutions", "sitemap*.xml")
+    elif preserva_generate:
+        ignore = shutil.ignore_patterns(*_IGNORE_STAGING)
+    else:
+        ignore = shutil.ignore_patterns(
+            *_IGNORE_STAGING, "ats", "job-board", "solutions", "sitemap*.xml")
+    shutil.copytree(base, staging, dirs_exist_ok=True, ignore=ignore)
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+def _scambia_vetrina(staging: Path, target: Path) -> None:
+    vecchia = target.with_name(f".{target.name}.old-{os.getpid()}")
+    if vecchia.exists():
+        shutil.rmtree(vecchia)
+    spostata = False
+    if target.exists():
+        os.replace(target, vecchia)
+        spostata = True
+    try:
+        os.replace(staging, target)
+    except BaseException:
+        if spostata and not target.exists():
+            os.replace(vecchia, target)
+        raise
+    if spostata:
+        shutil.rmtree(vecchia, ignore_errors=True)
+
+
+def _genera(args, target: Path) -> int:
     editoriali_jb = carica_editoriali(args.dati, "jobboards.json")
     soluzioni = carica_editoriali(args.dati, "solutions.json")
 
+    manifest = leggi_manifest_export()
     if args.offline:
         config_jb = json.loads((args.dati / "jobboards.json").read_text(encoding="utf-8"))
-        truth = carica_truth_table(args.dati / "truth_table.json")
+        truth_path = args.dati / "truth_table.json"
+        truth = (sincronizza_truth_da_manifest(manifest, truth_path)
+                 or carica_truth_table(truth_path))
         fonti_truth = ((truth.get("facts") or {}).get("ats_sources_live") or {}).get("value")
-        genera_editoriali(args.vetrina, editoriali_jb, soluzioni,
-                          int(fonti_truth or config_jb["source_count"]), args.dry_run)
-        aggiornati = rinfresca_ats_statici(args.vetrina, args.dry_run)
-        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
-                                  _lastmod_ats_esistente(args.vetrina), args.dry_run)
+        fonti_effettive = int(fonti_truth or config_jb["source_count"])
+        genera_editoriali(target, editoriali_jb, soluzioni,
+                          fonti_effettive, args.dry_run)
+        aggiornati = rinfresca_ats_statici(target, args.dry_run,
+                                           fonti=fonti_effettive)
+        aggiorna_homepage_e_llms(target, truth, args.dry_run)
+        genera_sitemap_editoriali(target, list(editoriali_jb.values()),
+                                  _lastmod_ats_esistente(target), args.dry_run)
         print(f"\n{'DRY-RUN: ' if args.dry_run else ''}offline — "
               f"{len(editoriali_jb)} job board, {len(soluzioni)} soluzioni, "
               f"{aggiornati} wrapper ATS aggiornati; dati ATS invariati")
         return 0
 
     editoriali_ats = carica_editoriali(args.dati, "ats.json")
+    truth = (sincronizza_truth_da_manifest(manifest, args.dati / "truth_table.json")
+             or carica_truth_table(args.dati / "truth_table.json"))
     try:
         fill_rates = fill_rate_export()
     except Exception as e:  # noqa: BLE001
         log.warning("export fill rate non disponibile (%s): fallback Postgres", e)
         fill_rates = {}
 
+    vetrina_manifest = manifest.get("vetrina") or {}
     conn = psycopg.connect(ats_database_url())
     try:
         tutte = piattaforme(conn)
-        fonti = len(tutte)
-        totale_reale, ultimo_globale = conn.execute(f"""
+        fonti = int(vetrina_manifest.get("piattaforme") or len(tutte))
+        totale_db, ultimo_globale = conn.execute(f"""
             SELECT count(*), max(COALESCE(j.content_updated_at, j.fetched_at))
               FROM ats_jobs j WHERE {_DOVE_ATTIVE}
-        """).fetchone()
+              AND NOT (j.platform_id = ANY(%s))
+        """, (sorted(PIATTAFORME_ESCLUSE_PUBBLICO),)).fetchone()
+        totale_reale = int(vetrina_manifest.get("offerte") or totale_db)
         pubblicate: list[dict] = []
         saltate: list[tuple[str, str]] = []
         for plat in tutte:
@@ -1940,28 +2179,39 @@ def main() -> int:
         altri = [pubblicate[(i + 1 + k) % len(pubblicate)]
                  for k in range(min(8, len(pubblicate) - 1))] \
             if len(pubblicate) > 1 else []
-        _scrivi(args.vetrina / "ats" / p.get("public_slug", p["slug"]) / "index.html",
+        _scrivi(target / "ats" / p.get("public_slug", p["slug"]) / "index.html",
                 pagina_ats(p, p["misure"], p["editoriale"], altri, fonti), args.dry_run)
 
     if not args.solo:
-        _scrivi(args.vetrina / "ats" / "index.html",
+        _scrivi(target / "ats" / "index.html",
                 pagina_hub_ats(pubblicate, fonti, totale_reale), args.dry_run)
-        rimossi = pulisci_orfani_ats(args.vetrina, pubblicate, args.dry_run)
+        rimossi = pulisci_orfani_ats(target, pubblicate, args.dry_run)
         for slug in rimossi:
             log.info("rimosso ATS orfano: %s", slug)
-        genera_editoriali(args.vetrina, editoriali_jb, soluzioni, fonti, args.dry_run)
+        genera_editoriali(target, editoriali_jb, soluzioni, fonti, args.dry_run)
+        aggiorna_homepage_e_llms(target, truth, args.dry_run)
         urls_ats = [(f"{SITO}/ats/", lastmod_dati)]
         for p in pubblicate:
             m = p["misure"]
             urls_ats.append((f"{SITO}/ats/{p.get('public_slug', p['slug'])}/",
                              m.ultimo.date().isoformat() if m.ultimo else None))
-        _scrivi(args.vetrina / "sitemap-ats.xml", sitemap_urlset(urls_ats), args.dry_run)
-        genera_sitemap_editoriali(args.vetrina, list(editoriali_jb.values()),
+        _scrivi(target / "sitemap-ats.xml", sitemap_urlset(urls_ats), args.dry_run)
+        genera_sitemap_editoriali(target, list(editoriali_jb.values()),
                                   lastmod_dati, args.dry_run)
-        robots = args.vetrina / "robots.txt"
+        robots = target / "robots.txt"
         if not robots.exists():
             _scrivi(robots, "User-agent: *\nAllow: /\n\n"
                     f"Sitemap: {SITO}/sitemap.xml\n", args.dry_run)
+
+    if not args.dry_run and not args.solo:
+        adesso = datetime.now(UTC)
+        (target / _GENERAZIONE_FILE).write_text(json.dumps({
+            "date": adesso.date().isoformat(),
+            "generated_at": adesso.isoformat(),
+            "ats_pages": len(pubblicate),
+            "job_boards": len(editoriali_jb),
+            "solutions": len(soluzioni),
+        }, indent=1) + "\n", encoding="utf-8")
 
     print(f"\n{'DRY-RUN: ' if args.dry_run else ''}pagine SEO — "
           f"{len(pubblicate)} ATS pubblicate, {len(editoriali_jb)} job board, "
@@ -1971,6 +2221,71 @@ def main() -> int:
               f"{_n(p['misure'].aziende)} aziende")
     for slug, motivo in saltate:
         print(f"  ✗ {slug}: {motivo}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="python -m nivult.ats.pagine_seo",
+        description="Genera le pagine SEO fuori dal repo con dati live oppure offline.")
+    ap.add_argument("--min-attive", type=int, default=500,
+                    help="soglia minima di offerte attive per pubblicare una pagina ATS")
+    ap.add_argument("--vetrina", type=Path, default=VETRINA_SEO_DEFAULT,
+                    help="cartella di output (default: /mnt/HC_Volume_106941692/vetrina-seo "
+                         "o NIVULT_VETRINA_SEO_DIR)")
+    ap.add_argument("--vetrina-base", type=Path, default=RADICE / "vetrina",
+                    help="vetrina statica di base in sola lettura (default: vetrina/ del repo)")
+    ap.add_argument("--dati", type=Path, default=RADICE / "dati" / "seo",
+                    help="cartella dei file editoriali (default: dati/seo/)")
+    ap.add_argument("--solo", metavar="SLUG",
+                    help="genera solo questa piattaforma ATS (debug, niente pulizia orfani)")
+    ap.add_argument("--solo-stats", action="store_true",
+                    help="aggiorna solo index.html e llms.txt in --vetrina dal manifest export")
+    ap.add_argument("--offline", action="store_true",
+                    help="nessun DB: rigenera editoriali e conserva i dati ATS esistenti")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="stampa il riepilogo senza scrivere file")
+    args = ap.parse_args(argv)
+    if args.offline and args.solo:
+        ap.error("--offline e --solo sono incompatibili")
+    if args.solo_stats and (args.offline or args.solo):
+        ap.error("--solo-stats non si combina con --offline o --solo")
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.solo_stats:
+        manifest = leggi_manifest_export()
+        truth = (sincronizza_truth_da_manifest(manifest, args.dati / "truth_table.json")
+                 or carica_truth_table(args.dati / "truth_table.json"))
+        if not truth:
+            log.error("truth_table.json mancante in %s", args.dati)
+            return 1
+        aggiorna_homepage_e_llms(args.vetrina, truth, args.dry_run)
+        return 0
+
+    if args.dry_run:
+        return _genera(args, args.vetrina)
+
+    target = args.vetrina.resolve()
+    base = args.vetrina_base.resolve()
+    if target == base or target.is_relative_to(base):
+        log.error("--vetrina (%s) deve stare fuori da --vetrina-base (%s), che resta intatta",
+                  target, base)
+        return 2
+    if not base.is_dir():
+        log.error("--vetrina-base %s non esiste", base)
+        return 2
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.build-", dir=target.parent))
+    try:
+        _semina_vetrina(base, target, staging,
+                        preserva_generate=bool(args.offline or args.solo))
+        rc = _genera(args, staging)
+        if rc != 0:
+            return rc
+        _scambia_vetrina(staging, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    print(f"vetrina SEO aggiornata in {target} (base statica invariata: {base})")
     return 0
 
 

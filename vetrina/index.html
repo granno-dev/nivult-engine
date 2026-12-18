@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nivult | Hiring and company data you can audit</title>
-<meta name="description" content="B2B SaaS for enterprise workforce and company data: 77+ ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
+<meta name="description" content="B2B SaaS for enterprise workforce and company data: 60+ ATS platforms, public portals and job aggregators, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
 <link rel="canonical" href="https://nivult.com/">
 <link rel="icon" href="/brand/nivult-n.svg" type="image/svg+xml">
 <meta property="og:title" content="Nivult | Hiring and company data you can audit">
-<meta property="og:description" content="B2B SaaS for enterprise workforce and company data: 77+ ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
+<meta property="og:description" content="B2B SaaS for enterprise workforce and company data: 60+ ATS platforms, public portals and job aggregators, official registry enrichment, and daily delivery via REST API, delta feed or JSONL.">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Nivult | Hiring and company data you can audit">
-<meta name="twitter:description" content="Job postings and company records from 77+ ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
+<meta name="twitter:description" content="Job postings and company records from 60+ ATS platforms, public portals and job aggregators, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -28,7 +28,7 @@
         "width": 1000,
         "height": 820
       },
-      "description": "B2B job postings and company data infrastructure: 77+ ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
+      "description": "B2B job postings and company data infrastructure: 60+ ATS platforms, public portals and job aggregators, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
       "email": "hello@nivult.com"
     },
     {
@@ -36,7 +36,7 @@
       "@id": "https://nivult.com/#website",
       "name": "Nivult",
       "url": "https://nivult.com/",
-      "description": "B2B job postings and company data infrastructure: 77+ ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
+      "description": "B2B job postings and company data infrastructure: 60+ ATS platforms, public portals and job aggregators, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
       "publisher": {
         "@id": "https://nivult.com/#organization"
       },
@@ -47,7 +47,7 @@
       "@id": "https://nivult.com/#webpage",
       "name": "Nivult | Hiring and company data you can audit",
       "url": "https://nivult.com/",
-      "description": "B2B job postings and company data infrastructure: 77+ ATS platforms and public portals, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
+      "description": "B2B job postings and company data infrastructure: 60+ ATS platforms, public portals and job aggregators, official registry enrichment, and daily delivery via REST API, delta feed or JSONL. No candidate profiles.",
       "isPartOf": {
         "@id": "https://nivult.com/#website"
       },
@@ -140,7 +140,7 @@
           "name": "How fresh is the data, and what does closed mean?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The index is rebuilt every morning from employer career systems and public employment portals. Closed means the posting was no longer available when Nivult checked the source; it does not necessarily mean the role was filled."
+            "text": "The index is rebuilt every morning from employer career systems, public employment portals and third-party job portals. Closed reflects a source check: the posting was no longer available when Nivult checked the source, or had been active for over a year without confirmation. It does not necessarily mean the role was filled."
           }
         },
         {
@@ -164,7 +164,7 @@
           "name": "How do you handle data sourcing and GDPR?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Nivult collects business data from employer career systems, public employment portals, official registries and licensed third-party providers. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text. Sources and provenance for selected fields are documented, and a DPA is available on request."
+            "text": "Nivult collects business data from employer career systems, public employment portals, third-party job portals and aggregators, official registries and licensed providers. Every posting carries source_type (direct, aggregator, staffing or public_board) so you can keep only direct sources. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text."
           }
         }
       ]
@@ -450,13 +450,13 @@ body.menu-open #pill-booking { visibility: hidden; }
     <div>
       <span class="inline-flex items-center gap-2.5 rounded-full border border-slate-900/10 bg-white/70 backdrop-blur px-4 py-1.5 text-[12px] sm:text-[13px] font-semibold text-slate-600 shadow-sm">
         <span class="live-dot h-2 w-2 shrink-0 rounded-full bg-mint-500"></span>
-        Live index · <b class="text-mint-600" data-stat="offerte">6.4M+</b>&nbsp;active job postings
+        Live index · <b class="text-mint-600" data-stat="jobs">5.8M+</b>&nbsp;active job postings
       </span>
       <h1 class="hero-title mt-7 text-5xl lg:text-[3.7rem] font-extrabold leading-[1.03] tracking-tight">
         Hiring and company data <span class="bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500 bg-clip-text text-transparent">you can audit.</span>
       </h1>
       <p class="hero-subtitle mt-6 text-[15px] text-slate-600 max-w-xl leading-7">
-        Job postings and company records from 77+ ATS platforms and public portals, enriched with official business registries. Updated daily via REST API, delta feed, or JSONL.
+        Job postings and company records from 60+ ATS platforms, public portals and job aggregators, enriched with official registries. Updated daily via API or JSONL.
       </p>
       <p class="mt-3 text-[12px] font-bold uppercase tracking-[0.12em] text-brand-600">B2B SaaS · Enterprise workforce &amp; company data · REST API infrastructure</p>
       <div class="hero-actions mt-8 flex flex-wrap gap-3">
@@ -545,7 +545,7 @@ body.menu-open #pill-booking { visibility: hidden; }
 
 <!-- ══ ATS marquee: real local logos, slow ══ -->
 <section class="border-y border-slate-900/5 bg-white/60 py-9 overflow-hidden">
-  <p class="px-5 text-center text-[12px] font-bold uppercase tracking-[0.14em] text-slate-500 mb-7">Collected from <span data-stat="piattaforme">77+</span> source platforms, including ATS and public employment sources · <a href="/ats/" class="normal-case tracking-normal text-brand-600 hover:text-brand-700 transition">Browse ATS coverage →</a></p>
+  <p class="px-5 text-center text-[12px] font-bold uppercase tracking-[0.14em] text-slate-500 mb-7">Collected from <span data-stat="platforms">60+</span> source platforms, including ATS, public employment and third-party job portals · <a href="/ats/" class="normal-case tracking-normal text-brand-600 hover:text-brand-700 transition">Browse ATS coverage →</a></p>
   <div class="marquee-shell relative">
     <div class="pointer-events-none absolute inset-y-0 left-0 w-28 bg-gradient-to-r from-paper to-transparent z-10"></div>
     <div class="pointer-events-none absolute inset-y-0 right-0 w-28 bg-gradient-to-l from-paper to-transparent z-10"></div>
@@ -561,26 +561,26 @@ body.menu-open #pill-booking { visibility: hidden; }
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-brand-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-500 via-violet-500 to-mint-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-500 to-violet-500 text-white text-lg shadow-lg shadow-brand-500/25">◈</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-violet-500 bg-clip-text text-transparent tabular-nums" data-stat="offerte">6.4M+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-violet-500 bg-clip-text text-transparent tabular-nums" data-stat="jobs">5.8M+</b>
         <span class="mt-1.5 block text-sm text-slate-500">active job postings</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-mint-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-mint-500 via-brand-500 to-violet-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-mint-500 to-brand-500 text-white text-lg shadow-lg shadow-mint-500/25">⬢</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-mint-600 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="aziende">74,000+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-mint-600 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="companies">73,000+</b>
         <span class="mt-1.5 block text-sm text-slate-500">companies hiring now</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-violet-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-500 via-brand-500 to-mint-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-violet-500 to-brand-400 text-white text-lg shadow-lg shadow-violet-500/25">◎</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-violet-500 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="paesi">240+</b>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-violet-500 to-brand-500 bg-clip-text text-transparent tabular-nums" data-stat="countries">240+</b>
         <span class="mt-1.5 block text-sm text-slate-500">countries and territories</span>
       </div>
       <div class="group lift relative overflow-hidden rounded-2xl border border-slate-900/5 bg-white p-5 sm:p-7 shadow-sm transition hover:shadow-xl hover:shadow-brand-500/10">
         <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-400 via-mint-500 to-violet-500"></div>
         <div class="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-400 to-mint-500 text-white text-lg shadow-lg shadow-brand-400/25">↗</div>
-        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-mint-600 bg-clip-text text-transparent tabular-nums" data-stat="piattaforme">77+</b>
-        <span class="mt-1.5 block text-sm text-slate-500">ATS &amp; public sources</span>
+        <b class="stat-num block text-4xl font-black tracking-tight bg-gradient-to-r from-brand-500 to-mint-600 bg-clip-text text-transparent tabular-nums" data-stat="platforms">60+</b>
+        <span class="mt-1.5 block text-sm text-slate-500">ATS, public &amp; job board sources</span>
       </div>
     </div>
   </div>
@@ -602,8 +602,8 @@ body.menu-open #pill-booking { visibility: hidden; }
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-mint-500/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-mint-500 to-mint-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-mint-500/25">◎</div>
-        <h3 class="mt-5 text-lg font-bold">Direct ATS &amp; public portals</h3>
-        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Job postings come from employer career systems and public employment portals. Company records also use official registries and licensed third-party sources. Closed status reflects a source check, not age alone.</p>
+        <h3 class="mt-5 text-lg font-bold">ATS, public portals &amp; job aggregators</h3>
+        <p class="mt-2 text-[15px] text-slate-600 leading-relaxed">Postings come from employer career systems, public employment portals and third-party job portals or aggregators. Every posting carries <code class="text-brand-600 font-semibold">source_type</code> (<code>direct</code>, <code>aggregator</code>, <code>staffing</code> or <code>public_board</code>) so you can filter direct sources only. Closed reflects a source check; postings active for over a year without confirmation are retired.</p>
       </div>
       <div class="reveal lift rounded-2xl border border-slate-900/5 bg-white p-8 hover:border-violet-400/40 hover:shadow-xl">
         <div class="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-violet-400 grid place-items-center text-xl font-black text-white shadow-lg shadow-violet-500/25">◈</div>
@@ -1133,7 +1133,7 @@ body.menu-open #pill-booking { visibility: hidden; }
       </article>
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
         <h3><button id="faq-trigger-3" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-3"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">03</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How fresh is the data, and what does closed mean?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
-        <div id="faq-panel-3" class="faq-panel" role="region" aria-labelledby="faq-trigger-3"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">The index is rebuilt every morning from employer career systems and public employment portals. Closed means the posting was no longer available when Nivult checked the source; it does not necessarily mean the role was filled.</p></div></div></div>
+        <div id="faq-panel-3" class="faq-panel" role="region" aria-labelledby="faq-trigger-3"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">The index is rebuilt every morning from employer career systems, public employment portals and third-party job portals. Closed reflects a source check: the posting was no longer available when Nivult checked the source, or had been active for over a year without confirmation. It does not necessarily mean the role was filled.</p></div></div></div>
       </article>
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
         <h3><button id="faq-trigger-4" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-4"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">04</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do credits and billing work?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
@@ -1145,7 +1145,7 @@ body.menu-open #pill-booking { visibility: hidden; }
       </article>
       <article class="faq-item overflow-hidden rounded-2xl border border-slate-900/10 bg-white transition-all duration-300">
         <h3><button id="faq-trigger-6" type="button" class="faq-trigger flex w-full items-center gap-4 px-5 py-5 text-left sm:px-6" aria-expanded="false" aria-controls="faq-panel-6"><span class="shrink-0 font-mono text-[11px] font-semibold text-slate-400">06</span><span class="faq-question flex-1 text-[15px] font-bold tracking-tight sm:text-base">How do you handle data sourcing and GDPR?</span><span class="faq-icon grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-medium text-slate-500" aria-hidden="true">+</span></button></h3>
-        <div id="faq-panel-6" class="faq-panel" role="region" aria-labelledby="faq-trigger-6"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Nivult collects business data from employer career systems, public employment portals, official registries and licensed third-party providers. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text. Sources and provenance for selected fields are documented, and a DPA is available on request.</p><a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="mt-4 inline-flex min-h-11 items-center text-[13px] font-bold text-brand-600">Request the DPA →</a></div></div></div>
+        <div id="faq-panel-6" class="faq-panel" role="region" aria-labelledby="faq-trigger-6"><div><div class="px-5 pb-6 sm:px-6"><p class="faq-answer text-[14.5px] text-slate-600 leading-relaxed">Nivult collects business data from employer career systems, public employment portals, third-party job portals and aggregators, official registries and licensed providers. Every posting carries source_type (direct, aggregator, staffing or public_board) so you can keep only direct sources. API responses and exports exclude candidate profiles and dedicated personal-contact fields; job descriptions retain the employer's published text.</p><a href="mailto:hello@nivult.com?subject=Data%20processing%20agreement" class="mt-4 inline-flex min-h-11 items-center text-[13px] font-bold text-brand-600">Request the DPA →</a></div></div></div>
       </article>
     </div>
   </div>
@@ -1161,7 +1161,7 @@ body.menu-open #pill-booking { visibility: hidden; }
       <div class="relative">
         <span class="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-white/5 backdrop-blur px-4 py-1.5 text-[13px] font-semibold text-slate-300">
           <span class="live-dot h-2 w-2 rounded-full bg-mint-400"></span>
-          <span><b class="text-mint-400 tabular-nums">6.4M+</b> active job postings</span>
+          <span><b class="text-mint-400 tabular-nums" data-stat="jobs">5.8M+</b> active job postings</span>
         </span>
         <h2 class="mt-6 text-4xl sm:text-5xl font-extrabold tracking-tight text-white">Test Nivult on your own queries.</h2>
         <p class="mt-5 text-lg text-slate-400 max-w-xl mx-auto leading-relaxed">Download 500 real records without an account, or get a free 500-credit API key and run your first query in minutes.</p>
@@ -1173,7 +1173,7 @@ body.menu-open #pill-booking { visibility: hidden; }
         <div class="mt-7 flex flex-wrap justify-center gap-x-6 gap-y-2 text-[13px] text-slate-400">
           <span><span class="text-mint-400 font-bold mr-1.5">✓</span>No credit card</span>
           <span><span class="text-mint-400 font-bold mr-1.5">✓</span>No automatic renewal</span>
-          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>Answers within one business day</span>
+          <span><span class="text-mint-400 font-bold mr-1.5">✓</span>We aim to reply within two business days</span>
         </div>
       </div>
     </div>
@@ -1364,8 +1364,8 @@ function techTags(technologies){
   const overflow=all.length>2?`<span class="rounded-md bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-400" data-tech-overflow title="${escDemo(all.slice(2).join(', '))}">+${all.length-2}</span>`:'';
   return visible+overflow;
 }
-const ATS_LOGOS=new Set(['arbetsformedlingen','ashby','bamboohr','breezy','bundesanstellung','catsone','francetravail','greenhouse','icims','jazzhr','lever','oracle','phenom','pinpoint','recruitee','smartrecruiters','successfactors','teamtailor','workable','workday','zohorecruit']);
-const ATS_NAMES={smartrecruiters:'SmartRecruiters',zohorecruit:'Zoho Recruit',successfactors:'SuccessFactors',francetravail:'France Travail',bundesanstellung:'Bundesagentur'};
+const ATS_LOGOS=new Set(['arbetsformedlingen','ashby','bamboohr','breezy','catsone','francetravail','greenhouse','icims','jazzhr','lever','oracle','phenom','pinpoint','recruitee','smartrecruiters','successfactors','teamtailor','workable','workday','zohorecruit']);
+const ATS_NAMES={smartrecruiters:'SmartRecruiters',zohorecruit:'Zoho Recruit',successfactors:'SuccessFactors',francetravail:'France Travail'};
 function atsBadge(ats,sourceType){
   if(!ats&&!sourceType)return '';
   const slug=String(ats||'').toLowerCase(),logo=ATS_LOGOS.has(slug)?`<img src="/loghi-ats/${slug}.png" alt="" width="12" height="12" loading="lazy" data-ats-logo>`:'';
@@ -1680,33 +1680,58 @@ function righeCoverageLive(data,nomi){
       Number.isFinite(number)&&number>=0&&number<=100?[[field,number]]:[];
   });
 }
+async function leggiJson(risposta){
+  if(!risposta||!risposta.ok)return null;
+  try{return await risposta.json();}catch(error){return null;}
+}
 async function aggiornaCoverageLive(){
-  try{
-    const[coverageResponse,statsResponse]=await Promise.all([
-      fetch('https://api.nivult.com/v1/coverage',{headers:{Accept:'application/json'}}),
-      fetch(`${API_DEMO}/stats`,{headers:{Accept:'application/json'}}),
-    ]);
-    if(!coverageResponse.ok||!statsResponse.ok)throw new Error('coverage unavailable');
-    const[coverage,stats]=await Promise.all([coverageResponse.json(),statsResponse.json()]);
-    const jobs=righeCoverageLive(coverage,NOMI_COP);
-    const companies=righeCoverageLive(coverage?.aziende,NOMI_COP_AZ);
-    if(!jobs.length||!companies.length||!stats||typeof stats!=='object')throw new Error('coverage invalid');
-    disegnaCopertura(jobs,tb,NOMI_COP);
-    disegnaCopertura(companies,tbAz,NOMI_COP_AZ);
-    if(/^\d{4}-\d{2}-\d{2}$/.test(stats.export_date||'')){
-      document.getElementById('coverage-meta').textContent=`Snapshot ${stats.export_date} · percentages show non-empty fields in company and job posting records.`;
+  const[coverage,statsRaw]=await Promise.all([
+    fetch('https://api.nivult.com/v1/coverage',{headers:{Accept:'application/json'}}).then(leggiJson,()=>null),
+    fetch(`${API_DEMO}/stats`,{headers:{Accept:'application/json'}}).then(leggiJson,()=>null),
+  ]);
+  const stats=statsRaw&&typeof statsRaw==='object'&&!Array.isArray(statsRaw)?statsRaw:null;
+  const jobsLive=righeCoverageLive(coverage,NOMI_COP);
+  const companiesLive=righeCoverageLive(coverage?.companies,NOMI_COP_AZ);
+  const jobs=jobsLive.length?jobsLive:righeCoverageLive(stats?.coverage,NOMI_COP);
+  const companies=companiesLive.length?companiesLive:righeCoverageLive(stats?.company_coverage,NOMI_COP_AZ);
+  if(jobs.length)disegnaCopertura(jobs,tb,NOMI_COP);
+  if(companies.length)disegnaCopertura(companies,tbAz,NOMI_COP_AZ);
+  if(!stats)return;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(stats.export_date||'')){
+    document.getElementById('coverage-meta').textContent=`Snapshot ${stats.export_date} · percentages show non-empty fields in company and job posting records.`;
+  }
+  const floorRound=(n,step)=>{
+    if(!Number.isSafeInteger(n)||n<=0)return null;
+    if(n>=1e6){const v=Math.floor(n/1e5)*1e5/1e6;return String(parseFloat(v.toFixed(1)))+'M+';}
+    if(n>=1e4)return Math.floor(n/1000)+'K+';
+    if(n<step)return n.toLocaleString('en-US')+'+';
+    const rounded=Math.floor(n/step)*step;
+    return rounded>0?rounded.toLocaleString('en-US')+'+':null;
+  };
+  const floorCompanies=n=>{
+    if(!Number.isSafeInteger(n)||n<=0)return null;
+    if(n<1000)return n.toLocaleString('en-US')+'+';
+    return Math.floor(n/1000).toLocaleString('en-US')+',000+';
+  };
+  for(const[key,text]of[
+    ['jobs',floorRound(stats.jobs,1000)],
+    ['companies',floorCompanies(stats.companies)],
+    ['countries',floorRound(stats.countries,10)],
+    ['platforms',floorRound(stats.platforms,10)],
+  ]){
+    if(!text||text==='0+')continue;
+    document.querySelectorAll(`[data-stat="${key}"]`).forEach(el=>{el.textContent=text;});
+  }
+  for(const[id,key,label]of[
+    ['coverage-company-count','companies_rows','company records'],
+    ['coverage-job-count','jobs_rows','job postings'],
+  ]){
+    const count=stats[key];
+    if(Number.isSafeInteger(count)&&count>0){
+      document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
     }
-    for(const[id,key,label]of[
-      ['coverage-company-count','companies_rows','company records'],
-      ['coverage-job-count','jobs_rows','job postings'],
-    ]){
-      const count=stats[key];
-      if(Number.isSafeInteger(count)&&count>=0){
-        document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
-      }
-    }
-    if(covVista)animaCopertura();
-  }catch(error){/* Static snapshot remains intact when live data is unavailable. */}
+  }
+  if(covVista)animaCopertura();
 }
 aggiornaCoverageLive();
 

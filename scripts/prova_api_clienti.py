@@ -80,13 +80,18 @@ _dati.offerte = _offerte
 _dati.aziende = _aziende
 _dati.azienda = lambda piattaforma, slug: AZIENDE.get(slug)
 _dati.cambiamenti = _cambiamenti
-_dati.copertura = lambda: {"campi": {"salary": 0.41, "country": 1.0}, "marca": "banco"}
+_dati.copertura = lambda: {"country": 100.0, "companies": {"country": 96.0}, "marca": "banco"}
 _dati.stato_export = lambda: {
     "data": "2026-09-23", "righe": {"offerte": 2, "aziende": 1},
     "file": {"offerte": str(FILE_OFFERTE),
              "aziende": str(_TMP / "aziende-non-ce.jsonl.gz")}}
-_dati.demo_stats = lambda: {"offerte": 7, "aziende": 2}
-_dati.demo_tecnologie = lambda q: {"esempi": [AZIENDE["acme"]], "altre": 1}
+_dati.demo_stats = lambda: {
+    "jobs": 7, "companies": 2, "countries": 2, "platforms": 1,
+    "new_24h": 3, "changes_24h": 5, "closed_total": 11,
+    "coverage": {"country": 100.0}, "company_coverage": {"country": 96.0},
+    "export_date": "2026-09-23", "jobs_rows": 7, "companies_rows": 2,
+}
+_dati.demo_tecnologie = lambda q: {"esempi": [AZIENDE["acme"]], "altre": True}
 _dati.stream_export_senza_pii = dati_reali.stream_export_senza_pii
 _vivo.offerte = _offerte
 _vivo.rivela_offerta = lambda offerta_id: next(
@@ -382,6 +387,36 @@ r = client.get("/v1/companies/linkedin/acme", headers=H)
 prova("dettaglio azienda", r.status_code == 200 and r.json()["technologies"] == ["python", "postgres"])
 r = client.get("/v1/coverage", headers=H)
 prova("coverage invariata", r.status_code == 200 and r.json()["marca"] == "banco")
+corpo_cov = r.json()
+prova("coverage solo chiave inglese companies",
+      corpo_cov["companies"] == {"country": 96.0} and "aziende" not in corpo_cov)
+r = client.get("/v1/coverage", headers=RH)
+prova("coverage RapidAPI solo chiave inglese companies",
+      r.status_code == 200 and r.json()["companies"] == {"country": 96.0}
+      and "aziende" not in r.json())
+r = client.get("/v1/demo/stats")
+corpo_stats = r.json()
+chiavi_stats = [
+    "jobs", "companies", "countries", "platforms", "new_24h", "changes_24h",
+    "closed_total", "coverage", "company_coverage",
+]
+vecchie_stats = [
+    "offerte", "aziende", "paesi", "piattaforme", "nuove_24h",
+    "cambiamenti_24h", "chiuse_storico", "copertura", "copertura_aziende",
+]
+prova("demo/stats solo chiavi inglesi, senza alias italiani temporanei",
+      r.status_code == 200
+      and all(k in corpo_stats for k in chiavi_stats)
+      and all(k not in corpo_stats for k in vecchie_stats))
+r = client.get("/v1/demo/technologies", params={"q": "python"})
+corpo_tec = r.json()
+prova("demo/technologies solo has_more/notice, senza altre/campione",
+      r.status_code == 200 and corpo_tec["has_more"] is True
+      and "notice" in corpo_tec and "altre" not in corpo_tec
+      and "campione" not in corpo_tec)
+r_legacy = client.get("/v1/demo/tecnologie", params={"q": "python"})
+prova("legacy demo/tecnologie risponde come demo/technologies",
+      r_legacy.status_code == 200 and r_legacy.json() == corpo_tec)
 prima = _consumi()
 for nome in ("", "offerte", "aziende", "altro"):
     r = client.get(f"/v1/exports/latest/{nome}", headers={"X-Api-Key": BULK500})

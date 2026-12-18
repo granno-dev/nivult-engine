@@ -18,6 +18,9 @@ offerta) e `ats_jobs.dettagli_at` dice che l'offerta e' stata vista. Non
 tocca ne' la scheda del N5 ne' i demoni: gira su Hetzner, a lotti, con nice.
 
     python -m nivult.ats.dettagli [--limite N] [--dry-run]
+
+Esce quando un lotto torna piu' corto di quanto richiesto: la coda e'
+smaltita a quella lettura, e cio' che arriva dopo aspetta il giro seguente.
 """
 from __future__ import annotations
 
@@ -452,7 +455,8 @@ def applica(dsn: str, limite: int = 200_000, lotto: int = 2000, dry: bool = Fals
         except psycopg.errors.UndefinedTable:
             log.warning("geo_admin1 assente: lo stato restera' vuoto dove non e' dichiarato")
         while st["viste"] < limite:
-            righe = c.execute(SQL_CODA, (min(lotto, limite - st["viste"]),)).fetchall()
+            richiesti = min(lotto, limite - st["viste"])
+            righe = c.execute(SQL_CODA, (richiesti,)).fetchall()
             if not righe:
                 break
             valori, ids = [], []
@@ -487,6 +491,15 @@ def applica(dsn: str, limite: int = 200_000, lotto: int = 2000, dry: bool = Fals
                     raise RuntimeError("dettagli: deadlock persistente su ats_jobs")
             dt = time.time() - t0
             log.info("dettagli: %s", {**st, "al_secondo": round(st["viste"] / max(dt, 1e-6), 1)})
+            if len(righe) < richiesti:
+                # La coda e' smaltita a questa lettura: cio' che viene pubblicato
+                # dopo resta al giro successivo. Senza questa uscita il giro non
+                # finiva mai — l'unica condizione era il lotto vuoto e nuove
+                # offerte riempivano la coda man mano che la si scandiva (~10
+                # min di riscansione intera per pochi risultati, all'infinito).
+                log.info("dettagli: coda smaltita (%d < %d richiesti) in %.0fs, esco",
+                         len(righe), richiesti, dt)
+                break
     return st
 
 

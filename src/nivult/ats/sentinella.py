@@ -51,6 +51,10 @@ BOLLINO = {"critica": "🔴", "avviso": "🟠", "info": "⚪"}
 LOG_NIGHTLY_CRON = "/opt/nivult/engine/logs/ats-cron.log"
 LOG_NIGHTLY = "/opt/nivult/engine/logs/ats-nightly.log"
 PAUSA_CATENA = "/opt/nivult/pausa-catena-fino"
+# salto export deliberato (17/12/2026): date YYYY-MM-DD in export-salta, con
+# tetto di 2 giorni sull'ultimo manifest. Costante (non letterale) come
+# PAUSA_CATENA perche' i test la reindirizzino.
+EXPORT_SALTA = "/opt/nivult/export-salta"
 # 10/12/2026: il rebuild di api-clienti scrive ~90 GB di .tmp su / e il suo
 # pre-volo rifiuta di partire sotto i ~100 GB liberi: sotto i 40 GB liberi
 # su / (dove vive anche Postgres) la situazione e' gia' un incidente da
@@ -586,6 +590,9 @@ def _controlli() -> list[Condizione]:
     # e' fallito per DiskFull e nessuno lo sapeva (il builder DuckDB si
     # difendeva da solo). Il cron parte alle 05:45 e dura ~1h: alle 08:00
     # il file deve esserci.
+    # SALTO EXPORT (17/12/2026): se oggi e' elencato in export-salta (e il
+    # tetto dei 2 giorni consente il salto) «export mancante» non si emette:
+    # un'info, come per la pausa catena. Dopo il tetto la condizione torna.
     try:
         from datetime import datetime as _dt
         oggi = _dt.now().strftime("%Y-%m-%d")
@@ -596,7 +603,12 @@ def _controlli() -> list[Condizione]:
         esporta_vivo = bool(subprocess.run(
             ["pgrep", "-f", "nivult.ats.esporta"], capture_output=True
         ).stdout.strip())
-        if pausa is None and _dt.now().hour >= 8 and not esporta_vivo and not _export_del_giorno(
+        if pausa is None and _export_salta_oggi(oggi):
+            c.append(Condizione(
+                "export saltato", "info", "export di oggi saltato per decisione",
+                f"oggi elencato in {EXPORT_SALTA} e tetto dei 2 giorni "
+                "rispettato: la catena riprende da sola domani"))
+        elif pausa is None and _dt.now().hour >= 8 and not esporta_vivo and not _export_del_giorno(
                 Path("/opt/nivult/exports"), oggi):
             c.append(Condizione(
                 "export mancante", "critica", "l'export del giorno non c'e'",
@@ -935,6 +947,41 @@ def _pausa_catena() -> float | None:
     except (OSError, ValueError):
         return None
     return fino if time.time() < fino else None
+
+
+def _export_salta_oggi(oggi: str, percorso: str | None = None,
+                       cartella: Path | None = None) -> bool:
+    """Oggi va saltato per decisione (file export-salta, una data YYYY-MM-DD
+    per riga) E il tetto dei 2 giorni lo consente: l'ultimo manifest pubblicato
+    non puo' risalere a piu' di 2 giorni di calendario prima di oggi. E' il
+    duale di _pausa_catena per il salto deliberato di SOLO l'export (la
+    raccolta notturna e il volano girano): quando e' True «export mancante»
+    non si emette e al suo posto c'e' un'info. File assente, illeggibile,
+    vuoto, senza date valide, o con oggi non elencato = False (fail-open);
+    manifest assente o non valutabile = False (la freschezza del prodotto
+    prima del risparmio)."""
+    try:
+        righe = Path(percorso or EXPORT_SALTA).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    elencate = []
+    for riga in righe:
+        data = riga.split("#", 1)[0].strip()
+        try:
+            datetime.strptime(data, "%Y-%m-%d")
+        except ValueError:
+            continue
+        elencate.append(data)
+    if oggi not in elencate:
+        return False
+    try:
+        manifest = json.loads((cartella or Path("/opt/nivult/exports"))
+                              .joinpath("manifest-ultimo.json").read_text(encoding="utf-8"))
+        manifest_data = datetime.strptime(str(manifest.get("date")), "%Y-%m-%d").date()
+        oggi_data = datetime.strptime(oggi, "%Y-%m-%d").date()
+    except (OSError, ValueError, TypeError):
+        return False
+    return (oggi_data - manifest_data).days <= 2
 
 
 def _battito(db) -> None:

@@ -572,7 +572,7 @@ def applica_pagamento(dsn: str, evento: dict) -> str:
         log.warning("creem evento %s (%s) da riconciliare: %s", eid, tipo, exc.detail)
         raise
     except BillingNonPronto as exc:
-        raise HTTPException(503, "configurazione billing non disponibile") from exc
+        raise HTTPException(503, "billing configuration unavailable") from exc
     except psycopg.Error as exc:
         log.warning("creem evento %s (%s) non committato: %s",
                     eid, tipo, type(exc).__name__)

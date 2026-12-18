@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nivult Job Postings & Company Intelligence",
-    "version": "1.4.2",
-    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; usage requires authentication, while coverage also supports anonymous access with demo rate limits. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous.",
+    "version": "1.5.0",
+    "description": "Direct Nivult API for active job postings and company records. Jobs and changes cost 1 credit per returned record, companies cost 3 credits, and empty results or managed errors cost 0 credits. Usage and coverage are unmetered service endpoints; usage requires authentication, while coverage also supports anonymous access with demo rate limits. Full-index exports are unavailable on self-serve plans. Public demo endpoints are explicitly marked as anonymous. Changelog 1.5.0 (2026-12-16): breaking — public metadata keys renamed to English (/v1/demo/stats, /v1/coverage companies, /v1/demo/technologies), company detail path parameter renamed to {ats}, excluded sources removed; job and company data rows are unchanged.",
     "contact": { "name": "Nivult", "url": "https://nivult.com", "email": "hello@nivult.com" }
   },
   "servers": [{ "url": "https://api.nivult.com", "description": "Direct Nivult API" }],
@@ -25,8 +25,8 @@
         "parameters": [
           { "name": "country", "in": "query", "schema": { "type": "string", "example": "US,DE" }, "description": "ISO 3166-1 alpha-2 country code; comma-separated values are ORed" },
           { "name": "category", "in": "query", "schema": { "type": "string", "example": "Technology,Sales" }, "description": "Job family; comma-separated values are ORed" },
-          { "name": "ats", "in": "query", "schema": { "type": "string", "example": "workday,greenhouse" }, "description": "Source platform slug; comma-separated values are ORed. bundesagentur maps to bundesanstellung case-insensitively, token by token, also inside lists." },
-          { "name": "exclude_ats", "in": "query", "schema": { "type": "string", "example": "jsonld,indeed" }, "description": "Source slugs to exclude, with the same bundesagentur normalization as ats. If a slug appears in both parameters, directly or through the alias, exclusion wins." },
+          { "name": "ats", "in": "query", "schema": { "type": "string", "example": "workday,greenhouse" }, "description": "Source platform slug; comma-separated values are ORed. Excluded sources are never returned." },
+          { "name": "exclude_ats", "in": "query", "schema": { "type": "string", "example": "jsonld,indeed" }, "description": "Source slugs to exclude. If a slug appears in both ats and exclude_ats, exclusion wins." },
           { "name": "seniority", "in": "query", "schema": { "type": "string", "example": "mid,senior" }, "description": "intern, junior, mid, senior, lead or head; comma-separated OR" },
           { "name": "remote", "in": "query", "schema": { "type": "string", "example": "remote,hybrid" }, "description": "remote, hybrid or onsite; comma-separated OR" },
           { "name": "remote_scope", "in": "query", "schema": { "type": "string", "example": "country,city" }, "description": "Normalized remote scope: unknown, worldwide, country, state or city; comma-separated OR. Requires DEMO_WAVE3_FILTERS_ENABLED=true. Routing is transparent: OpenSearch when enabled, PostgreSQL otherwise, including combinations with technology or skills." },
@@ -123,14 +123,14 @@
         }
       }
     },
-    "/v1/companies/{piattaforma}/{slug}": {
+    "/v1/companies/{ats}/{slug}": {
       "get": {
         "summary": "Get one company record",
         "operationId": "companyDetail",
         "tags": ["Companies"],
         "description": "Returns one full company object for 3 direct credits when found. Missing companies and managed errors cost 0 credits.",
         "parameters": [
-          { "name": "piattaforma", "in": "path", "required": true, "schema": { "type": "string" }, "description": "ATS/source identifier from the record's ats" },
+          { "name": "ats", "in": "path", "required": true, "schema": { "type": "string" }, "description": "ATS/source identifier from the record's ats" },
           { "name": "slug", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Employer slug within that ATS" }
         ],
         "responses": {
@@ -238,7 +238,7 @@
         "operationId": "coverage",
         "tags": ["Account & Coverage"],
         "security": [{}, { "ApiKeyAuth": [] }],
-        "description": "Returns fill-rate percentages from 0 to 100 measured in the latest export. Company fields are nested under aziende, never under company:* keys. Costs 0 direct credits. Anonymous requests use public demo rate limits; authenticated requests keep their API-key rate limits.",
+        "description": "Returns fill-rate percentages from 0 to 100 measured in the latest export. Company fields are nested under companies, never under company:* keys. Costs 0 direct credits. Anonymous requests use public demo rate limits; authenticated requests keep their API-key rate limits.",
         "responses": {
           "200": {
             "description": "Field coverage percentages; X-Credits-Charged is 0",
@@ -252,7 +252,7 @@
                 "summary": 41.8, "benefits": 37.2, "shift_schedule": 4.6, "work_hours": 8.7,
                 "management_level": 19.3, "valid_through": 28.4, "state": 61.2, "geo": 34.8,
                 "job_sources": 17.9, "department": 44.1, "salary_text": 21.7,
-                "aziende": {
+                "companies": {
                   "country": 96.2, "domain": 70.0, "website": 68.4, "industry": 62.0,
                   "size_range": 58.3, "employees": 55.7, "legal_name": 42.8, "legal_form": 39.6,
                   "registration_id": 37.1, "founded": 31.5, "headquarters": 64.9,
@@ -339,7 +339,7 @@
         "operationId": "demoJobs",
         "tags": ["Public Demo"],
         "security": [],
-        "description": "Five real active postings with a boolean continuation flag instead of a filtered total. recency=7d or 30d maps to posted_after in the authenticated API. Work mode and other Wave 3 parameters require DEMO_WAVE3_FILTERS_ENABLED=true. Wave 3 PostgreSQL queries use a 3000ms statement timeout. No pagination, descriptions or internal identifiers.",
+        "description": "Five real active postings with a boolean continuation flag instead of a filtered total. Keyword (q) and technology filters use OpenSearch with bounded timeouts and never scan the DuckDB snapshot; if OpenSearch is unavailable the endpoint fails fast with 503. recency=7d or 30d maps to posted_after in the authenticated API. Work mode and other Wave 3 parameters require DEMO_WAVE3_FILTERS_ENABLED=true. Wave 3 PostgreSQL geo queries use a 3000ms statement timeout, and optional technology adoption metadata degrades to an empty list rather than failing the search. No pagination, descriptions or internal identifiers.",
         "parameters": [
           { "$ref": "#/components/parameters/DemoQuery" },
           { "$ref": "#/components/parameters/DemoTechnology" },
@@ -408,7 +408,7 @@
         }
       }
     },
-    "/v1/demo/tecnologie": {
+    "/v1/demo/technologies": {
       "get": {
         "summary": "Anonymous technology demo",
         "operationId": "demoTechnologies",
@@ -428,9 +428,34 @@
               "example": {
                 "query": "SAP", "data": [{ "country": "DE", "industry": "Software",
                   "technologies": ["SAP HANA", "SAP S/4HANA"] }],
-                "altre": true,
-                "campione": "demo pubblica anonima. I nomi aziendali sono disponibili nella API con chiave."
+                "has_more": true,
+                "notice": "Anonymous public demo. Company names are available with an API key."
               }
+            } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "429": { "$ref": "#/components/responses/DemoRateLimited" }
+        }
+      }
+    },
+    "/v1/demo/tecnologie": {
+      "get": {
+        "summary": "Legacy alias for the anonymous technology demo",
+        "operationId": "demoTechnologiesLegacy",
+        "tags": ["Public Demo"],
+        "deprecated": true,
+        "security": [],
+        "parameters": [{
+          "name": "q", "in": "query", "required": true,
+          "schema": { "type": "string", "minLength": 2, "maxLength": 40,
+            "pattern": "^[A-Za-z0-9 .+#&()/'À-ÿ\\-]+$", "example": "SAP" },
+          "description": "Two to forty accepted characters; invalid input returns 400"
+        }],
+        "responses": {
+          "200": {
+            "description": "Same English payload as /v1/demo/technologies",
+            "content": { "application/json": {
+              "schema": { "$ref": "#/components/schemas/DemoTechnologies" }
             } }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
@@ -451,10 +476,10 @@
             "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DemoStats" },
               "example": {
-                "offerte": 6453175, "aziende": 72760, "paesi": 243, "piattaforme": 66,
-                "nuove_24h": 1777, "cambiamenti_24h": 90952, "chiuse_storico": null,
-                "copertura": { "country": 89.5 }, "copertura_aziende": { "country": 96.7 },
-                "export_date": null, "jobs_rows": 6453175, "companies_rows": 72760
+                "jobs": 6344291, "companies": 73736, "countries": 248, "platforms": 66,
+                "new_24h": 71855, "changes_24h": 144043, "closed_total": 4645258,
+                "coverage": { "country": 90.0 }, "company_coverage": { "country": 96.3 },
+                "export_date": "2026-12-16", "jobs_rows": 6344291, "companies_rows": 73736
               }
             } }
           },
@@ -469,8 +494,8 @@
         "tags": ["Public Demo"],
         "security": [],
         "parameters": [
-          { "name": "tipo", "in": "query", "schema": { "type": "string", "enum": ["offerte", "aziende"], "default": "offerte" }, "description": "Legacy Italian sample selector; used when type is absent" },
-          { "name": "type", "in": "query", "schema": { "type": "string", "enum": ["jobs", "companies"] }, "description": "Recommended English selector; takes precedence over tipo" }
+          { "name": "tipo", "in": "query", "schema": { "type": "string", "enum": ["offerte", "aziende"], "default": "offerte" }, "description": "Legacy sample selector; used only when type is absent", "deprecated": true },
+          { "name": "type", "in": "query", "schema": { "type": "string", "enum": ["jobs", "companies"] }, "description": "Sample dataset selector; takes precedence over tipo" }
         ],
         "responses": {
           "200": {
@@ -486,7 +511,7 @@
     "/v1/demo/export-campione": {
       "get": {
         "summary": "Legacy alias for the anonymous sample export",
-        "operationId": "demoExportCampione",
+        "operationId": "demoSampleExportLegacy",
         "tags": ["Public Demo"],
         "deprecated": true,
         "security": [],
@@ -635,7 +660,7 @@
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
       },
       "DemoUnavailable": {
-        "description": "The demo snapshot or Wave 3 database is temporarily unavailable, or the 3000ms PostgreSQL statement timeout was reached",
+        "description": "OpenSearch is unavailable or timed out, the demo snapshot is temporarily unavailable, or the 3000ms PostgreSQL statement timeout for Wave 3 geo filters was reached",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
       },
       "CounterUnavailable": {
@@ -758,9 +783,9 @@
           "logo": { "type": ["string", "null"] }, "description": { "type": ["string", "null"] },
           "description_source": { "type": ["string", "null"] },
           "active_jobs": { "type": ["integer", "null"],
-            "description": "Conteggio compatto per compatibilità; coincide con open_jobs_count" },
+            "description": "Compact compatibility count; equals open_jobs_count" },
           "open_jobs_count": { "type": ["integer", "null"],
-            "description": "Annunci attivi canonici del tenant o dell'entità golden" },
+            "description": "Canonical active postings of the tenant or golden entity" },
           "jobs_posted_30d": { "type": ["integer", "null"] },
           "n_locations": { "type": ["integer", "null"] },
           "employees": { "type": ["integer", "null"] },
@@ -849,9 +874,9 @@
       "Coverage": {
         "type": "object",
         "properties": {
-          "aziende": {
+          "companies": {
             "type": "object",
-            "description": "Company field fill rates nested under aziende; no company:* keys",
+            "description": "Company field fill rates nested under companies; no company:* keys",
             "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 }
           }
         },
@@ -1004,7 +1029,7 @@
       },
       "DemoTechnologies": {
         "type": "object",
-        "required": ["query", "data", "altre", "campione"],
+        "required": ["query", "data", "has_more", "notice"],
         "properties": {
           "query": { "type": "string" },
           "data": {
@@ -1017,18 +1042,18 @@
               }
             }
           },
-          "altre": { "type": "boolean" }, "campione": { "type": "string" }
+          "has_more": { "type": "boolean" }, "notice": { "type": "string" }
         }
       },
       "DemoStats": {
         "type": "object",
         "properties": {
-          "offerte": { "type": "integer" }, "aziende": { "type": "integer" },
-          "paesi": { "type": "integer" }, "piattaforme": { "type": ["integer", "null"] },
-          "nuove_24h": { "type": ["integer", "null"] },
-          "cambiamenti_24h": { "type": ["integer", "null"] },
-          "chiuse_storico": { "type": ["integer", "null"] },
-          "copertura": { "type": "object" }, "copertura_aziende": { "type": "object" },
+          "jobs": { "type": "integer" }, "companies": { "type": "integer" },
+          "countries": { "type": "integer" }, "platforms": { "type": ["integer", "null"] },
+          "new_24h": { "type": ["integer", "null"] },
+          "changes_24h": { "type": ["integer", "null"] },
+          "closed_total": { "type": ["integer", "null"] },
+          "coverage": { "type": "object" }, "company_coverage": { "type": "object" },
           "export_date": { "type": ["string", "null"], "format": "date", "description": "Date of the daily export used for coverage and counters" },
           "jobs_rows": { "type": ["integer", "null"], "description": "Number of job posting records used as the coverage denominator" },
           "companies_rows": { "type": ["integer", "null"], "description": "Number of company records used as the coverage denominator" }

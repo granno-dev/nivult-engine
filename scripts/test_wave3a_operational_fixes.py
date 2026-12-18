@@ -147,9 +147,9 @@ def test_demo_stats_usa_manifest_con_companies_rows(monkeypatch):
 
     stats = dati.demo_stats()
 
-    assert stats["aziende"] == 42
-    assert stats["nuove_24h"] == 45
-    assert stats["cambiamenti_24h"] == 50
+    assert stats["companies"] == 42
+    assert stats["new_24h"] == 45
+    assert stats["changes_24h"] == 50
 
 
 class RispostaHttp:
