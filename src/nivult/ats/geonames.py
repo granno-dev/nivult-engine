@@ -1180,7 +1180,7 @@ class GeoNamesResolver:
             return True, "dipartimento_fr"
         return False, None
 
-    def _paesi_menzionati(self, segs: list[str]) -> set[str]:
+    def _paesi_menzionati(self, segs: list[str], export: bool = False) -> set[str]:
         """Paesi dichiarati esplicitamente nei segmenti (G1/D2). Un token che
         e' anche nome di suddivisione di un altro paese menzionato («Georgia»
         stato degli US) non conta come paese; nemmeno un token che forma una
@@ -1193,11 +1193,15 @@ class GeoNamesResolver:
                 menz[seg] = p["country"]
         for seg, cc in list(menz.items()):
             stati = list(self._stati(seg) or [])
-            if _CODICE_BREVE.fullmatch(seg):
-                # Sigla che e' anche codice di regione di un altro paese
-                # menzionato: «Chennai, TN, IN» (TN = Tamil Nadu, non
-                # Tunisia), «Joinville, SC, BR», «Córdoba, CO, ES».
-                stati += list(self._suddivisioni_da_codice(seg) or [])
+            if export and _CODICE_BREVE.fullmatch(seg):
+                # Solo export: sigla che e' codice di regione di un altro
+                # paese menzionato E con accanto una citta' di quella regione
+                # («Chennai, TN, IN»: TN = Tamil Nadu, non Tunisia). Senza la
+                # citta' resta un paese («BR, ES», «PE, BR»).
+                stati += [r for r in self._suddivisioni_da_codice(seg) or []
+                          if any(v != seg and not _CODICE_BREVE.fullmatch(v)
+                                 and self._citta(v, r["country"], r) is not None
+                                 for v in segs)]
             if any(s["country"] != cc and s["country"] in set(menz.values())
                    for s in stati):
                 del menz[seg]
@@ -1211,7 +1215,8 @@ class GeoNamesResolver:
                     if esito is not None and esito[3] == "suddivisione":
                         del menz[seg]
                         break
-        menz = self._senza_menzioni_spurie(segs, menz)
+        if export:
+            menz = self._senza_menzioni_spurie(segs, menz)
         return set(menz.values())
 
     def _senza_menzioni_spurie(self, segs: list[str],
@@ -1226,8 +1231,9 @@ class GeoNamesResolver:
         if len(menz) < 2 or not nomi or nomi[-1] not in menz:
             return menz
         cc = menz[nomi[-1]]
-        if not any(self._citta(s, cc, None) is not None
-                   for s in nomi[:-1] if not _CODICE_BREVE.fullmatch(s)):
+        prove_citta = {s for s in nomi[:-1] if not _CODICE_BREVE.fullmatch(s)
+                       and self._citta(s, cc, None) is not None}
+        if not prove_citta:
             return menz
         tenuti = dict(menz)
         for seg, altro in menz.items():
@@ -1240,7 +1246,10 @@ class GeoNamesResolver:
                     for v in nomi if v != seg and not _CODICE_BREVE.fullmatch(v))
                 if not coppia:
                     del tenuti[seg]
-            elif self._citta(seg, cc, None) is not None:
+            elif seg in prove_citta and prove_citta - {seg}:
+                # Nome di paese che e' una citta' di cc, con un'ALTRA citta'
+                # di cc a confermare («Columbia, Maryland, United States» no:
+                # Maryland e' regione; serve un altro segmento-citta').
                 del tenuti[seg]
         return tenuti
 
@@ -1872,6 +1881,10 @@ class GeoNamesResolver:
         ``regione`` (nome o sigla) in un solo paese, altrimenti None."""
         if not regione or not citta or _CODICE_BREVE.fullmatch(citta):
             return None
+        if self._paese(citta) is not None:
+            return None  # «IN, Lebanon»: il nome in coda e' un paese
+        if _CODICE_BREVE.fullmatch(regione) and not regione.isupper():
+            return None  # solo sigle in maiuscolo
         if _CODICE_BREVE.fullmatch(regione):
             stati = self._suddivisioni_da_codice(regione)
         else:
@@ -1890,7 +1903,8 @@ class GeoNamesResolver:
                stato_row: sqlite3.Row | None, city: str | None,
                remote_scope: str | None,
                parentesi: set[str] | None = None,
-               testo: str | None = None) -> tuple[GeoResult, str]:
+               testo: str | None = None,
+               export: bool = False) -> tuple[GeoResult, str]:
         restanti = list(segs)
         citta_row = None
         stato_esplicito = False
@@ -1901,8 +1915,8 @@ class GeoNamesResolver:
                 if _CODICE_BREVE.fullmatch(token):
                     subs = self._suddivisioni_da_codice(token)
                     paese = self._paese(token)
-                    esplicito = self._paese_esplicito_coerente(
-                        segs[:i], prec, paese, subs, token)
+                    esplicito = (self._paese_esplicito_coerente(
+                        segs[:i], prec, paese, subs, token) if export else None)
                     if esplicito is not None:
                         # Se la lettura normale arriva gia' allo stesso paese
                         # (con la sua citta': «Oslo, NO») vale quella.
@@ -1934,7 +1948,8 @@ class GeoNamesResolver:
                         restanti = segs[:j] if citta_row is not None else segs[:i]
                         break
                 else:
-                    invertito = self._stato_poi_citta(segs[i - 1], token)
+                    invertito = (self._stato_poi_citta(segs[i - 1], token)
+                                 if export else None)
                     if invertito is not None and i >= 2 and self._citta(
                             segs[i - 2], invertito[1]["country"], invertito[1]) is not None:
                         # «Chicago, IL - Oak Park», «Encinitas, CA: El Camino
@@ -2249,7 +2264,8 @@ class GeoNamesResolver:
     def _evidenza_base(self, location: str | None = None, *, country: str | None = None,
                              state: str | None = None, city: str | None = None,
                              country_dichiarato: bool = False,
-                             state_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
+                             state_dichiarato: bool = False,
+                             export: bool = False) -> tuple[GeoResult | None, str]:
         if not any(v and str(v).strip() for v in (location, country, state, city)):
             return None, "non_risolto"
         testo = html.unescape(str(location or ""))
@@ -2306,7 +2322,7 @@ class GeoNamesResolver:
                     res, ev = self.resolve_con_evidenza(
                         alt, country=country, state=state, city=city,
                         country_dichiarato=country_dichiarato,
-                        state_dichiarato=state_dichiarato)
+                        state_dichiarato=state_dichiarato, export=export)
                     if primo_esito is None and res is not None:
                         primo_esito = (res, ev)
                     if res is not None and res.status == "resolved":
@@ -2384,7 +2400,7 @@ class GeoNamesResolver:
             # non collassare sull'ultimo token. Vale anche per sedi multiple
             # con separatori «;» «|» « / » (lo split in alternative avviene
             # prima: se le alternative risolvono in paesi diversi -> qui).
-            if len(self._paesi_menzionati(segmenti)) >= 2:
+            if len(self._paesi_menzionati(segmenti, export=export)) >= 2:
                 return replace(self._unresolved(remote_scope),
                                motivo_salto="multi_paese"), "multi_paese"
             if country_dichiarato and paese_row is not None:
@@ -2394,7 +2410,8 @@ class GeoNamesResolver:
                     esito = replace(esito, motivo_salto=salto)
                 return esito, evidenza
             esito, evidenza = self._multi(segmenti, paese_row, stato_row, city,
-                                          remote_scope, parentesi, testo=testo)
+                                          remote_scope, parentesi, testo=testo,
+                                          export=export)
             if evidenza == "citta":
                 evidenza = "suddivisione" if stato_row is not None or len(segmenti) > 1 else "citta"
             return esito, evidenza
@@ -2409,15 +2426,21 @@ class GeoNamesResolver:
     def resolve_con_evidenza(self, location: str | None = None, *, country: str | None = None,
                              state: str | None = None, city: str | None = None,
                              country_dichiarato: bool = False,
-                             state_dichiarato: bool = False) -> tuple[GeoResult | None, str]:
-        chiave = (location, country, state, city, country_dichiarato, state_dichiarato)
+                             state_dichiarato: bool = False,
+                             export: bool = False) -> tuple[GeoResult | None, str]:
+        """`export=True` accende le regole in piu' del solo percorso export
+        (paese esplicito in coda, ordine regione-citta', menzioni spurie);
+        i crawler restano sul lettore del ramo dei paesi."""
+        chiave = (location, country, state, city, country_dichiarato, state_dichiarato,
+                  export)
         with self._lock:
             if chiave in self._cache:
                 return self._cache[chiave]
             errori = self._errori
             esito = self._evidenza_base(
                 location, country=country, state=state, city=city,
-                country_dichiarato=country_dichiarato, state_dichiarato=state_dichiarato)
+                country_dichiarato=country_dichiarato, state_dichiarato=state_dichiarato,
+                export=export)
             if self._errori == errori:  # mai in cache un esito dopo un errore di lettura
                 if CACHE_MAX <= 0:
                     self._cache.clear()
@@ -2431,13 +2454,14 @@ class GeoNamesResolver:
                 state: str | None = None, city: str | None = None,
                 country_dichiarato: bool = False,
                 state_dichiarato: bool = False,
-                paese_fonte: str | None = None) -> GeoResult | None:
+                paese_fonte: str | None = None,
+                export: bool = False) -> GeoResult | None:
         """`paese_fonte`: paese dichiarato dalla fonte, solo come prova; se e'
         valido e non USA la correzione USA (stato + CAP) non si applica."""
         esito, _ = self.resolve_con_evidenza(
             location, country=country, state=state, city=city,
             country_dichiarato=country_dichiarato,
-            state_dichiarato=state_dichiarato)
+            state_dichiarato=state_dichiarato, export=export)
         if location and not (country or state):
             with self._lock:
                 try:
@@ -2513,27 +2537,29 @@ def risolvi(localita: str | None = None, *, country: str | None = None,
             state: str | None = None, city: str | None = None,
             country_dichiarato: bool = False,
             state_dichiarato: bool = False,
-            paese_fonte: str | None = None) -> GeoResult | None:
+            paese_fonte: str | None = None,
+            export: bool = False) -> GeoResult | None:
     resolver = resolver_globale()
     if resolver is None:
         return None
     return resolver.resolve(localita, country=country, state=state, city=city,
                             country_dichiarato=country_dichiarato,
                             state_dichiarato=state_dichiarato,
-                            paese_fonte=paese_fonte)
+                            paese_fonte=paese_fonte, export=export)
 
 
 def risolvi_con_evidenza(localita: str | None = None, *, country: str | None = None,
                          state: str | None = None, city: str | None = None,
                          country_dichiarato: bool = False,
-                         state_dichiarato: bool = False):
+                         state_dichiarato: bool = False,
+                         export: bool = False):
     resolver = resolver_globale()
     if resolver is None:
         return None, "non_risolto"
     return resolver.resolve_con_evidenza(
         localita, country=country, state=state, city=city,
         country_dichiarato=country_dichiarato,
-        state_dichiarato=state_dichiarato)
+        state_dichiarato=state_dichiarato, export=export)
 
 
 def risolvi_paese(nome: str | None) -> GeoResult | None:

@@ -158,3 +158,59 @@ def test_veto_dello_state(loc, state, db, atteso):
 def test_toponimo_ambiguo_senza_state_resta_db():
     g = geografia_export("Halifax", "CA", None, None)
     assert g["country"] == "CA"
+
+
+# ── Revisione 18/12 sera: percorso crawler identico al ramo dei paesi ──────
+
+@pytest.mark.parametrize("loc,cc,atteso", [
+    ("BR, ES", None, (None, None)),
+    ("PE, BR", None, (None, None)),
+    ("Mexico, United States", None, (None, None)),
+    ("Lebanon, United States", None, (None, None)),
+    ("AR, Malvern", "CA", ("CA", "Ontario")),
+    ("IN, Lebanon", None, ("LB", None)),
+])
+def test_percorso_crawler_come_ramo_paesi(loc, cc, atteso):
+    from nivult.ats.normalizzazione import geografia_pubblica
+    g = geografia_pubblica(loc, cc, None, None, raw=None)
+    assert (g["country"], g["state"]) == atteso
+
+
+@pytest.mark.parametrize("loc,atteso", [
+    ("BR, ES", None),                  # sigla tolta solo con citta' accanto
+    ("PE, BR", None),
+    ("Mexico, United States", None),   # il nome-citta' cancellato non fa da prova
+    ("Lebanon, United States", None),
+    ("IN, Lebanon", "LB"),             # regione-citta' saltato se il token e' un paese
+])
+def test_export_negativi_lettore(loc, atteso):
+    g = geografia_export(loc, None, None, None)
+    assert g["country"] == atteso
+
+
+@pytest.mark.parametrize("loc,state,city", [
+    (None, None, None), ("", None, None), ("!!!", None, None), ("서울", None, None),
+    ("دبي", None, None), ("," * 5000, None, None), ("a, " * 2000, None, None),
+    ("Paris", "Île-de-France, France", None), ("   ", None, "Lyon"),
+])
+def test_input_strani(loc, state, city):
+    for db in (None, "FR", "US"):
+        g = geografia_export(loc, db, state, city)
+        assert _regione_nel_paese(g)
+
+
+def test_location_di_spazi_usa_la_city():
+    g = geografia_export("   ", "FR", None, "Lyon")
+    assert g["country"] == "FR" and g["city"] == "Lyon"
+
+
+def test_errore_snapshot_ripiega_senza_snapshot(monkeypatch):
+    import sqlite3
+
+    import nivult.ats.normalizzazione as n
+
+    def rotto(*_a, **_k):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(n, "_geografia_export_decisa", rotto)
+    g = n.geografia_export("Ortsname-unico-xyz", "DE", "Bayern", "Ortsname-unico-xyz")
+    assert g["geo_status"] == "legacy" and g["country"] == "DE"

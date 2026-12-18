@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import re
+import sqlite3
+import threading
+from collections import OrderedDict
 
 from .classificatore_veloce import FAMIGLIE
 from .domini import normalizza_dominio
@@ -158,7 +161,7 @@ def _paese_valido(valore: str | None) -> bool:
 
 def geografia_pubblica(
         location=None, country=None, state=None, city=None, *,
-        raw=None) -> dict[str, object]:
+        raw=None, export: bool = False) -> dict[str, object]:
     if snapshot_configurato():
         feed_country, feed_state, feed_city = geo_dichiarata_raw(raw)
         resolver = resolver_globale()
@@ -179,19 +182,22 @@ def geografia_pubblica(
             risultato, _ = risolvi_con_evidenza(
                 location or feed_city or city, country=feed_country,
                 state=feed_state or state, city=feed_city or city,
-                country_dichiarato=True, state_dichiarato=bool(feed_state))
+                country_dichiarato=True, state_dichiarato=bool(feed_state),
+                export=export)
             motivo = getattr(risultato, "motivo_salto", None) if risultato is not None else None
             if (risultato is not None and risultato.status == "unresolved"
                     and feed_state and not motivo):
-                senza_stato, _ = risolvi_con_evidenza(location or feed_city or city)
+                senza_stato, _ = risolvi_con_evidenza(location or feed_city or city,
+                                                      export=export)
                 if (senza_stato is not None and senza_stato.status == "resolved"
                         and senza_stato.country != feed_cc):
                     risultato, _ = risolvi_con_evidenza(
                         location or feed_city or city, state=feed_state,
-                        city=feed_city or city)
+                        city=feed_city or city, export=export)
                 else:
                     risultato = risolvi(location or feed_city or city,
-                                        country=feed_country, city=feed_city or city)
+                                        country=feed_country, city=feed_city or city,
+                                        export=export)
         else:
             # D1/D4: prima il testo libero da solo (prova esplicita), poi —
             # solo se non risolve — il vincolo del paese storico. Così
@@ -199,12 +205,14 @@ def geografia_pubblica(
             # prova esplicita) invece di restare Panama per fallback.
             testo_loc = location or city
             stato_loc = None if location else state
-            risultato, evidenza = risolvi_con_evidenza(testo_loc, state=stato_loc, city=city)
+            risultato, evidenza = risolvi_con_evidenza(testo_loc, state=stato_loc, city=city,
+                                                       export=export)
             paese_noto = risolvi_paese(country).country if _paese_valido(country) else None
             if risultato is None or risultato.status != "resolved":
                 if paese_noto is not None and not getattr(
                         risultato, "motivo_salto", None):
-                    vincolato = risolvi(testo_loc, country=country, state=state, city=city)
+                    vincolato = risolvi(testo_loc, country=country, state=state, city=city,
+                                        export=export)
                     if vincolato is not None and vincolato.status == "resolved":
                         risultato = vincolato
             elif (paese_noto in _RESIDUO_MICRO and risultato.country != paese_noto
@@ -222,7 +230,8 @@ def geografia_pubblica(
                 n_seg = (len(resolver._segmenti(str(testo_loc or "")))
                          if resolver is not None else 0)
                 if len(righe) > 1 and n_seg <= 1:
-                    vincolato = risolvi(testo_loc, country=country, state=state, city=city)
+                    vincolato = risolvi(testo_loc, country=country, state=state, city=city,
+                                        export=export)
                     if vincolato is not None and vincolato.status == "resolved":
                         risultato = vincolato
         if risultato is None:
@@ -236,7 +245,7 @@ def geografia_pubblica(
             # campione 4: Caversham GB/Oxfordshire, Forest Town GB).
             feed_cc = risolvi_paese(feed_country).country
             menzionati = resolver._paesi_menzionati(
-                resolver._segmenti(str(location or "")))
+                resolver._segmenti(str(location or "")), export=export)
             stati_feed = resolver._stati(feed_state)
             if (not menzionati or menzionati <= {feed_cc}) and (
                     not stati_feed
@@ -268,14 +277,61 @@ def geografia_pubblica(
     }
 
 
+_MEMO_EXPORT: OrderedDict = OrderedDict()
+_MEMO_EXPORT_MAX = 200_000
+_MEMO_EXPORT_LOCK = threading.Lock()
+# Oltre questi segmenti niente lettura libera: solo il paese DB.
+_SEGMENTI_MAX = 12
+
+
+def _legacy(location, country, state, city) -> dict[str, object]:
+    return {
+        "country": country,
+        "state": state,
+        "city": None if _PLACEHOLDER.fullmatch(str(city or location or "")) else city,
+        "geoname_id": None,
+        "geo_status": "legacy",
+        "remote_scope": None,
+        "latitude": None,
+        "longitude": None,
+    }
+
+
 def geografia_export(
         location=None, country=None, state=None, city=None) -> dict[str, object]:
     """Vedi `_geografia_export_decisa`; in piu' il veto dello state della
-    scheda (`_veto_dello_state`)."""
-    esito = _geografia_export_decisa(location, country, state, city)
-    if _veto_dello_state(esito, location or city, country, state):
-        return _geo_dict(None, None)
-    return esito
+    scheda (`_veto_dello_state`). Memo con tetto (LRU) e ripiego senza
+    snapshot se la lettura dello snapshot fallisce."""
+    if not snapshot_configurato():
+        return _legacy(location, country, state, city)
+    resolver = resolver_globale()
+    # Lo snapshot fa parte della chiave: i test (e un ricaricamento) lo cambiano.
+    chiave = (getattr(resolver, "percorso", None), location, country, state, city)
+    with _MEMO_EXPORT_LOCK:
+        if chiave in _MEMO_EXPORT:
+            _MEMO_EXPORT.move_to_end(chiave)
+            return dict(_MEMO_EXPORT[chiave])
+    try:
+        forze: dict = {}
+        esito = _geografia_export_decisa(location, country, state, city, forze)
+        testo = (str(location or "").strip() or str(city or "").strip())
+        if _veto_dello_state(esito, testo, country, state, forze):
+            esito = _geo_dict(None, None)
+    except (sqlite3.Error, OSError):
+        return _legacy(location, country, state, city)
+    with _MEMO_EXPORT_LOCK:
+        _MEMO_EXPORT[chiave] = esito
+        if len(_MEMO_EXPORT) > _MEMO_EXPORT_MAX:
+            _MEMO_EXPORT.popitem(last=False)
+    return dict(esito)
+
+
+def _forza_memo(forze: dict | None, testo: str, cc: str) -> tuple[int, int]:
+    if forze is None:
+        return _forza(testo, cc)
+    if cc not in forze:
+        forze[cc] = _forza(testo, cc)
+    return forze[cc]
 
 
 def _regione_riconosciuta(state) -> list:
@@ -291,7 +347,7 @@ def _regione_riconosciuta(state) -> list:
     return righe
 
 
-def _veto_dello_state(esito: dict, testo, country, state) -> bool:
+def _veto_dello_state(esito: dict, testo, country, state, forze: dict | None = None) -> bool:
     """Il paese pubblicato e' il DB, sostenuto da un solo toponimo (nessun
     paese o regione nella stringa), e lo state della scheda e' una regione
     riconoscibile ma NON del paese DB («Santa Clara» + California con DB=CU,
@@ -301,7 +357,10 @@ def _veto_dello_state(esito: dict, testo, country, state) -> bool:
     if (paese_db is None or esito.get("country") != paese_db
             or not str(testo or "").strip() or not str(state or "").strip()):
         return False
-    prove, livello = _forza(str(testo).strip(), paese_db)
+    resolver = resolver_globale()
+    if resolver is None or len(resolver._segmenti(str(testo))) > _SEGMENTI_MAX:
+        return False
+    prove, livello = _forza_memo(forze, str(testo).strip(), paese_db)
     if prove > 1 or livello > 1:
         return False
     if _ripete_il_toponimo(state, testo):
@@ -396,7 +455,8 @@ def _sigla_della_regione(state, regione) -> bool:
 
 
 def _geografia_export_decisa(
-        location=None, country=None, state=None, city=None) -> dict[str, object]:
+        location=None, country=None, state=None, city=None,
+        forze: dict | None = None) -> dict[str, object]:
     """G2: export e API live leggono il paese dalla colonna del DB e usano il
     resolver solo per regione/città/coordinate coerenti con quel paese.
 
@@ -409,33 +469,29 @@ def _geografia_export_decisa(
     se niente e' coerente, restano vuoti. Colonna DB assente o non valida:
     comportamento invariato (geografia_pubblica)."""
     if not snapshot_configurato():
-        return {
-            "country": country,
-            "state": state,
-            "city": None if _PLACEHOLDER.fullmatch(str(city or location or "")) else city,
-            "geoname_id": None,
-            "geo_status": "legacy",
-            "remote_scope": None,
-            "latitude": None,
-            "longitude": None,
-        }
+        return _legacy(location, country, state, city)
     paese_db = risolvi_paese(country).country if _paese_valido(country) else None
-    base = geografia_pubblica(location, country, state, city)
+    # Location di soli spazi: vale la city.
+    testo = str(location or "").strip() or str(city or "").strip()
+    resolver = resolver_globale()
+    if resolver is not None and len(resolver._segmenti(testo)) > _SEGMENTI_MAX:
+        # Elenchi lunghissimi: nessuna lettura libera, solo il paese DB.
+        return _geo_dict(paese_db, None)
+    base = geografia_pubblica(location, country, state, city, export=True)
     if paese_db is None:
-        return _senza_db(base, location or city, state)
-    testo = str(location or city or "").strip()
+        return _senza_db(base, testo, state)
     if not testo:
         return _solo_stato(base, paese_db, state)
     # Lettura libera della sola stringa: state/city del DB derivano dal
     # lettore vecchio e non sono prove (Annapolis Junction + city=Maryland).
-    libero = geografia_pubblica(testo, country, None, None)
+    libero = geografia_pubblica(testo, country, None, None, export=True)
     if base["country"] == paese_db and libero["country"] in (None, paese_db):
         return base
     if libero["country"] == paese_db:
         return libero
-    vincolato, _ = risolvi_con_evidenza(testo, country=paese_db)
+    vincolato, _ = risolvi_con_evidenza(testo, country=paese_db, export=True)
     v_ok = vincolato is not None and vincolato.status == "resolved"
-    fv, lv = _forza(testo, paese_db) if v_ok else (0, 0)
+    fv, lv = _forza_memo(forze, testo, paese_db) if v_ok else (0, 0)
     if libero["country"] is None:
         # P vuoto: il DB resta se la stringa lo sostiene (prove, o il paese
         # DB nominato nel testo: «Jersey, United Kingdom», «United States,
@@ -443,7 +499,7 @@ def _geografia_export_decisa(
         if fv or _db_nominato(testo, paese_db):
             return _geo_dict(paese_db, vincolato if v_ok else None)
         return _geo_dict(None, None)
-    fp, lp = _forza(testo, libero["country"])
+    fp, lp = _forza_memo(forze, testo, libero["country"])
     if fp == fv:
         # Parita': a una prova ciascuno decide il livello (paese > regione
         # > citta'); a pari livello, o a 2+ prove ciascuno, nessuno.
@@ -504,9 +560,10 @@ def _senza_db(base: dict, testo, state) -> dict[str, object]:
     cc = st["country"]
     vincolato = None
     if testo and str(testo).strip():
-        v, _ = risolvi_con_evidenza(str(testo), country=cc, state=state)
-        if v is not None and v.status == "resolved" and v.state:
-            vincolato = v
+        v, _ = risolvi_con_evidenza(str(testo), country=cc, state=state, export=True)
+        if (v is not None and v.status == "resolved" and v.state
+                and _chiave(v.state) == _chiave(st["nome"])):
+            vincolato = v  # citta' tenuta solo se proprio in quella regione
     if vincolato is None:
         vincolato = GeoResult(country=cc, state=st["nome"],
                               status="resolved")
@@ -537,7 +594,10 @@ def _geo_dict(paese, risultato) -> dict[str, object]:
         "state": risultato.state if ok else None,
         "city": risultato.city if ok else None,
         "geoname_id": risultato.geonameid if ok else None,
-        "geo_status": "resolved" if paese is not None else "unresolved",
+        # Stato del risolutore quando c'e' (come la vecchia geografia_export:
+        # paese DB con localita' non risolta = «unresolved»).
+        "geo_status": (risultato.status if paese is not None and risultato is not None
+                       else "unresolved"),
         "remote_scope": risultato.remote_scope if risultato is not None else None,
         "latitude": risultato.lat if ok else None,
         "longitude": risultato.lon if ok else None,
@@ -557,7 +617,7 @@ def _forza(testo: str, cc: str) -> tuple[int, int]:
     resolver = resolver_globale()
     if not cc or resolver is None:
         return 0, 0
-    _r, ev = risolvi_con_evidenza(testo)
+    _r, ev = risolvi_con_evidenza(testo, export=True)
     if (ev in ("prefisso_ats", "dipartimento_fr") and _r is not None
             and _r.country == cc):
         return 2, 2
