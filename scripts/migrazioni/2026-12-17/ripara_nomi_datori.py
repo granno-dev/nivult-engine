@@ -281,7 +281,8 @@ def righe_da_undo(conn, batch: str) -> list[dict]:
     per = {}
     for vid, tab, chiave, prima, dopo in conn.execute(
             "SELECT id, tabella, chiave, prima, dopo FROM migration_undo_log"
-            " WHERE batch = %s::uuid AND rolled_back_at IS NULL ORDER BY id", (batch,)).fetchall():
+            " WHERE batch = %s::uuid AND script = %s AND rolled_back_at IS NULL ORDER BY id",
+            (batch, SCRIPT)).fetchall():
         v = per.setdefault(chiave["account"], {"account": chiave["account"], "claim_ids": [],
                                                "company_domains": [], "undo_ids": []})
         v["undo_ids"].append(vid)
@@ -301,6 +302,66 @@ def batch_aperti(conn) -> list[dict]:
             for b, s, h, n, t in conn.execute(
                 "SELECT batch, script, piano_sha256, count(*), min(applied_at) FROM migration_undo_log"
                 " WHERE rolled_back_at IS NULL GROUP BY 1, 2, 3 ORDER BY 5").fetchall()]
+
+
+def rilascia(conn, account: str, *, scrivi: bool) -> dict:
+    """Toglie la marca `ripara:%` da UNA azienda (lapide compresa) e dai suoi
+    `company_domains` ancora marcati: `ripara:` diventa `rilasciato:`, cosi' la
+    provenienza resta leggibile e il trigger non protegge piu' la riga. Una
+    riga, una transazione, con la voce in `migration_undo_log`. `account` e'
+    `platform/slug` oppure l'uuid di ats_companies."""
+    import uuid
+    r = conn.execute("SELECT id::text, company_name, company_name_source, site_domain,"
+                     " site_domain_source FROM ats_companies WHERE platform_id || '/' || slug = %s"
+                     " OR id::text = %s", (account, account)).fetchall()
+    if len(r) != 1:
+        return {"rilasciata": False, "motivo": "azienda_non_unica", "trovate": len(r)}
+    cid, _nome, fn, _dom, fd = r[0]
+    cds = [tuple(x) for x in conn.execute(
+        "SELECT domain, company_name, company_name_source FROM company_domains"
+        " WHERE company_name_source LIKE 'ripara:%%' AND domain IN"
+        " (SELECT chiave->>'domain' FROM migration_undo_log WHERE tabella = 'company_domains'"
+        "   AND chiave->>'account' IN (SELECT chiave->>'account' FROM migration_undo_log"
+        "                               WHERE tabella = 'ats_companies' AND chiave->>'id' = %s))",
+        (cid,)).fetchall()]
+    marcata = (fn or "").startswith("ripara:") or (fd or "").startswith("ripara:")
+    out = {"rilasciata": False, "account": account, "company_id": cid, "marcata": marcata,
+           "company_domains_marcati": len(cds), "a_secco": not scrivi}
+    if not marcata and not cds:
+        out["motivo"] = "nessuna_marca"
+        return out
+    if not scrivi:
+        return out
+    with conn.transaction():
+        conn.execute("SET LOCAL nivult.ripara_nomi = 'on'")
+        batch = str(uuid.uuid4())
+        cur = conn.execute(
+            "UPDATE ats_companies SET"
+            " company_name_source = regexp_replace(company_name_source, '^ripara:', 'rilasciato:'),"
+            " site_domain_source = regexp_replace(site_domain_source, '^ripara:', 'rilasciato:')"
+            " WHERE id = %s::uuid AND company_name_source IS NOT DISTINCT FROM %s"
+            " AND site_domain_source IS NOT DISTINCT FROM %s", (cid, fn, fd))
+        if cur.rowcount != 1:
+            raise Salta("ats_companies")
+        voci = [("ats_companies", {"account": account, "id": cid},
+                 {"company_name_source": fn, "site_domain_source": fd},
+                 {"company_name_source": (fn or "").replace("ripara:", "rilasciato:", 1) if fn else fn,
+                  "site_domain_source": (fd or "").replace("ripara:", "rilasciato:", 1) if fd else fd})]
+        for d, _n, f in cds:
+            conn.execute("UPDATE company_domains SET company_name_source ="
+                         " regexp_replace(company_name_source, '^ripara:', 'rilasciato:')"
+                         " WHERE domain = %s AND company_name_source = %s", (d, f))
+            voci.append(("company_domains", {"account": account, "domain": d},
+                         {"company_name_source": f},
+                         {"company_name_source": f.replace("ripara:", "rilasciato:", 1)}))
+        with conn.cursor() as c2:
+            c2.executemany(
+                "INSERT INTO migration_undo_log (batch, script, piano_sha256, tabella, chiave,"
+                " prima, dopo) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)",
+                [(batch, SCRIPT + ":rilascia", "", t, Jsonb(k), Jsonb(p_), Jsonb(d_))
+                 for t, k, p_, d_ in voci])
+    out.update(rilasciata=True, batch=batch)
+    return out
 
 
 def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
@@ -383,6 +444,8 @@ def main(argv=None) -> int:
     ap.add_argument("--attese", type=int)
     ap.add_argument("--annulla", action="store_true")
     ap.add_argument("--batch")
+    ap.add_argument("--rilascia", action="store_true")
+    ap.add_argument("--id")
     ap.add_argument("--conferma", action="store_true")
     a = ap.parse_args(argv)
     if a.genera_piano:
@@ -391,11 +454,14 @@ def main(argv=None) -> int:
                                                  "raw": a.raw, "fuori_piano": scarti})
         print(json.dumps({k: meta[k] for k in ("righe", "sha256")} | {"fuori_piano": len(scarti)}))
         return 0
+    if a.rilascia and (not a.id or a.annulla):
+        print("STOP: --rilascia richiede --id <account> e non si combina con --annulla", file=sys.stderr)
+        return 2
     if a.annulla and a.conferma and not a.batch:
         print("STOP: --annulla --conferma richiede --batch", file=sys.stderr)
         return 2
     righe = []
-    if not a.annulla:
+    if not a.annulla and not a.rilascia:
         if a.sha256 is None or a.attese is None:
             print("STOP: servono --sha256 e --attese", file=sys.stderr)
             return 2
@@ -408,6 +474,15 @@ def main(argv=None) -> int:
         if not migrazione_presente(conn):
             print("STOP: migrazione 0138 assente (undo/trigger)", file=sys.stderr)
             return 2
+        if a.rilascia:
+            import psycopg
+            try:
+                out = rilascia(conn, a.id, scrivi=a.conferma)
+            except (Salta, psycopg.Error) as e:
+                print(json.dumps({"rilasciata": False, "errore": type(e).__name__ + ":" + str(e)[:80]}))
+                return 1
+            print(json.dumps(out, ensure_ascii=False))
+            return 0 if out.get("rilasciata") or not a.conferma else 1
         if a.annulla:
             if not a.batch:
                 print(json.dumps({"batch_aperti": batch_aperti(conn)}, ensure_ascii=False))

@@ -679,10 +679,13 @@ def applica_a(workdir: Path, dsn: str, *, conferma: bool = False,
                     nsd = None if sd in domini else sd
                     nld = None if ld in domini else ld
                     if (nsd, nld) != (sd, ld):
-                        scritti += cur.execute(
+                        # valore riletto: il trigger 0138 puo' rimettere quello curato
+                        r = cur.execute(
                             "UPDATE ats_companies SET site_domain=%s, "
-                            "logo_domain=%s WHERE id=%s::uuid",
-                            (nsd, nld, i)).rowcount
+                            "logo_domain=%s WHERE id=%s::uuid "
+                            "RETURNING site_domain, logo_domain",
+                            (nsd, nld, i)).fetchone()
+                        scritti += int(r is not None and tuple(r) == (nsd, nld))
     if conferma:
         Path(backup_file).write_text(json.dumps(backup, ensure_ascii=False))
     out = {"azione": "a", "conferma": conferma,
@@ -707,11 +710,14 @@ def annulla_a(workdir: Path, dsn: str, *, conferma: bool = False,
         if conferma:
             with con.transaction():
                 for riga in backup:
-                    scritti += cur.execute(
+                    r = cur.execute(
                         "UPDATE ats_companies SET site_domain=%s, "
-                        "logo_domain=%s WHERE id=%s::uuid",
+                        "logo_domain=%s WHERE id=%s::uuid "
+                        "RETURNING site_domain, logo_domain",
                         (riga["site_domain"], riga["logo_domain"],
-                         riga["id"])).rowcount
+                         riga["id"])).fetchone()
+                    scritti += int(r is not None and tuple(r) == (
+                        riga["site_domain"], riga["logo_domain"]))
     out = {"azione": "annulla-a", "conferma": conferma,
            "ripristinati": scritti if conferma else len(backup),
            "generato_at": dt.datetime.now(dt.UTC).isoformat()}
@@ -746,11 +752,12 @@ def applica_b(workdir: Path, dsn: str, *, conferma: bool = False,
                 lotto = applicabili[i:i + 500]
                 with con.transaction():
                     for c in lotto:
-                        scritti += cur.execute(
+                        r = cur.execute(
                             "UPDATE ats_companies SET site_domain=%s, "
                             "site_domain_source=%s WHERE id=%s::uuid "
-                            "AND site_domain IS NULL",
-                            (c["domain"], MARCAATORE_B, c["tid"])).rowcount
+                            "AND site_domain IS NULL RETURNING site_domain",
+                            (c["domain"], MARCAATORE_B, c["tid"])).fetchone()
+                        scritti += int(r is not None and r[0] == c["domain"])
     out = {"azione": "b", "conferma": conferma,
            "applicabili": len(applicabili), "scritti": scritti if conferma else 0,
            "generato_at": dt.datetime.now(dt.UTC).isoformat()}
@@ -773,10 +780,10 @@ def annulla_b(workdir: Path, dsn: str, *, conferma: bool = False,
         scritti = 0
         if conferma:
             with con.transaction():
-                scritti = cur.execute(
+                scritti = len(cur.execute(
                     "UPDATE ats_companies SET site_domain=NULL, "
-                    "site_domain_source=NULL WHERE site_domain_source=%s",
-                    (MARCAATORE_B,)).rowcount
+                    "site_domain_source=NULL WHERE site_domain_source=%s "
+                    "RETURNING id", (MARCAATORE_B,)).fetchall())
     out = {"azione": "annulla-b", "conferma": conferma,
            "marcatori": n, "ripristinati": scritti if conferma else 0,
            "generato_at": dt.datetime.now(dt.UTC).isoformat()}

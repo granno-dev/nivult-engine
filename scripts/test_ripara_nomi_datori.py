@@ -183,6 +183,7 @@ def test_sql_uguale_allo_specchio(conn):
     for nome, p, s in CASI:   # col contesto il SQL resta piu' permissivo
         sql = conn.execute("SELECT " + sql_nome_valido("%(n)s::text", "%(p)s::text", "%(s)s::text"),
                            {"n": nome, "p": p, "s": s}).fetchone()[0]
+        assert sql or not nome_valido(nome, p, s), (nome, p, s)
 
 
 def _impronta(c):
@@ -306,3 +307,29 @@ def test_rowcount_zero_salta_tutta_la_riga(conn, tmp_path):
     assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[0],)).fetchone()[0] == "Q12345"
     assert conn.execute("SELECT status FROM company_claims WHERE claim_id=%s", (cl[0],)).fetchone()[0] == "active"
     assert conn.execute("SELECT count(*) FROM migration_undo_log").fetchone()[0] == 0
+
+
+def test_rilascia_toglie_la_marca_anche_sulla_lapide(conn, tmp_path, monkeypatch, capsys):
+    p, meta, ids, _cl = _semina(conn, tmp_path)
+    assert _main(monkeypatch, "--piano", p, "--sha256", meta["sha256"], "--attese", "4", "--conferma") == 0
+    capsys.readouterr()
+    conn.execute("UPDATE ats_companies SET company_name='Crawler' WHERE id=%s", (ids[1],))
+    assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[1],)).fetchone()[0] is None
+    assert _main(monkeypatch, "--rilascia") == 2                              # manca --id
+    assert _main(monkeypatch, "--rilascia", "--id", "icims/t1") == 0           # prova: non scrive
+    st = json.loads(capsys.readouterr().out)
+    assert st["a_secco"] and st["marcata"] and not st["rilasciata"]
+    assert conn.execute("SELECT company_name_source FROM ats_companies WHERE id=%s",
+                        (ids[1],)).fetchone()[0] == rip.SORGENTE
+    assert _main(monkeypatch, "--rilascia", "--id", "icims/t1", "--conferma") == 0
+    st = json.loads(capsys.readouterr().out)
+    assert st["rilasciata"], st
+    fonte = conn.execute("SELECT company_name_source FROM ats_companies WHERE id=%s", (ids[1],)).fetchone()[0]
+    assert fonte.startswith("rilasciato:") and not fonte.startswith("ripara:")
+    conn.execute("UPDATE ats_companies SET company_name='Crawler' WHERE id=%s", (ids[1],))
+    assert conn.execute("SELECT company_name FROM ats_companies WHERE id=%s", (ids[1],)).fetchone()[0] == "Crawler"
+    assert conn.execute("SELECT count(*) FROM migration_undo_log WHERE batch=%s::uuid",
+                        (st["batch"],)).fetchone()[0] == 1
+    # seconda volta: niente marca, niente scrittura
+    assert _main(monkeypatch, "--rilascia", "--id", "icims/t1", "--conferma") == 1
+    assert json.loads(capsys.readouterr().out)["motivo"] == "nessuna_marca"

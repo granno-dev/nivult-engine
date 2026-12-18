@@ -21,13 +21,27 @@
 --    transazione della riga riparata. Nessun GRANT: la legge e scrive solo il
 --    proprietario delle tabelle ATS (ATS_DATABASE_URL), non nivult_app.
 --
+-- 4. Ordine dei lock (tutti nella stessa transazione, fino al commit, ognuno
+--    con attesa massima di 5 s): prima `ats_companies` (solo il trigger),
+--    poi `company_domains` (colonna e trigger), sempre in quest'ordine; la
+--    tabella nuova `migration_undo_log` non confligge con nessuno. Se un lock
+--    non arriva in 5 s la migrazione fallisce intera e si ripete.
+-- 5. DELETE: nessun trigger. Nel codice cancellano righe di queste tabelle
+--    solo `scripts/consolida_slug_caso.py` (a mano, tenant duplicato per
+--    maiuscole) e `radar_indeed.py` (solo `company_domains` con
+--    `status='pending'` della propria sorgente, mai righe curate); la
+--    cancellazione di un duplicato e' una decisione esplicita di chi lancia
+--    lo script e il registro di annullamento resta leggibile.
+-- 6. Privilegi: nessun GRANT. L'undo lo scrive il ruolo di
+--    ATS_DATABASE_URL (proprietario delle tabelle ATS), lo stesso che crea la
+--    tabella; gli ALTER DEFAULT PRIVILEGES della 0010 valgono per il database
+--    `nivult`, non per `nivult_ats`.
+--
 -- NON applicare a mano sul caldo: `python -m nivult.migrate up --scope ats`
 -- su autorizzazione di Giuseppe. Lo script
 -- scripts/migrazioni/2026-12-17/ripara_nomi_datori.py rifiuta di partire
 -- se questa migrazione manca.
 SET LOCAL lock_timeout = '5s';
-
-ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS company_name_source text;
 
 CREATE TABLE IF NOT EXISTS migration_undo_log (
     id bigserial PRIMARY KEY,
@@ -72,6 +86,8 @@ CREATE TRIGGER a0_ats_companies_conserva_ripara
     WHEN (OLD.company_name_source LIKE 'ripara:%'
           OR OLD.site_domain_source LIKE 'ripara:%')
     EXECUTE FUNCTION ats_companies_conserva_ripara();
+
+ALTER TABLE company_domains ADD COLUMN IF NOT EXISTS company_name_source text;
 
 CREATE OR REPLACE FUNCTION company_domains_conserva_ripara() RETURNS trigger
 LANGUAGE plpgsql AS $$
