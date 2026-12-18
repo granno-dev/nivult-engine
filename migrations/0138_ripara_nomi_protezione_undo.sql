@@ -21,17 +21,24 @@
 --    transazione della riga riparata. Nessun GRANT: la legge e scrive solo il
 --    proprietario delle tabelle ATS (ATS_DATABASE_URL), non nivult_app.
 --
--- 4. Ordine dei lock (tutti nella stessa transazione, fino al commit, ognuno
---    con attesa massima di 5 s): prima `ats_companies` (solo il trigger),
---    poi `company_domains` (colonna e trigger), sempre in quest'ordine; la
---    tabella nuova `migration_undo_log` non confligge con nessuno. Se un lock
---    non arriva in 5 s la migrazione fallisce intera e si ripete.
+-- 4. Lock (tutti nella stessa transazione, fino al commit, ognuno con attesa
+--    massima di 5 s), sempre in quest'ordine: prima `ats_companies`
+--    (`CREATE OR REPLACE TRIGGER`: ShareRowExclusiveLock, le letture
+--    passano, le scritture aspettano), poi `company_domains`
+--    (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`: AccessExclusiveLock BREVE,
+--    che ferma anche le letture per l'istante dell'ALTER ma resta tenuto fino
+--    al commit; poi `CREATE OR REPLACE TRIGGER`, ShareRowExclusive). Niente
+--    `DROP TRIGGER`: prenderebbe AccessExclusive. La tabella nuova
+--    `migration_undo_log` non confligge con nessuno. Se un lock non arriva
+--    in 5 s la migrazione fallisce intera e si ripete.
 -- 5. DELETE: nessun trigger. Nel codice cancellano righe di queste tabelle
 --    solo `scripts/consolida_slug_caso.py` (a mano, tenant duplicato per
 --    maiuscole) e `radar_indeed.py` (solo `company_domains` con
---    `status='pending'` della propria sorgente, mai righe curate); la
---    cancellazione di un duplicato e' una decisione esplicita di chi lancia
---    lo script e il registro di annullamento resta leggibile.
+--    `status='pending'` della propria sorgente, mai righe curate).
+--    Il DELETE di `consolida_slug_caso.py` NON e' innocuo su righe riparate:
+--    lo script salta ogni coppia in cui una delle due righe ha
+--    `company_name_source` o `site_domain_source` che inizia con `ripara:`
+--    (contata come `saltato`), cosi' una riparazione non si perde in silenzio.
 -- 6. Privilegi: nessun GRANT. L'undo lo scrive il ruolo di
 --    ATS_DATABASE_URL (proprietario delle tabelle ATS), lo stesso che crea la
 --    tabella; gli ALTER DEFAULT PRIVILEGES della 0010 valgono per il database
@@ -79,8 +86,7 @@ $$;
 
 -- Il nome comincia con «a0_» perche' i trigger BEFORE scattano in ordine
 -- alfabetico: chi viene dopo vede gia' il valore conservato.
-DROP TRIGGER IF EXISTS a0_ats_companies_conserva_ripara ON ats_companies;
-CREATE TRIGGER a0_ats_companies_conserva_ripara
+CREATE OR REPLACE TRIGGER a0_ats_companies_conserva_ripara
     BEFORE UPDATE ON ats_companies
     FOR EACH ROW
     WHEN (OLD.company_name_source LIKE 'ripara:%'
@@ -101,8 +107,7 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS a0_company_domains_conserva_ripara ON company_domains;
-CREATE TRIGGER a0_company_domains_conserva_ripara
+CREATE OR REPLACE TRIGGER a0_company_domains_conserva_ripara
     BEFORE UPDATE ON company_domains
     FOR EACH ROW
     WHEN (OLD.company_name_source LIKE 'ripara:%')

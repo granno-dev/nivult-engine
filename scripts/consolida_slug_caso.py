@@ -83,9 +83,31 @@ def ids_di(conn, pid: str, slug: str):
         (pid, slug)).fetchall())
 
 
+def e_riparata(*sorgenti) -> bool:
+    """True se una marcatura di provenienza dice «riparata» (`ripara:...`):
+    quella riga e' stata corretta a mano e il DELETE la perderebbe."""
+    return any(isinstance(x, str) and x.startswith("ripara:") for x in sorgenti)
+
+
+def motivo_ripara(conn, pid: str, canonico: str, dupe: str) -> str | None:
+    """Motivo di salto se una delle due righe della coppia e' riparata."""
+    righe = conn.execute(
+        """SELECT slug, company_name_source, site_domain_source FROM ats_companies
+           WHERE platform_id = %s AND slug = ANY(%s)""", (pid, [canonico, dupe])).fetchall()
+    for _slug, cns, sds in righe:
+        if e_riparata(cns, sds):
+            return ("riga riparata (`ripara:` in company_name_source/"
+                    "site_domain_source): il DELETE la perderebbe, si decide a mano")
+    return None
+
+
 def fondi(conn, pid: str, canonico: str, dupe: str, applica: bool) -> dict:
     """Sposta le uniche, cancella le copie, toglie il tenant duplicato."""
     st = {"mosse": 0, "cancellate": 0, "saltato": None}
+    motivo = motivo_ripara(conn, pid, canonico, dupe)
+    if motivo:
+        st["saltato"] = motivo
+        return st
     righe_dupe = ids_di(conn, pid, dupe)
     ids_can = set(ids_di(conn, pid, canonico).values())
     if righe_dupe:
