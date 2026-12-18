@@ -1409,6 +1409,14 @@
       "Coverage": {
         "type": "object",
         "properties": {
+          "companies_with_open_jobs": {
+            "type": "object",
+            "description": "Company field fill rates computed only on company records with at least one open job posting; denominator is companies_hiring. Present only when the export declares it; companies is unchanged",
+            "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          "companies_total": { "type": "integer", "description": "All company records in the snapshot" },
+          "companies_hiring": { "type": "integer", "description": "Company records with open job postings; denominator of companies_with_open_jobs" },
+          "companies_coverage_base": { "type": "string", "enum": ["companies_with_open_jobs"], "description": "Base of the companies_with_open_jobs percentages" },
           "companies": {
             "type": "object",
             "description": "Company field fill rates nested under companies",

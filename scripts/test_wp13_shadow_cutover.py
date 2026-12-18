@@ -436,7 +436,8 @@ def test_costruisci_e_api_con_chiavi_hiring_del_manifest(tmp_path, monkeypatch):
         assert c["companies_total"] == h["companies_total"] == len(projection["golden"])
         assert c["companies_hiring"] == h["companies_hiring"]
         assert c["companies_coverage_base"] == "companies_with_open_jobs"
-        assert c["companies"] == h["coverage_shadow_hiring"]
+        assert c["companies_with_open_jobs"] == h["coverage_shadow_hiring"]
+        assert c["companies"] == projection["coverage_shadow"]
         assert c["description"] == 80.0
     finally:
         if dati._con is not None:

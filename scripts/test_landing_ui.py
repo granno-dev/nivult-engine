@@ -349,6 +349,7 @@ class LandingSourceTest(unittest.TestCase):
 
         hiring = run_node({"status": 200, "body": {
             **TODAY_COVERAGE_RESPONSE, "companies_total": 221766,
+            "companies_with_open_jobs": {"domain": 73.1},
             "companies_hiring": 71200,
             "companies_coverage_base": "companies_with_open_jobs"}})
         self.assertEqual(
@@ -357,6 +358,7 @@ class LandingSourceTest(unittest.TestCase):
             "with open job postings")
         incoerente = run_node({"status": 200, "body": {
             **TODAY_COVERAGE_RESPONSE, "companies_total": 10, "companies_hiring": 20,
+            "companies_with_open_jobs": {"domain": 73.1},
             "companies_coverage_base": "companies_with_open_jobs"}})
         self.assertEqual(incoerente["companyCount"],
                          "73,736 company records in this snapshot")

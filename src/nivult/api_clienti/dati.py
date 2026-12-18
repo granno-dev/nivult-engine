@@ -1760,8 +1760,8 @@ def copertura() -> dict:
 
 def _copertura_hiring(out: dict) -> dict:
     """Shadow: copertura sulle aziende con offerte aperte, se il manifest la
-    dichiara (chiavi nuove). Sostituisce `companies` e aggiunge
-    `companies_total`, `companies_hiring`, `companies_coverage_base`; senza
+    dichiara (chiavi nuove). `companies` NON cambia; aggiunge
+    `companies_with_open_jobs`, `companies_total`, `companies_hiring`, `companies_coverage_base`; senza
     le chiavi (db vecchio, meta illeggibile) restituisce {} e resta il
     comportamento precedente."""
     try:
@@ -1772,7 +1772,7 @@ def _copertura_hiring(out: dict) -> dict:
         return {}
     if not isinstance(cop, dict) or not cop or hiring <= 0 or totale < hiring:
         return {}
-    return {"companies": cop, "companies_total": totale,
+    return {"companies_with_open_jobs": cop, "companies_total": totale,
             "companies_hiring": hiring,
             "companies_coverage_base": "companies_with_open_jobs"}
 
@@ -1817,6 +1817,10 @@ def _copertura_calcola(mode: str) -> dict:
     return out
 
 
+_META_HIRING = frozenset(
+    {"coverage_shadow_hiring", "companies_total", "companies_hiring"})
+
+
 def stato_export() -> dict:
     """Lo stato dell'export, nella forma servita dal router.
 
@@ -1826,7 +1830,7 @@ def stato_export() -> dict:
     (data, righe, file): i campi si aggiungono, non si rinominano mai.
     """
     meta = _meta()
-    out = dict(meta)
+    out = {k: v for k, v in meta.items() if k not in _META_HIRING}
     out["data"] = meta.get("data_export")
     out["righe"] = {"offerte": meta.get("offerte"),
                     "aziende": meta.get("aziende"),
