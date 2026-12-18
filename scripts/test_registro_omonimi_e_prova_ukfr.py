@@ -289,12 +289,12 @@ def test_scrivi_scheda_salva_evidence_e_non_tocca_le_chiavi_esistenti():
     assert "EXCLUDED.evidence IS NULL THEN aziende_registro.evidence" in visti[0][0]
 
 
-def _giro_arricchisci(tmp_path, monkeypatch, registro_id):
+def _giro_arricchisci(tmp_path, monkeypatch, registro_id, scrivi_lista=True):
     lista = tmp_path / "svuota.tsv"
-    lista.write_text("golden_id\tpaese\tcompany\tfonte\tregistro_id\n"
+    scrivi_lista and lista.write_text("golden_id\tpaese\tcompany\tfonte\tregistro_id\n"
                      "a\tGB\tUkmed\tcompanies_house\t06461129\n"
                      "b\tGB\tThe Birches Nursery\tcompanies_house\t17229769\n")
-    monkeypatch.setenv("UKFR_SVUOTA_LISTA", str(lista))
+    scrivi_lista and monkeypatch.setenv("UKFR_SVUOTA_LISTA", str(lista))
     inserti = []
 
     class _Cur:
@@ -350,3 +350,89 @@ def test_numero_diverso_con_prova_non_circolare_resta_ammesso(tmp_path, monkeypa
     assert stats["schede"] == 1 and len(inserti) == 1
     ev = json.loads(inserti[0]["evidence"])
     assert ev["prova_ukfr"]["regola"] == "B2:pdl_locality+B3:pdl_founded"
+
+
+# ── 18/12 revisione: provenienze composte, vuote, lista fail-closed ───
+
+@pytest.mark.parametrize("fonte,ok", [
+    ("gleif+cctld", False), ("GLEIF", False), ("sirene:bulk", False),
+    ("companies_house+cctld", False), ("pdl+cctld", True), ("sito", True),
+    ("offerte", True), ("", False), (None, False), ("  ", False), ("+cctld", False)])
+def test_fonte_indipendente_composte(fonte, ok):
+    assert ri._fonte_indipendente(fonte) is ok
+
+
+def test_valuta_scarta_provenienze_composte_e_vuote():
+    for f in ("gleif+cctld", "GLEIF", "sirene:bulk", "", None):
+        det = [{"city": "", "zipcode": "M1 1AE", "country": "GB", "fonte": f}]
+        assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, det, []) is None
+        assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {"pdl_founded": "2017"}, [],
+                                     [{"fonte": f, "founded": "2017-01-01"}]) is None
+    det = [{"city": "", "zipcode": "M1 1AE", "country": "GB", "fonte": "pdl+cctld"}]
+    assert ri._valuta_prove_ukfr("GB", _scheda_uk(), {}, det, []) == "B1:pdl+cctld"
+
+
+def _conn_dettagli(hq_da):
+    class _Cur:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            if "SELECT to_regclass" in sql:
+                return _Cur([("aziende_dettagli",)])
+            if "pdl_locality, pdl_country" in sql:
+                return _Cur([])
+            if "FROM aziende_dettagli" in sql:
+                return _Cur([("Manchester", "M1 1AE", "GB", hq_da)])
+            return _Cur([])
+    return _Conn()
+
+
+@pytest.mark.parametrize("hq_da,atteso", [
+    ("gleif+cctld", None), ("companies_house+cctld", None), ("", None),
+    (None, None), ("sito", "B1:sito")])
+def test_prova_db_hq_da_composto_o_vuoto(hq_da, atteso):
+    assert ri.prova_indipendente_ukfr(_conn_dettagli(hq_da), "c", "p", "s", "GB",
+                                      _scheda_uk(), "Acme") == atteso
+
+
+@pytest.mark.parametrize("contenuto", [None, "", "golden_id\tpaese\n", "fonte\tregistro_id\n",
+                                       "fonte\tx\ncompanies_house\t1\n"])
+def test_lista_assente_illeggibile_vuota_fail_chiuso(tmp_path, monkeypatch, contenuto):
+    p = tmp_path / "l.tsv"
+    if contenuto is not None:
+        p.write_text(contenuto)
+    monkeypatch.setenv("UKFR_SVUOTA_LISTA", str(p))
+    assert ri._svuotati_ukfr() is None
+    stats, inserti = _giro_arricchisci(tmp_path, monkeypatch, "99999999", scrivi_lista=False)
+    assert inserti == [] and stats["ukfr_lista_assente"] == 1
+    assert "ukfr_bocciate_senza_prova" not in stats and stats["schede"] == 0
+
+
+def test_lista_binaria_illeggibile_fail_chiuso(tmp_path, monkeypatch):
+    p = tmp_path / "l.tsv"
+    p.write_bytes(b"\xff\xfe\x00\x80")
+    monkeypatch.setenv("UKFR_SVUOTA_LISTA", str(p))
+    assert ri._svuotati_ukfr() is None
+
+
+def test_numero_normalizzato_prefisso_minuscolo(tmp_path, monkeypatch):
+    lista = tmp_path / "l.tsv"
+    lista.write_text("fonte\tregistro_id\ncompanies_house\t SC 123456\n")
+    monkeypatch.setenv("UKFR_SVUOTA_LISTA", str(lista))
+    assert ("companies_house", "SC123456") in ri._svuotati_ukfr()
+    stats, inserti = _giro_arricchisci(tmp_path, monkeypatch, "sc123456", scrivi_lista=False)
+    assert inserti == [] and stats["ukfr_gia_svuotato"] == 1
+
+
+def test_bloccato_da_lista_conta_solo_in_gia_svuotato(tmp_path, monkeypatch):
+    stats, _ = _giro_arricchisci(tmp_path, monkeypatch, "06461129")
+    assert stats["ukfr_gia_svuotato"] == 1
+    assert "ukfr_bocciate_senza_prova" not in stats

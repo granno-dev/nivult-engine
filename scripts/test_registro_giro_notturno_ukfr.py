@@ -93,10 +93,10 @@ class _DbFinto:
             if t.get("hq_da"):
                 return _Cur([(t.get("hq_city"), t.get("hq_zipcode"), t.get("hq_country"), t["hq_da"])])
             return _Cur([])
-        if "AND fonte <> ALL" in sql:
+        if "FROM aziende_registro WHERE company_id" in sql:
+            # il filtro delle provenienze non indipendenti e' ora in Python
             rows = [(f, r["city"], r["postal_code"], r["country"], r["founded"])
-                    for (cid, f), r in self.schede.items()
-                    if cid == params[0] and f not in params[1]]
+                    for (cid, f), r in self.schede.items() if cid == params[0]]
             return _Cur(rows)
         if "INSERT INTO aziende_registro" in sql:
             self.insert_scheda += 1
@@ -156,7 +156,10 @@ def test_ramo_non_riabbina_svuotati_gleif_t1_circolare_ukmed():
     # Scheda GLEIF T1 rimasta dopo lo svuotamento: stesso CAP/fondazione del numero sbagliato
     db.schede[("ukmed", "gleif")] = {"fonte": "gleif", "city": "BOLTON", "postal_code": "BL6 6HG",
                                      "country": "GB", "founded": "2007-12-31"}
-    with _client_gb_singolo("06461129", "UKMED LTD", "BL6 6HG", "BOLTON", "2007-12-31") as cli:
+    # lista finta con altro numero: qui si prova il cancello sulla prova
+    # circolare, non il blocco D (che e' coperto dai test dedicati)
+    with _client_gb_singolo("06461129", "UKMED LTD", "BL6 6HG", "BOLTON", "2007-12-31") as cli, \
+            mock.patch.object(ri, "_svuotati_ukfr", return_value=frozenset({("x", "0")})):
         stats = _run_arricchisci(ri, db, cli, "GB")
     assert stats["ukfr_bocciate_senza_prova"] == 1
     assert stats["schede"] == 0
@@ -212,6 +215,10 @@ def _carica_prod():
 
 
 def test_produzione_oggi_riabbinerebbe_gli_svuotati_quindi_rilascio_precede():
+    if PROD_FILE.is_file():
+        codice = PROD_FILE.read_text(encoding="utf-8", errors="replace")
+        if "svuota_ukfr4_lista" in codice or "prova_indipendente_ukfr" in codice:
+            pytest.skip("la produzione ha gia' il cancello (prova/lista): il test descrive lo stato pre-rilascio")
     prod = _carica_prod()
     # Senza il cancello R1/R2 del ramo, la versione in produzione riaggancia
     # subito uno svuotato senza alcuna prova indipendente (Ukmed / Joko / Field).

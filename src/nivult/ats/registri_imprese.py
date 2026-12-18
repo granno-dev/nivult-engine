@@ -867,6 +867,18 @@ _FONTI_REGISTRO_NAZIONALI = frozenset({
 _FONTI_NON_INDIPENDENTI = _FONTI_REGISTRO_NAZIONALI | frozenset({
     "gleif", "lei", "opencorporates", "registro", "registry", "registro_imprese",
 })
+def _fonte_indipendente(fonte) -> bool:
+    """Una provenienza vale come prova solo se NON e' derivata dal registro.
+    Composte («gleif+cctld», «sirene:bulk»): ogni pezzo separato da «+», e di
+    ciascuno la parte prima di «:»; basta UN pezzo non indipendente per
+    escluderla (criterio conservativo). Vuota/NULL: non e' una prova."""
+    f = (fonte or "").strip().lower() if isinstance(fonte, str) else ""
+    if not f:
+        return False
+    pezzi = [x.split(":", 1)[0].strip() for x in f.split("+")]
+    return all(x and x not in _FONTI_NON_INDIPENDENTI for x in pezzi)
+
+
 _CAP_DOM_UK = frozenset({
     "WC2H9JQ", "N17GU", "EC2A4NE", "EC1V2NX", "W1W7LT", "E10SG", "EC1N8PA",
     "EC2A4DB", "EC2M4RB", "SE19SG", "WC1H9JG", "WC1X8RP", "N16STL", "SW1Y4LB",
@@ -940,7 +952,7 @@ def _valuta_prove_ukfr_ev(paese: str, scheda: dict, pdl: dict,
     # B1/B2 solo da sedi non di registro (dettagli offerte/sito): mai da
     # reg_indip (GLEIF), la cui citta'/CAP e' eco del Golden o dello stesso
     # registro (T1/T2). reg_indip resta solo per B3 (anno, mai sufficiente).
-    sedi = [d for d in dettagli if d.get("fonte") not in _FONTI_NON_INDIPENDENTI]
+    sedi = [d for d in dettagli if _fonte_indipendente(d.get("fonte"))]
 
     b1 = b2 = b3 = v1 = v2 = v3 = None
     if cap_s and not (paese == "GB" and cap_s in _CAP_DOM_UK):
@@ -971,7 +983,7 @@ def _valuta_prove_ukfr_ev(paese: str, scheda: dict, pdl: dict,
             v3 = an_pdl
         else:
             for r in reg_indip:
-                if r.get("fonte") in _FONTI_NON_INDIPENDENTI:
+                if not _fonte_indipendente(r.get("fonte")):
                     continue
                 an_r = _anno4(r.get("founded"))
                 if an_r and abs(an_r - anno_s) <= 1:
@@ -993,10 +1005,15 @@ def _valuta_prove_ukfr_ev(paese: str, scheda: dict, pdl: dict,
                                    "anno_registro": anno_s, "versione": 2}}
 
 
-def _svuotati_ukfr() -> frozenset:
+def _num_ukfr(v) -> str:
+    return re.sub(r"\s+", "", str(v or "")).upper()
+
+
+def _svuotati_ukfr() -> frozenset | None:
     """(fonte, registro_id) gia' giudicati sbagliati e tolti: la lista di
-    svuotamento versionata (UKFR_SVUOTA_LISTA per cambiarla). Lista assente o
-    illeggibile = insieme vuoto, dichiarato nel log."""
+    svuotamento versionata (UKFR_SVUOTA_LISTA per cambiarla). Numeri normalizzati
+    (spazi tolti, maiuscolo). Lista assente, illeggibile, senza colonne o
+    vuota = None: il chiamante FALLISCE CHIUSO su GB/FR."""
     import csv
     import os
     from pathlib import Path
@@ -1004,12 +1021,19 @@ def _svuotati_ukfr() -> frozenset:
              Path(__file__).resolve().parents[3] / "registri-ukfr-dati" / "svuota_ukfr4_lista.tsv")
     try:
         with open(p, newline="", encoding="utf-8") as f:
-            return frozenset((r["fonte"].strip(), r["registro_id"].strip())
-                             for r in csv.DictReader(f, delimiter="\t")
-                             if r.get("fonte") and r.get("registro_id"))
-    except (OSError, KeyError):
-        log.warning("lista di svuotamento UK/FR non leggibile: %s", p)
-        return frozenset()
+            rd = csv.DictReader(f, delimiter="\t")
+            if not rd.fieldnames or not {"fonte", "registro_id"} <= set(rd.fieldnames):
+                log.error("lista di svuotamento UK/FR senza colonne fonte/registro_id: %s", p)
+                return None
+            ins = frozenset((r["fonte"].strip().lower(), _num_ukfr(r["registro_id"]))
+                            for r in rd if r.get("fonte") and r.get("registro_id"))
+    except (OSError, UnicodeDecodeError, csv.Error):
+        log.error("lista di svuotamento UK/FR non leggibile: %s", p)
+        return None
+    if not ins:
+        log.error("lista di svuotamento UK/FR vuota: %s", p)
+        return None
+    return ins
 
 
 def prova_indipendente_ukfr(c, company_id, pid: str, slug: str,
@@ -1038,15 +1062,15 @@ def prova_indipendente_ukfr_ev(c, company_id, pid: str, slug: str,
         d = c.execute(
             "SELECT hq_city, hq_zipcode, hq_country, hq_da FROM aziende_dettagli "
             "WHERE company_id = %s", (company_id,)).fetchone()
-        if d and (d[0] or d[1]) and (d[3] or "").strip().lower() not in _FONTI_NON_INDIPENDENTI:
+        if d and (d[0] or d[1]) and _fonte_indipendente(d[3]):
             dettagli.append({"city": d[0], "zipcode": d[1], "country": d[2],
-                             "fonte": (d[3] or "dettagli").strip().lower()})
+                             "fonte": d[3].strip().lower()})
     reg_indip = [
         {"fonte": r[0], "city": r[1], "postal_code": r[2], "country": r[3], "founded": r[4]}
         for r in c.execute(
             "SELECT fonte, city, postal_code, country, founded FROM aziende_registro "
-            "WHERE company_id = %s AND fonte <> ALL(%s)",
-            (company_id, sorted(_FONTI_NON_INDIPENDENTI))).fetchall()
+            "WHERE company_id = %s", (company_id,)).fetchall()
+        if _fonte_indipendente(r[0])      # composte comprese, filtro unico
     ]
     return _valuta_prove_ukfr_ev(paese, scheda, pdl, dettagli, reg_indip)
 
@@ -1113,17 +1137,26 @@ def arricchisci(dsn: str, limite: int = 1000,
             if esito:
                 settore, dip, fascia, scheda = (tuple(esito) + (None,))[:4]
             if paese in ("GB", "FR") and scheda:
-                if (fonte, str(scheda.get("registro_id") or "").strip()) in svuotati:
-                    # stesso numero gia' tolto come sbagliato: nemmeno con prova
+                bloccata = None
+                if svuotati is None:
+                    # lista non affidabile: fallire CHIUSO, nessuna scrittura UK/FR
+                    bloccata = "ukfr_lista_assente"
+                elif (str(fonte).lower(), _num_ukfr(scheda.get("registro_id"))) in svuotati:
+                    # stesso numero gia' tolto come sbagliato: nemmeno con prova.
+                    # Blocco per (fonte, numero), scelta conservativa: possibile
+                    # falso negativo su un altro tenant con lo stesso numero.
+                    bloccata = "ukfr_gia_svuotato"
+                if bloccata:
                     prova, evidence = None, None
-                    stats["ukfr_gia_svuotato"] = stats.get("ukfr_gia_svuotato", 0) + 1
+                    stats[bloccata] = stats.get(bloccata, 0) + 1
                 else:
                     prova, evidence = prova_indipendente_ukfr_ev(
                         c, cid, pid, slug, paese, scheda, nome)
                 if prova:
                     stats["ukfr_prova_indipendente"] = stats.get("ukfr_prova_indipendente", 0) + 1
                 else:
-                    stats["ukfr_bocciate_senza_prova"] = stats.get("ukfr_bocciate_senza_prova", 0) + 1
+                    if not bloccata:
+                        stats["ukfr_bocciate_senza_prova"] = stats.get("ukfr_bocciate_senza_prova", 0) + 1
                     settore = dip = fascia = scheda = None
             if settore or dip is not None:
                 stats["trovate"] += 1
