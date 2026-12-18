@@ -1211,7 +1211,38 @@ class GeoNamesResolver:
                     if esito is not None and esito[3] == "suddivisione":
                         del menz[seg]
                         break
+        menz = self._senza_menzioni_spurie(segs, menz)
         return set(menz.values())
+
+    def _senza_menzioni_spurie(self, segs: list[str],
+                               menz: dict[str, str]) -> dict[str, str]:
+        """Paese esplicito in coda (nome o ISO) con una citta' di quel paese
+        nella stringa: non contano come altri paesi le sigle in mezzo
+        («Cologne, NR, Germany», «Tianjin, TJ, CN») ne' i nomi che sono
+        citta' di quel paese («Columbia, Maryland, United States», «Salvador,
+        BR»). Resta il multi-paese se la sigla in mezzo forma una coppia
+        (citta', regione) di un altro paese («Athens, GA, GR»)."""
+        nomi = [s for s in segs if not s.isdigit()]
+        if len(menz) < 2 or not nomi or nomi[-1] not in menz:
+            return menz
+        cc = menz[nomi[-1]]
+        if not any(self._citta(s, cc, None) is not None
+                   for s in nomi[:-1] if not _CODICE_BREVE.fullmatch(s)):
+            return menz
+        tenuti = dict(menz)
+        for seg, altro in menz.items():
+            if altro == cc or seg == nomi[-1]:
+                continue
+            if _CODICE_BREVE.fullmatch(seg):
+                coppia = any(
+                    s["country"] != cc and self._citta(v, s["country"], s) is not None
+                    for s in self._suddivisioni_da_codice(seg) or []
+                    for v in nomi if v != seg and not _CODICE_BREVE.fullmatch(v))
+                if not coppia:
+                    del tenuti[seg]
+            elif self._citta(seg, cc, None) is not None:
+                del tenuti[seg]
+        return tenuti
 
     def _sembra_indirizzo(self, testo: str, segs: list[str]) -> bool:
         parole = _chiave(testo).split()

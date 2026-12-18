@@ -75,3 +75,86 @@ def test_mai_regione_fuori_dal_paese():
                     ("Columbia", "CO"), ("Newcastle", "AU")]:
         g = geografia_export(loc, db, None, None)
         assert _regione_nel_paese(g), (loc, g)
+
+
+@pytest.mark.parametrize("loc,db,atteso", [
+    ("Cologne, NR, Germany", "DE", "DE"),          # sigla in mezzo non e' un altro paese
+    ("Gdańsk, PG, Poland", "PL", "PL"),
+    ("Tianjin, TJ, CN", "CN", "CN"),
+    ("Zhuhai, GD, CN, 519080", "CN", "CN"),
+    ("Columbia, Maryland, United States", "US", "US"),
+    ("Salvador, BR", "BR", "BR"),
+    ("Jersey, United Kingdom", "GB", "GB"),        # DB = paese nominato nel testo
+    ("United States, RW, US", "US", "US"),
+    ("Dover, DE", "US", "US"),                     # negativo: Delaware resta
+])
+def test_paese_esplicito_in_coda(loc, db, atteso):
+    g = geografia_export(loc, db, None, None)
+    assert g["country"] == atteso
+    assert _regione_nel_paese(g)
+
+
+def test_sigla_regione_di_altro_paese_resta_multi():
+    # «Athens, GA»: GA e' la Georgia US con Athens dentro: il lettore non la
+    # scavalca col GR in coda (resta multi-paese, nessun paese).
+    from nivult.ats.geonames import risolvi_con_evidenza
+    res, _ev = risolvi_con_evidenza("Athens, GA, GR")
+    assert res is None or res.country is None
+
+
+@pytest.mark.parametrize("loc,state,atteso,citta", [
+    ("Remote job", "New York", "US", None),
+    ("Not Specified", "Wien", "AT", None),
+    ("Hartheim", "Baden-Württemberg", "DE", "Hartheim"),
+    ("Gosier", "Guadeloupe", "GP", None),
+    ("Remote", "Georgia", None, None),             # negativo: stato US e paese GE
+])
+def test_db_vuoto_usa_lo_state(loc, state, atteso, citta):
+    g = geografia_export(loc, None, state, None)
+    assert g["country"] == atteso
+    assert g["city"] == citta
+    assert _regione_nel_paese(g)
+
+
+@pytest.mark.parametrize("loc,state,db,atteso", [
+    # veto: un solo toponimo, state regione riconoscibile di un altro paese
+    ("Santa Clara", "California", "CU", None),
+    ("Dover", "NH", "GB", None),
+    ("Richmond", "BC", "US", None),
+    ("Warsaw", "IN", "PL", None),
+    ("Lincoln", "England", "US", None),
+    ("Saint Pierre", "La Réunion", "MU", None),
+    # nessun veto: state del paese DB, o non riconoscibile
+    ("Bolton", "Manchester", "GB", "GB"),
+    ("Langenfeld", "NRW", "DE", "DE"),
+    ("Paris", "IDF", "FR", "FR"),
+    ("Paris", "FR", "FR", "FR"),
+    # state non riconoscibile + toponimo con omonime estere rilevanti: vuoto
+    ("Coventry", "Warwickshire", "GB", None),
+    ("Halifax", "Calderdale", "CA", None),
+    ("Brentwood", "Essex", "US", None),
+    ("Olney", "Buckinghamshire", "US", None),
+    # ... ma non se l'omonima estera e' minuscola (Sheffield, Alabama)
+    ("Sheffield", "Yorkshire", "GB", "GB"),
+    # ... ne' senza prova di citta' o senza state
+    ("Not Specified", "Renfrewshire", "GB", "GB"),
+    # nessun veto: state che ripete il toponimo (lettore vecchio) o sigla
+    # coerente con la regione della citta' nel paese DB
+    ("Portland", "Portland Parish", "US", "US"),
+    ("Freiburg", "Fribourg", "DE", "DE"),
+    ("Bernburg (Saale)", "SA", "DE", "DE"),
+    # nessun veto: due o piu' prove nel testo
+    ("Nürnberg, DE, 90403", "Delaware", "DE", "DE"),
+    ("York, NE", "Georgia", "US", "US"),
+])
+def test_veto_dello_state(loc, state, db, atteso):
+    g = geografia_export(loc, db, state, None)
+    assert g["country"] == atteso
+    if atteso is None:
+        assert g["state"] is None and g["city"] is None
+    assert _regione_nel_paese(g)
+
+
+def test_toponimo_ambiguo_senza_state_resta_db():
+    g = geografia_export("Halifax", "CA", None, None)
+    assert g["country"] == "CA"

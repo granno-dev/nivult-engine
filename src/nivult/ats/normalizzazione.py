@@ -270,6 +270,133 @@ def geografia_pubblica(
 
 def geografia_export(
         location=None, country=None, state=None, city=None) -> dict[str, object]:
+    """Vedi `_geografia_export_decisa`; in piu' il veto dello state della
+    scheda (`_veto_dello_state`)."""
+    esito = _geografia_export_decisa(location, country, state, city)
+    if _veto_dello_state(esito, location or city, country, state):
+        return _geo_dict(None, None)
+    return esito
+
+
+def _regione_riconosciuta(state) -> list:
+    """Regioni ADM1 (di qualunque paese) che lo state nomina, per esteso o
+    come sigla; lista vuota se non e' riconoscibile (contee inglesi)."""
+    resolver = resolver_globale()
+    nome = str(state or "").strip()
+    if resolver is None or not nome:
+        return []
+    righe = list(resolver._stati(nome) or [])
+    if re.fullmatch(r"[A-Za-z]{2,3}", nome):
+        righe += list(resolver._suddivisioni_da_codice(nome.upper()) or [])
+    return righe
+
+
+def _veto_dello_state(esito: dict, testo, country, state) -> bool:
+    """Il paese pubblicato e' il DB, sostenuto da un solo toponimo (nessun
+    paese o regione nella stringa), e lo state della scheda e' una regione
+    riconoscibile ma NON del paese DB («Santa Clara» + California con DB=CU,
+    «Dover» + NH con DB=GB): veto, tutto vuoto. Lo state non rovescia e non
+    aggiunge prove (puo' venire dal lettore vecchio): toglie soltanto."""
+    paese_db = risolvi_paese(country).country if _paese_valido(country) else None
+    if (paese_db is None or esito.get("country") != paese_db
+            or not str(testo or "").strip() or not str(state or "").strip()):
+        return False
+    prove, livello = _forza(str(testo).strip(), paese_db)
+    if prove > 1 or livello > 1:
+        return False
+    if _ripete_il_toponimo(state, testo):
+        # «Portland» + «Portland Parish», «Lake Mary» + «Mary»: lo state e'
+        # una rilettura dello stesso toponimo (lettore vecchio), non una
+        # prova indipendente: niente veto.
+        return False
+    if _sigla_della_regione(state, esito.get("state")):
+        # «Bernburg (Saale)» + SA -> Saxony-Anhalt, «Timișoara» + TM ->
+        # Timiș County: sigla coerente con la regione della citta' nel DB.
+        return False
+    resolver = resolver_globale()
+    nome = str(state).strip()
+    paese_state = resolver._paese(nome) if resolver is not None else None
+    if paese_state is not None and paese_state["country"] == paese_db:
+        return False  # «Paris» + FR con DB=FR: lo state nomina il paese DB
+    citta_state = (resolver._citta(nome, paese_db, None)
+                   if resolver is not None else None)
+    if citta_state is not None and (citta_state["popolazione"] or 0) >= 100_000:
+        # «Bolton» + Manchester: lo state nomina l'area di una grande citta'
+        # del paese DB. Una cittadina omonima no («Lincoln» + England con
+        # DB=US: England, Arkansas non basta).
+        return False
+    regioni = _regione_riconosciuta(state)
+    if any(r["country"] == paese_db for r in regioni):
+        return False
+    if not regioni and paese_state is None:
+        # State non leggibile (contee inglesi: lo snapshot non ha l'ADM2):
+        # se l'unica prova e' una citta' che esiste anche in altri paesi,
+        # il paese DB e' incerto («Halifax» + Calderdale con DB=CA).
+        return livello == 1 and _toponimo_ambiguo(str(testo).strip(), paese_db)
+    # Regione di un altro paese, o territorio per esteso che GeoNames tratta
+    # da paese («La Réunion» = RE): contraddice il DB.
+    altro_paese = (paese_state is not None and len(nome) > 3
+                   and paese_state["country"] != paese_db)
+    return bool(regioni) or altro_paese
+
+
+_PAROLE_REGIONE = frozenset({
+    "parish", "department", "departamento", "county", "province", "provincia",
+    "district", "region", "state", "of", "the"})
+
+
+# Una citta' omonima in un altro paese rende ambiguo il toponimo solo se ha
+# almeno questa frazione della popolazione di quella nel paese DB
+# («Sheffield» GB non e' resa ambigua da Sheffield, Alabama).
+_QUOTA_OMONIMI = 0.1
+
+
+def _toponimo_ambiguo(testo: str, paese_db: str) -> bool:
+    resolver = resolver_globale()
+    if resolver is None:
+        return False
+    for seg in resolver._segmenti(testo):
+        righe = resolver._citta_righe(seg, None, None) or []
+        nel_db = [r for r in righe if r["country"] == paese_db]
+        if not nel_db:
+            continue
+        pop_db = max((r["popolazione"] or 0) for r in nel_db)
+        return any(r["country"] != paese_db
+                   and (r["popolazione"] or 0) >= _QUOTA_OMONIMI * pop_db
+                   for r in righe)
+    return False
+
+
+def _ripete_il_toponimo(state, testo) -> bool:
+    chiave_state = " ".join(p for p in _chiave(str(state or "")).split()
+                            if p not in _PAROLE_REGIONE)
+    chiave_testo = _chiave(str(testo or ""))
+    if not chiave_state or not chiave_testo:
+        return False
+    resolver = resolver_globale()
+    if resolver is not None and any(
+            _chiave(r["nome"]) == _chiave(str(state))
+            for r in resolver._stati(str(testo).strip()) or []):
+        # La localita' stessa e' (alias di) quella regione: «Freiburg» ->
+        # Fribourg, «Odessa» -> Odesa. Stesso toponimo riletto.
+        return True
+    return (f" {chiave_state} " in f" {chiave_testo} "
+            or f" {chiave_testo} " in f" {chiave_state} ")
+
+
+def _sigla_della_regione(state, regione) -> bool:
+    """Sigla di 2-3 lettere che si legge nel nome della regione trovata nel
+    paese DB: stessa iniziale e le altre lettere nell'ordine."""
+    sigla = str(state or "").strip().casefold()
+    nome = _chiave(str(regione or "")).replace(" ", "")
+    if not re.fullmatch(r"[a-z]{2,3}", sigla) or not nome or nome[0] != sigla[0]:
+        return False
+    resto = iter(nome[1:])
+    return all(ch in resto for ch in sigla[1:])
+
+
+def _geografia_export_decisa(
+        location=None, country=None, state=None, city=None) -> dict[str, object]:
     """G2: export e API live leggono il paese dalla colonna del DB e usano il
     resolver solo per regione/città/coordinate coerenti con quel paese.
 
@@ -295,7 +422,7 @@ def geografia_export(
     paese_db = risolvi_paese(country).country if _paese_valido(country) else None
     base = geografia_pubblica(location, country, state, city)
     if paese_db is None:
-        return base
+        return _senza_db(base, location or city, state)
     testo = str(location or city or "").strip()
     if not testo:
         return _solo_stato(base, paese_db, state)
@@ -310,8 +437,12 @@ def geografia_export(
     v_ok = vincolato is not None and vincolato.status == "resolved"
     fv, lv = _forza(testo, paese_db) if v_ok else (0, 0)
     if libero["country"] is None:
-        # P vuoto: il DB resta se la stringa lo sostiene, altrimenti nessuno.
-        return _geo_dict(paese_db, vincolato) if fv else _geo_dict(None, None)
+        # P vuoto: il DB resta se la stringa lo sostiene (prove, o il paese
+        # DB nominato nel testo: «Jersey, United Kingdom», «United States,
+        # RW, US»), altrimenti nessuno.
+        if fv or _db_nominato(testo, paese_db):
+            return _geo_dict(paese_db, vincolato if v_ok else None)
+        return _geo_dict(None, None)
     fp, lp = _forza(testo, libero["country"])
     if fp == fv:
         # Parita': a una prova ciascuno decide il livello (paese > regione
@@ -329,6 +460,57 @@ def geografia_export(
             return base
         return _geo_dict(paese_db, vincolato)
     return _geo_dict(None, None)
+
+
+def _db_nominato(testo: str, paese_db: str) -> bool:
+    """Il paese DB e' scritto nella stringa (nome per esteso o codice ISO)."""
+    resolver = resolver_globale()
+    if resolver is None:
+        return False
+    for seg in resolver._segmenti(testo):
+        p = resolver._paese(seg)
+        if p is not None and p["country"] == paese_db and (
+                not re.fullmatch(r"[A-Za-z]{2,3}", seg) or seg.upper() == paese_db):
+            return True
+    return False
+
+
+def _stato_univoco(state):
+    """Riga ADM1 se ``state`` e' un nome per esteso di una sola regione al
+    mondo (stesso criterio prudente della localita' vuota), altrimenti None."""
+    resolver = resolver_globale()
+    nome = str(state or "").strip()
+    if resolver is None or len(nome) <= 3:
+        return None
+    stati = resolver._stati(nome)
+    if len({s["country"] for s in stati}) != 1:
+        return None
+    paese = resolver._paese(nome)
+    if paese is not None and paese["country"] != stati[0]["country"]:
+        return None  # «Georgia»: regione US ma anche paese GE
+    return stati[0]
+
+
+def _senza_db(base: dict, testo, state) -> dict[str, object]:
+    """Paese DB assente: se la stringa da sola non da' un paese, vale lo
+    state della scheda quando e' una regione univoca; la citta' si tiene
+    solo se la stringa la trova dentro quella regione («Hartheim» +
+    Baden-Württemberg)."""
+    if base["country"] is not None:
+        return base
+    st = _stato_univoco(state)
+    if st is None:
+        return base
+    cc = st["country"]
+    vincolato = None
+    if testo and str(testo).strip():
+        v, _ = risolvi_con_evidenza(str(testo), country=cc, state=state)
+        if v is not None and v.status == "resolved" and v.state:
+            vincolato = v
+    if vincolato is None:
+        vincolato = GeoResult(country=cc, state=st["nome"],
+                              status="resolved")
+    return _geo_dict(cc, vincolato)
 
 
 def _solo_stato(base: dict, paese_db: str, state) -> dict[str, object]:
