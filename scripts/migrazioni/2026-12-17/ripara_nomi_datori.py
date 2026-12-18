@@ -25,6 +25,19 @@ cui raw porta un nome valido per la regola: COMPANY_SQL legge il raw in uscita
 e il nome tornerebbe comunque nell'export. Gli scrittori invece non possono
 piu' rimetterlo (trigger della 0138): il piano non esclude righe per loro.
 
+`--grandi-a-lotti [--soglia-grandi N] [--lotto K]` (solo applica): sugli account
+con piu' di N righe `ats_jobs` (default 5000) il nome si scrive nella
+transazione dell'account con `SET LOCAL nivult.skip_content_updated='on'`
+(spegne la cascata dei trigger sulle offerte), e la voce di undo porta un
+segnaposto `ats_jobs_propagazione` (stato `in_corso`, cursore). Poi, FUORI da
+quella transazione, la cascata si rifa' a lotti di K righe (default 1000,
+ordinate per `external_id`, lock_timeout 2 s, ritenta 3 volte): stesso effetto
+dell'originale (`content_updated_at=now()` su TUTTE le righe del tenant,
+outbox di ricerca `upsert` sulle sole non scadute), una transazione per lotto
+con il cursore aggiornato nella stessa. `--riprendi-propagazione [--conferma]`
+elenca (a secco) o completa i lotti mancanti; `--annulla` su un account grande
+rimette il nome con la stessa tecnica e rifa' la propagazione.
+
 Non tocca mai `id`, `platform_id`, `slug`, `golden_id`. Il nome nuovo non viene
 mai scritto su un dominio vecchio giudicato sbagliato.
 """
@@ -290,6 +303,8 @@ def righe_da_undo(conn, batch: str) -> list[dict]:
             v.update(company_id=chiave["id"], prima=prima, dopo=dopo)
         elif tab == "company_claims":
             v["claim_ids"].append(chiave["claim_id"])
+        elif tab == TAB_PROPAGAZIONE:
+            v["grande"] = {"platform_id": chiave["platform_id"], "slug": chiave["slug"]}
         else:
             v["company_domains"].append({"domain": chiave["domain"], "prima": prima["company_name"],
                                          "prima_fonte": prima["company_name_source"],
@@ -364,8 +379,110 @@ def rilascia(conn, account: str, *, scrivi: bool) -> dict:
     return out
 
 
+TAB_PROPAGAZIONE = "ats_jobs_propagazione"
+_ERRORI_LOTTO = ("LockNotAvailable", "DeadlockDetected", "QueryCanceled", "SerializationFailure")
+_LOTTO_SQL = """
+    WITH l AS (SELECT id FROM ats_jobs WHERE platform_id = %s AND slug = %s
+                  AND (%s::text IS NULL OR external_id > %s::text)
+                ORDER BY external_id LIMIT %s FOR UPDATE),
+         u AS (UPDATE ats_jobs j SET content_updated_at = now() FROM l WHERE j.id = l.id
+               RETURNING j.id, j.expired_at)
+    SELECT id, expired_at IS NULL FROM u"""
+
+
+def conta_offerte(conn, account: str) -> int:
+    pid, slug = account.split("/", 1)
+    return conn.execute("SELECT count(*) FROM ats_jobs WHERE platform_id = %s AND slug = %s",
+                        (pid, slug)).fetchone()[0]
+
+
+def propagazioni_pendenti(conn) -> list[dict]:
+    return [{"id": i, "account": k.get("account"), **d} for i, k, d in conn.execute(
+        "SELECT id, chiave, dopo FROM migration_undo_log WHERE tabella = %s"
+        " AND dopo->>'stato' = 'in_corso' ORDER BY id", (TAB_PROPAGAZIONE,)).fetchall()]
+
+
+def propaga(conn, marker_id: int, *, lotto: int = 1000, tentativi: int = 3,
+            pausa: float = 0.2, max_lotti: int | None = None) -> dict:
+    """Cascata dei trigger sulle offerte del tenant, a lotti, riprendibile dal
+    cursore del segnaposto. Ogni lotto: una transazione con GUC di spegnimento
+    (la cascata la facciamo noi: stesso effetto di `ats_tocca_azienda_collegata`
+    + `ats_jobs_search_azienda`), lock_timeout 2 s, cursore nella stessa."""
+    import time
+
+    import psycopg
+    out = {"lotti": 0, "righe": 0, "completa": False}
+    while max_lotti is None or out["lotti"] < max_lotti:
+        for tentativo in range(tentativi):
+            try:
+                with conn.transaction():
+                    conn.execute("SET LOCAL nivult.skip_content_updated = 'on'")
+                    conn.execute("SET LOCAL lock_timeout = '2s'")
+                    m = conn.execute("SELECT chiave, dopo FROM migration_undo_log WHERE id = %s"
+                                     " FOR UPDATE", (marker_id,)).fetchone()
+                    if m is None or m[1].get("stato") != "in_corso":
+                        out["completa"] = True
+                        return out
+                    k, d = m
+                    ids = conn.execute(_LOTTO_SQL, (k["platform_id"], k["slug"], d.get("cursore"),
+                                                    d.get("cursore"), lotto)).fetchall()
+                    attivi = [i for i, a in ids if a]
+                    if attivi:
+                        conn.execute(
+                            "INSERT INTO ats_jobs_search_outbox (job_id, op)"
+                            " SELECT unnest(%s::uuid[]), 'upsert'"
+                            " ON CONFLICT (job_id) DO UPDATE SET op='upsert', queued_at=now()",
+                            (attivi,))
+                    fine = len(ids) < lotto
+                    nuovo = dict(d, fatti=d.get("fatti", 0) + len(ids),
+                                 stato="completa" if fine else "in_corso")
+                    if ids:
+                        nuovo["cursore"] = conn.execute(
+                            "SELECT max(external_id) FROM ats_jobs WHERE id = ANY(%s::uuid[])",
+                            ([i for i, _ in ids],)).fetchone()[0]
+                    conn.execute("UPDATE migration_undo_log SET dopo = %s WHERE id = %s",
+                                 (Jsonb(nuovo), marker_id))
+            except psycopg.Error as e:
+                if type(e).__name__ not in _ERRORI_LOTTO or conn.closed:
+                    raise
+                time.sleep(pausa * (tentativo + 1))
+                continue
+            break
+        else:
+            out["errore"] = "lotto_non_riuscito"
+            return out
+        out["lotti"] += 1
+        out["righe"] += len(ids)
+        if fine:
+            out["completa"] = True
+            return out
+        time.sleep(pausa)
+    return out
+
+
+def _marker_id(conn, batch: str, account: str) -> int | None:
+    r = conn.execute("SELECT id FROM migration_undo_log WHERE batch = %s::uuid AND tabella = %s"
+                     " AND chiave->>'account' = %s AND dopo->>'stato' = 'in_corso'",
+                     (batch, TAB_PROPAGAZIONE, account)).fetchone()
+    return r[0] if r else None
+
+
+def riprendi(conn, *, scrivi: bool, lotto: int = 1000) -> dict:
+    """Completa (o, a secco, elenca) le propagazioni rimaste `in_corso`."""
+    pend = propagazioni_pendenti(conn)
+    out = {"pendenti": [{k: p.get(k) for k in ("id", "account", "fatti", "totale", "direzione")}
+                        for p in pend], "a_secco": not scrivi, "incomplete": 0, "righe": 0}
+    if scrivi:
+        for p in pend:
+            r = propaga(conn, p["id"], lotto=lotto)
+            out["righe"] += r["righe"]
+            out["incomplete"] += 0 if r["completa"] else 1
+    return out
+
+
 def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
-           batch: str | None = None, piano_sha: str = "") -> tuple[list[dict], dict]:
+           batch: str | None = None, piano_sha: str = "",
+           grandi_soglia: int | None = None, lotto: int = 1000) -> tuple[list[dict], dict]:
     """verso 'applica' (prima->dopo) o 'annulla' (dopo->prima). Una riga = una
     transazione con `SET LOCAL nivult.ripara_nomi = 'on'` e la sua voce di undo
     nella stessa transazione. Un errore del DB su una riga la salta e la conta
@@ -378,18 +495,33 @@ def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
     da, a = ("prima", "dopo") if verso == "applica" else ("dopo", "prima")
     sc_da, sc_a = ("active", "revoked") if verso == "applica" else ("revoked", "active")
     fatte = []
-    stats = {"fatte": 0, "saltate": {}, "errori_db": {}, "a_secco": not scrivi, "batch": batch}
+    stats = {"fatte": 0, "saltate": {}, "errori_db": {}, "a_secco": not scrivi, "batch": batch,
+             "grandi": 0, "propagazioni_incomplete": 0, "righe_propagate": 0}
     sequenza = righe if verso == "applica" else list(reversed(righe))
     for v in sequenza:
         if conn.closed:
             stats["connessione_persa"] = stats.get("connessione_persa", 0) + 1
             continue
+        grande = v.get("grande") if verso == "annulla" else None
         try:
+            if verso == "applica" and grandi_soglia is not None:
+                n_off = conta_offerte(conn, v["account"])
+                if n_off > grandi_soglia:
+                    pid, slug = v["account"].split("/", 1)
+                    grande = {"platform_id": pid, "slug": slug, "totale": n_off}
             with conn.transaction():
                 if scrivi:
                     conn.execute("SET LOCAL nivult.ripara_nomi = 'on'")
+                    if grande:
+                        conn.execute("SET LOCAL nivult.skip_content_updated = 'on'")
                 voci = _passo(conn, v, da, a, sc_da, sc_a, scrivi)
                 if scrivi and verso == "applica":
+                    if grande:
+                        voci.append((TAB_PROPAGAZIONE, {"account": v["account"],
+                                                        "platform_id": grande["platform_id"],
+                                                        "slug": grande["slug"]}, {},
+                                     {"stato": "in_corso", "cursore": None, "fatti": 0,
+                                      "totale": grande["totale"], "direzione": "applica"}))
                     with conn.cursor() as cur:
                         cur.executemany(
                             "INSERT INTO migration_undo_log (batch, script, piano_sha256, tabella,"
@@ -402,6 +534,20 @@ def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
                                        (v["undo_ids"],))
                     if cur.rowcount != len(v["undo_ids"]):
                         raise Salta("migration_undo_log")
+                    if grande:
+                        conn.execute(
+                            "UPDATE migration_undo_log SET dopo = jsonb_set(dopo, '{stato}',"
+                            " '\"sostituita\"') WHERE id = ANY(%s) AND tabella = %s"
+                            " AND dopo->>'stato' = 'in_corso'", (v["undo_ids"], TAB_PROPAGAZIONE))
+                        conn.execute(
+                            "INSERT INTO migration_undo_log (batch, script, piano_sha256, tabella,"
+                            " chiave, prima, dopo, rolled_back_at)"
+                            " VALUES (%s::uuid, %s, '', %s, %s, '{}', %s, now())",
+                            (batch, SCRIPT + ":annulla-propagazione", TAB_PROPAGAZIONE,
+                             Jsonb({"account": v["account"], "platform_id": grande["platform_id"],
+                                    "slug": grande["slug"]}),
+                             Jsonb({"stato": "in_corso", "cursore": None, "fatti": 0,
+                                    "direzione": "annulla"})))
         except Salta as e:
             stats["saltate"][str(e)] = stats["saltate"].get(str(e), 0) + 1
             continue
@@ -411,6 +557,18 @@ def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
             continue
         fatte.append(v)
         stats["fatte"] += 1
+        if grande:
+            stats["grandi"] += 1
+            if scrivi:
+                mid = _marker_id(conn, batch, v["account"])
+                try:
+                    r = propaga(conn, mid, lotto=lotto) if mid else {"completa": True, "righe": 0}
+                except psycopg.Error as e:
+                    stats["errori_db"][type(e).__name__] = stats["errori_db"].get(type(e).__name__, 0) + 1
+                    r = {"completa": False, "righe": 0}
+                stats["righe_propagate"] += r["righe"]
+                if not r["completa"]:
+                    stats["propagazioni_incomplete"] += 1
     return fatte, stats
 
 
@@ -429,7 +587,8 @@ def _connetti(dsn: str, scrittura: bool):
 
 def codice_uscita(stats: dict) -> int:
     """0 solo se ogni riga e' fatta o saltata per valore vivo diverso."""
-    return 1 if stats["errori_db"] or stats.get("connessione_persa") else 0
+    return 1 if (stats["errori_db"] or stats.get("connessione_persa")
+                 or stats.get("propagazioni_incomplete")) else 0
 
 
 def main(argv=None) -> int:
@@ -447,6 +606,10 @@ def main(argv=None) -> int:
     ap.add_argument("--rilascia", action="store_true")
     ap.add_argument("--id")
     ap.add_argument("--conferma", action="store_true")
+    ap.add_argument("--grandi-a-lotti", action="store_true")
+    ap.add_argument("--soglia-grandi", type=int, default=5000)
+    ap.add_argument("--lotto", type=int, default=1000)
+    ap.add_argument("--riprendi-propagazione", action="store_true")
     a = ap.parse_args(argv)
     if a.genera_piano:
         piano, scarti = genera_piano(a.azioni, a.stato, a.raw)
@@ -461,7 +624,7 @@ def main(argv=None) -> int:
         print("STOP: --annulla --conferma richiede --batch", file=sys.stderr)
         return 2
     righe = []
-    if not a.annulla and not a.rilascia:
+    if not a.annulla and not a.rilascia and not a.riprendi_propagazione:
         if a.sha256 is None or a.attese is None:
             print("STOP: servono --sha256 e --attese", file=sys.stderr)
             return 2
@@ -474,6 +637,10 @@ def main(argv=None) -> int:
         if not migrazione_presente(conn):
             print("STOP: migrazione 0138 assente (undo/trigger)", file=sys.stderr)
             return 2
+        if a.riprendi_propagazione:
+            out = riprendi(conn, scrivi=a.conferma, lotto=a.lotto)
+            print(json.dumps(out, ensure_ascii=False))
+            return 1 if out["incomplete"] else 0
         if a.rilascia:
             import psycopg
             try:
@@ -488,11 +655,13 @@ def main(argv=None) -> int:
                 print(json.dumps({"batch_aperti": batch_aperti(conn)}, ensure_ascii=False))
                 return 0
             righe = righe_da_undo(conn, a.batch)
-            _f, stats = esegui(conn, righe, verso="annulla", scrivi=a.conferma, batch=a.batch)
+            _f, stats = esegui(conn, righe, verso="annulla", scrivi=a.conferma, batch=a.batch,
+                               lotto=a.lotto)
         else:
             batch = str(uuid.uuid4()) if a.conferma else None
             _f, stats = esegui(conn, righe, verso="applica", scrivi=a.conferma,
-                               batch=batch, piano_sha=a.sha256)
+                               batch=batch, piano_sha=a.sha256, lotto=a.lotto,
+                               grandi_soglia=a.soglia_grandi if a.grandi_a_lotti else None)
     print(json.dumps(stats, ensure_ascii=False))
     return codice_uscita(stats)
 
