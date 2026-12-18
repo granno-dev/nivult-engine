@@ -57,7 +57,7 @@ def geografia_pubblica(
         evidenza = bool(location or city or state)
         risultato = risolvi(
             location or city, country=None if evidenza else country,
-            state=None if location else state, city=city)
+            state=None if location else state, city=city, paese_fonte=country)
         if (country or state) and (risultato is None or risultato.status != "resolved"):
             risultato = risolvi(location or city, country=country, state=state, city=city)
         if risultato is None:
