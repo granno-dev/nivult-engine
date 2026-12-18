@@ -30,8 +30,8 @@ con piu' di N righe `ats_jobs` (default 5000) il nome si scrive nella
 transazione dell'account con `SET LOCAL nivult.skip_content_updated='on'`
 (spegne la cascata dei trigger sulle offerte), e la voce di undo porta un
 segnaposto `ats_jobs_propagazione` (stato `in_corso`, cursore). Poi, FUORI da
-quella transazione, la cascata si rifa' a lotti di K righe (default 1000,
-ordinate per `external_id`, lock_timeout 2 s, ritenta 3 volte): stesso effetto
+quella transazione, la cascata si rifa' a lotti di K righe (default 500,
+ordinate per `external_id` COLLATE "C" come il crawler, lock_timeout 2 s, ritenta 3 volte): stesso effetto
 dell'originale (`content_updated_at=now()` su TUTTE le righe del tenant,
 outbox di ricerca `upsert` sulle sole non scadute), una transazione per lotto
 con il cursore aggiornato nella stessa. `--riprendi-propagazione [--conferma]`
@@ -383,15 +383,25 @@ TAB_PROPAGAZIONE = "ats_jobs_propagazione"
 _ERRORI_LOTTO = ("LockNotAvailable", "DeadlockDetected", "QueryCanceled", "SerializationFailure")
 _LOTTO_SQL = """
     WITH l AS (SELECT id FROM ats_jobs WHERE platform_id = %s AND slug = %s
-                  AND (%s::text IS NULL OR external_id > %s::text)
-                ORDER BY external_id LIMIT %s FOR UPDATE),
+                  AND (%s::text IS NULL OR external_id COLLATE "C" > %s::text COLLATE "C")
+                ORDER BY external_id COLLATE "C" LIMIT %s FOR NO KEY UPDATE),
          u AS (UPDATE ats_jobs j SET content_updated_at = now() FROM l WHERE j.id = l.id
                RETURNING j.id, j.expired_at)
     SELECT id, expired_at IS NULL FROM u"""
 
 
-def conta_offerte(conn, account: str) -> int:
-    pid, slug = account.split("/", 1)
+def _cambia_cascata(prima: dict, dopo: dict) -> bool:
+    """La clausola WHEN dei trigger (0117:2522): solo nome o dominio scatenano la cascata."""
+    return (prima["company_name"], prima["site_domain"]) != (dopo["company_name"], dopo["site_domain"])
+
+
+def _tenant_di(conn, company_id: str):
+    r = conn.execute("SELECT platform_id, slug FROM ats_companies WHERE id = %s::uuid",
+                     (company_id,)).fetchone()
+    return tuple(r) if r else None
+
+
+def conta_offerte(conn, pid: str, slug: str) -> int:
     return conn.execute("SELECT count(*) FROM ats_jobs WHERE platform_id = %s AND slug = %s",
                         (pid, slug)).fetchone()[0]
 
@@ -402,7 +412,7 @@ def propagazioni_pendenti(conn) -> list[dict]:
         " AND dopo->>'stato' = 'in_corso' ORDER BY id", (TAB_PROPAGAZIONE,)).fetchall()]
 
 
-def propaga(conn, marker_id: int, *, lotto: int = 1000, tentativi: int = 3,
+def propaga(conn, marker_id: int, *, lotto: int = 500, tentativi: int = 3,
             pausa: float = 0.2, max_lotti: int | None = None) -> dict:
     """Cascata dei trigger sulle offerte del tenant, a lotti, riprendibile dal
     cursore del segnaposto. Ogni lotto: una transazione con GUC di spegnimento
@@ -419,7 +429,7 @@ def propaga(conn, marker_id: int, *, lotto: int = 1000, tentativi: int = 3,
                     conn.execute("SET LOCAL nivult.skip_content_updated = 'on'")
                     conn.execute("SET LOCAL lock_timeout = '2s'")
                     m = conn.execute("SELECT chiave, dopo FROM migration_undo_log WHERE id = %s"
-                                     " FOR UPDATE", (marker_id,)).fetchone()
+                                     " FOR NO KEY UPDATE", (marker_id,)).fetchone()
                     if m is None or m[1].get("stato") != "in_corso":
                         out["completa"] = True
                         return out
@@ -438,7 +448,7 @@ def propaga(conn, marker_id: int, *, lotto: int = 1000, tentativi: int = 3,
                                  stato="completa" if fine else "in_corso")
                     if ids:
                         nuovo["cursore"] = conn.execute(
-                            "SELECT max(external_id) FROM ats_jobs WHERE id = ANY(%s::uuid[])",
+                            'SELECT max(external_id COLLATE "C") FROM ats_jobs WHERE id = ANY(%s::uuid[])',
                             ([i for i, _ in ids],)).fetchone()[0]
                     conn.execute("UPDATE migration_undo_log SET dopo = %s WHERE id = %s",
                                  (Jsonb(nuovo), marker_id))
@@ -467,14 +477,21 @@ def _marker_id(conn, batch: str, account: str) -> int | None:
     return r[0] if r else None
 
 
-def riprendi(conn, *, scrivi: bool, lotto: int = 1000) -> dict:
+def riprendi(conn, *, scrivi: bool, lotto: int = 500) -> dict:
     """Completa (o, a secco, elenca) le propagazioni rimaste `in_corso`."""
+    import psycopg
     pend = propagazioni_pendenti(conn)
     out = {"pendenti": [{k: p.get(k) for k in ("id", "account", "fatti", "totale", "direzione")}
                         for p in pend], "a_secco": not scrivi, "incomplete": 0, "righe": 0}
     if scrivi:
         for p in pend:
-            r = propaga(conn, p["id"], lotto=lotto)
+            try:
+                r = propaga(conn, p["id"], lotto=lotto)
+            except psycopg.Error:
+                if conn.closed:
+                    out["incomplete"] += 1
+                    continue
+                r = {"righe": 0, "completa": False}
             out["righe"] += r["righe"]
             out["incomplete"] += 0 if r["completa"] else 1
     return out
@@ -482,7 +499,7 @@ def riprendi(conn, *, scrivi: bool, lotto: int = 1000) -> dict:
 
 def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
            batch: str | None = None, piano_sha: str = "",
-           grandi_soglia: int | None = None, lotto: int = 1000) -> tuple[list[dict], dict]:
+           grandi_soglia: int | None = None, lotto: int = 500) -> tuple[list[dict], dict]:
     """verso 'applica' (prima->dopo) o 'annulla' (dopo->prima). Una riga = una
     transazione con `SET LOCAL nivult.ripara_nomi = 'on'` e la sua voce di undo
     nella stessa transazione. Un errore del DB su una riga la salta e la conta
@@ -504,17 +521,22 @@ def esegui(conn, righe: list[dict], *, verso: str, scrivi: bool,
             continue
         grande = v.get("grande") if verso == "annulla" else None
         try:
-            if verso == "applica" and grandi_soglia is not None:
-                n_off = conta_offerte(conn, v["account"])
+            if (verso == "applica" and grandi_soglia is not None
+                    and _cambia_cascata(v["prima"], v["dopo"])):
+                ps = _tenant_di(conn, v["company_id"])
+                n_off = conta_offerte(conn, *ps) if ps else 0
                 if n_off > grandi_soglia:
-                    pid, slug = v["account"].split("/", 1)
-                    grande = {"platform_id": pid, "slug": slug, "totale": n_off}
+                    grande = {"platform_id": ps[0], "slug": ps[1], "totale": n_off}
             with conn.transaction():
                 if scrivi:
                     conn.execute("SET LOCAL nivult.ripara_nomi = 'on'")
                     if grande:
                         conn.execute("SET LOCAL nivult.skip_content_updated = 'on'")
                 voci = _passo(conn, v, da, a, sc_da, sc_a, scrivi)
+                if grande and scrivi:   # riga ats_companies ormai bloccata: vale lei, non l'account
+                    ps = _tenant_di(conn, v["company_id"])
+                    if ps is None or (grande["platform_id"], grande["slug"]) != ps:
+                        raise Salta("ats_companies")
                 if scrivi and verso == "applica":
                     if grande:
                         voci.append((TAB_PROPAGAZIONE, {"account": v["account"],
@@ -608,7 +630,7 @@ def main(argv=None) -> int:
     ap.add_argument("--conferma", action="store_true")
     ap.add_argument("--grandi-a-lotti", action="store_true")
     ap.add_argument("--soglia-grandi", type=int, default=5000)
-    ap.add_argument("--lotto", type=int, default=1000)
+    ap.add_argument("--lotto", type=int, default=500)
     ap.add_argument("--riprendi-propagazione", action="store_true")
     a = ap.parse_args(argv)
     if a.genera_piano:
@@ -658,6 +680,12 @@ def main(argv=None) -> int:
             _f, stats = esegui(conn, righe, verso="annulla", scrivi=a.conferma, batch=a.batch,
                                lotto=a.lotto)
         else:
+            pend = propagazioni_pendenti(conn) if a.conferma else []
+            if pend:   # un nuovo giro sopra una cascata a meta' lascerebbe due code: prima si riprende
+                print(json.dumps({"STOP": "propagazioni_in_corso", "pendenti": [
+                    {k: p.get(k) for k in ("id", "account", "fatti", "totale")} for p in pend]}))
+                print("STOP: completare con --riprendi-propagazione --conferma", file=sys.stderr)
+                return 1
             batch = str(uuid.uuid4()) if a.conferma else None
             _f, stats = esegui(conn, righe, verso="applica", scrivi=a.conferma,
                                batch=batch, piano_sha=a.sha256, lotto=a.lotto,

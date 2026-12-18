@@ -247,3 +247,141 @@ def test_a_secco_non_scrive_niente(db):
     assert st["fatte"] == 1 and st["grandi"] == 1
     assert db.execute("SELECT count(*) FROM migration_undo_log").fetchone()[0] == 0
     assert db.execute("SELECT company_name FROM ats_companies WHERE slug='big'").fetchone()[0] == "Vecchio big"
+
+
+def _riga_senza_nome(cid: str, slug: str) -> dict:
+    """Cambia solo la sorgente (e un claim): nome e dominio restano uguali."""
+    r = _riga(cid, slug)
+    r["dopo"]["company_name"] = r["prima"]["company_name"]
+    return r
+
+
+def test_cambio_senza_nome_ne_dominio_non_tocca_le_offerte(db):
+    """La clausola WHEN dei trigger (0117:2522) non scatta: nemmeno la modalita' a lotti deve toccare."""
+    b = _tenant(db, "big", 12)
+    _, st = _applica(db, [_riga_senza_nome(b, "big")], grandi_soglia=5)
+    assert st["fatte"] == 1 and st["grandi"] == 0
+    assert db.execute("SELECT count(*) FROM migration_undo_log WHERE tabella='ats_jobs_propagazione'"
+                      ).fetchone()[0] == 0
+    assert _effetto(db, "big")[0] == 0 and not _effetto(db, "big")[2]
+
+
+def test_interruzione_prima_del_primo_lotto(db, monkeypatch):
+    import functools
+    b = _tenant(db, "big", 9)
+    monkeypatch.setattr(rip, "propaga", functools.partial(rip.propaga, max_lotti=0))
+    _, st = _applica(db, [_riga(b, "big")], grandi_soglia=5, lotto=4)
+    assert st["propagazioni_incomplete"] == 1
+    p = rip.propagazioni_pendenti(db)[0]
+    assert p["fatti"] == 0 and p["cursore"] is None and _effetto(db, "big")[0] == 0
+    monkeypatch.undo()
+    assert rip.riprendi(db, scrivi=True, lotto=4)["incomplete"] == 0
+    assert _effetto(db, "big")[0] == 9
+
+
+def test_rilancio_dell_applica_con_propagazione_in_corso_si_rifiuta(db, monkeypatch, tmp_path, capsys):
+    import functools
+    b = _tenant(db, "big", 9)
+    c = _tenant(db, "altro", 9)
+    monkeypatch.setattr(rip, "propaga", functools.partial(rip.propaga, max_lotti=1))
+    _applica(db, [_riga(b, "big")], grandi_soglia=5, lotto=4)
+    monkeypatch.undo()
+    piano = str(tmp_path / "p.jsonl")
+    meta = rip._scrivi_con_meta(piano, [_riga(c, "altro")], {})
+    righe_undo = db.execute("SELECT count(*) FROM migration_undo_log").fetchone()[0]
+    monkeypatch.setenv("ATS_DATABASE_URL", DSN)
+    codice = rip.main(["--piano", piano, "--sha256", meta["sha256"], "--attese", "1", "--conferma",
+                       "--grandi-a-lotti"])
+    assert codice == 1 and "propagazioni_in_corso" in capsys.readouterr().out
+    assert db.execute("SELECT count(*) FROM migration_undo_log").fetchone()[0] == righe_undo
+    assert db.execute("SELECT company_name FROM ats_companies WHERE slug='altro'").fetchone()[0] == "Vecchio altro"
+    assert rip.main(["--riprendi-propagazione", "--conferma"]) == 0
+    capsys.readouterr()
+    assert rip.main(["--piano", piano, "--sha256", meta["sha256"], "--attese", "1", "--conferma",
+                     "--grandi-a-lotti", "--soglia-grandi", "5", "--lotto", "4"]) == 0
+
+
+def test_riprendi_non_si_ferma_alla_prima_che_fallisce(db, monkeypatch):
+    import psycopg
+    b = _tenant(db, "big1", 9)
+    c = _tenant(db, "big2", 9)
+    import functools
+    monkeypatch.setattr(rip, "propaga", functools.partial(rip.propaga, max_lotti=0))
+    _applica(db, [_riga(b, "big1"), _riga(c, "big2")], grandi_soglia=5, lotto=4)
+    monkeypatch.undo()
+    primo = rip.propagazioni_pendenti(db)[0]["id"]
+    vera = rip.propaga
+
+    def finta(conn, mid, **kw):
+        if mid == primo:
+            raise psycopg.errors.InsufficientPrivilege("prova")
+        return vera(conn, mid, **kw)
+    monkeypatch.setattr(rip, "propaga", finta)
+    r = rip.riprendi(db, scrivi=True, lotto=4)
+    assert r["incomplete"] == 1 and r["righe"] == 9
+    assert _effetto(db, "big2")[0] == 9 and _effetto(db, "big1")[0] == 0
+
+
+def test_due_riprendi_concorrenti_non_rifanno_i_lotti(db):
+    import threading
+
+    import psycopg
+    b = _tenant(db, "big", 40)
+    mid = db.execute("INSERT INTO migration_undo_log (batch, script, piano_sha256, tabella, chiave, prima, dopo)"
+                     " VALUES (%s::uuid, %s, '', 'ats_jobs_propagazione', %s, '{}', %s) RETURNING id",
+                     (str(uuid.uuid4()), rip.SCRIPT, json.dumps({"account": "icims/big", "platform_id": "icims",
+                                                                   "slug": "big"}),
+                      json.dumps({"stato": "in_corso", "cursore": None, "fatti": 0}))).fetchone()[0]
+    assert b
+    esiti = []
+
+    def giro():
+        with psycopg.connect(DSN, autocommit=True) as c2:
+            esiti.append(rip.propaga(c2, mid, lotto=3, pausa=0.01))
+    t = [threading.Thread(target=giro) for _ in range(2)]
+    [x.start() for x in t]
+    [x.join() for x in t]
+    assert all(e["completa"] for e in esiti) and sum(e["righe"] for e in esiti) == 40
+    assert _effetto(db, "big")[0] == 40
+
+
+@pytest.mark.parametrize("eccezione", ["DeadlockDetected", "LockNotAvailable"])
+def test_lotto_ritentato_dopo_deadlock_o_lock(db, monkeypatch, eccezione):
+    import psycopg
+    b = _tenant(db, "big", 12)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Proxy:
+        scattato = 0
+
+        def __init__(self, c):
+            self._c = c
+
+        def __getattr__(self, n):
+            return getattr(self._c, n)
+
+        def execute(self, q, *a, **k):
+            if "WITH l AS" in q and not Proxy.scattato:
+                Proxy.scattato = 1
+                raise getattr(psycopg.errors, eccezione)("prova")
+            return self._c.execute(q, *a, **k)
+    _, st = rip.esegui(Proxy(db), [_riga(b, "big")], verso="applica", scrivi=True, batch=str(uuid.uuid4()),
+                       piano_sha="s" * 64, grandi_soglia=5, lotto=5)
+    assert Proxy.scattato == 1 and st["propagazioni_incomplete"] == 0 and st["righe_propagate"] == 12
+    assert _effetto(db, "big")[0] == 12
+
+
+def test_cursore_nell_ordine_del_crawler(db):
+    """Il crawler ordina in Python (codepoint): il cursore usa COLLATE "C", non la collation del DB."""
+    b = _tenant(db, "big", 0)
+    for e in ("a", "B", "c", "D"):
+        db.execute("INSERT INTO ats_jobs (platform_id, slug, external_id, content_updated_at)"
+                   " VALUES ('icims','big',%s,%s)", (e, VECCHIO))
+    db.execute("TRUNCATE ats_jobs_search_outbox")
+    import functools
+    import unittest.mock as um
+    with um.patch.object(rip, "propaga", functools.partial(rip.propaga, max_lotti=1)):
+        _applica(db, [_riga(b, "big")], grandi_soglia=2, lotto=2)
+    assert rip.propagazioni_pendenti(db)[0]["cursore"] == "D"       # B, D prima di a, c
+    assert {r[0] for r in db.execute("SELECT external_id FROM ats_jobs WHERE content_updated_at > %s",
+                                     (VECCHIO,))} == {"B", "D"}
