@@ -271,5 +271,30 @@ def test_ukg_metadata_usa_leggi_board_esistente(monkeypatch):
 
     monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", fake_leggi_board)
     assert runner._leggi_meta_ukg(adapter, "board-guid") == {
-        "company_name": "Acme", "site_domain": "acme.com"}
+        "company_name": "Acme", "site_domain": "acme.com", "company_name_source": "board"}
     assert calls == [(adapter.client, "board-guid")]
+
+
+def test_ukg_bacheca_senza_nome_non_si_rilegge_in_errore_si(monkeypatch):
+    adapter = SimpleNamespace(client=object())
+
+    def senza_nome(client, slug):
+        return {"company_name": None, "site_domain": None, "board_name": None}
+
+    def in_errore(client, slug):
+        raise RuntimeError("503")
+
+    # 5xx/429/timeout: nessun marcatore, si riprova al giro dopo
+    monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", in_errore)
+    assert runner._leggi_meta_ukg(adapter, "board-guid") is None
+    for fn in (senza_nome,):
+        monkeypatch.setattr("nivult.ats.ukg_nomi.leggi_board", fn)
+        meta = runner._leggi_meta_ukg(adapter, "board-guid")
+        assert meta["company_name"] is None and meta["company_name_source"] == "unresolved"
+        # col marcatore scritto il giro dopo non rilegge, ne' sporco ne' senza dominio
+        az = {"company_name": None, "site_domain": None,
+              "company_name_source": meta["company_name_source"]}
+        assert runner._ukg_da_leggere(az, True) is False
+    # prima del tentativo si legge; una riparazione rivista non si rimette
+    assert runner._ukg_da_leggere({"company_name": None, "company_name_source": None}, True)
+    assert not runner._ukg_da_leggere({"company_name_source": "ripara:nomi7"}, True)

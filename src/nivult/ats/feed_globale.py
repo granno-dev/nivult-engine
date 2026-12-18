@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 
 import httpx
 import psycopg
 
-from .runner import ATS_DSN
 from .adapters import senza_nulli
+from .company_names import nome_valido, sql_nome_valido
+from .runner import ATS_DSN
 
 log = logging.getLogger("nivult.ats.feed_globale")
 
@@ -101,22 +102,44 @@ def smartrecruiters(dsn: str, paesi: set[str] | None = None,
                     # mantiene, ma intanto l'offerta è gia' nostra
                     if tenant not in tenant_visti:
                         tenant_visti.add(tenant)
-                        r2 = conn.execute("""
-                            INSERT INTO ats_companies
-                              (platform_id, slug, company_name, country,
-                               discovered_from)
-                            VALUES ('smartrecruiters', %s, %s, %s, 'feed')
-                            ON CONFLICT (platform_id, slug) DO NOTHING""",
-                            (tenant, (j.get("company") or {}).get("name")
-                             or tenant, paese.upper()))
-                        stats["tenant_nuovi"] += r2.rowcount
+                        # Il nome dichiarato dal feed si prende com'e': niente
+                        # tagli di suffisso («Smart Jobs» resta «Smart Jobs»).
+                        nome_feed = ((j.get("company") or {}).get("name") or "").strip()
+                        if not nome_valido(nome_feed, "smartrecruiters", tenant):
+                            nome_feed = None
+                        if nome_feed:
+                            r2 = conn.execute(f"""
+                                INSERT INTO ats_companies
+                                  (platform_id, slug, company_name, country,
+                                   discovered_from)
+                                VALUES ('smartrecruiters', %s, %s, %s, 'feed')
+                                ON CONFLICT (platform_id, slug) DO UPDATE SET
+                                  company_name = EXCLUDED.company_name
+                                WHERE NOT {sql_nome_valido(
+                                    'ats_companies.company_name',
+                                    "'smartrecruiters'", 'ats_companies.slug')}
+                                  AND ats_companies.company_name
+                                      IS DISTINCT FROM EXCLUDED.company_name
+                                RETURNING (xmax = 0) AS inserito""",
+                                (tenant, nome_feed, paese.upper()))
+                            riga_tenant = r2.fetchone()
+                            if riga_tenant and riga_tenant[0]:
+                                stats["tenant_nuovi"] += 1
+                        else:
+                            r2 = conn.execute("""
+                                INSERT INTO ats_companies
+                                  (platform_id, slug, company_name, country,
+                                   discovered_from)
+                                VALUES ('smartrecruiters', %s, NULL, %s, 'feed')
+                                ON CONFLICT (platform_id, slug) DO NOTHING""",
+                                (tenant, paese.upper()))
+                            stats["tenant_nuovi"] += r2.rowcount
 
                     dt = None
                     rd = j.get("releasedDate")
                     if rd:
                         try:
-                            dt = datetime.fromisoformat(
-                                rd.replace("Z", "+00:00"))
+                            dt = datetime.fromisoformat(rd)
                         except ValueError:
                             dt = None
                     url = (f"https://jobs.smartrecruiters.com/"

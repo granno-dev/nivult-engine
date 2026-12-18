@@ -137,9 +137,64 @@ def _registra_errore_fetch(conn, az: dict, errore) -> None:
     """, (fallimenti, str(errore)[:80], secondi, az["platform_id"], az["slug"]))
 
 
-def _leggi_meta_ukg(adapter, slug: str) -> dict:
+def _meta_nome_azienda(az: dict, jobs, client) -> dict | None:
+    """Nome del datore per un tenant senza nome valido: dal raw delle offerte,
+    poi UNA volta dalla bacheca (il marcatore `company_name_source` evita la
+    seconda richiesta). Ritorna None se il nome attuale e' valido o non c'e'
+    niente da scrivere; `company_name` None = non toccare quello esistente."""
+    from .company_names import board_url, nome_da_html, nome_unico, nome_valido
+    pid, slug = az["platform_id"], az["slug"]
+    if nome_valido(az.get("company_name"), pid, slug):
+        return None
+    if (az.get("company_name_source") or "").startswith("ripara:"):
+        return None   # nome tolto da una riparazione rivista: non si rimette
+
+    nome = nome_unico([j.raw for j in jobs], pid, slug)
+    fonte = "raw" if nome else None
+    if not nome and not az.get("company_name_source"):
+        url = board_url(pid, slug)
+        if pid == "workday" and az.get("wd_server"):
+            url = (f"https://{slug}.{az['wd_server']}.myworkdayjobs.com/"
+                   f"{az.get('wd_instance') or ''}")
+        if url:
+            # Il marcatore 'unresolved' solo su una risposta 200 senza nome:
+            # su 5xx, 429, timeout si riprova al giro dopo (come in main).
+            try:
+                r = client.get(url)
+                if r.status_code == 200:
+                    nome = nome_da_html(r.text, pid, slug)
+                    fonte = "board" if nome else "unresolved"
+            except Exception as exc:  # noqa: BLE001
+                log.debug("metadata azienda non letti %s/%s: %s", pid, slug, exc)
+    if nome or fonte == "unresolved":
+        return {"company_name": nome, "company_name_source": fonte}
+    return None
+
+
+_FONTI_NOME_CHIUSE = ("unresolved", "board")
+
+
+def _ukg_da_leggere(az: dict, sporco: bool) -> bool:
+    """La bacheca UKG si legge una volta sola: dopo una risposta 200 (anche senza
+    nome) il marcatore `company_name_source` ferma la richiesta; un errore no,
+    come nel percorso generico. Una riparazione rivista ('ripara:') non si rimette."""
+    fonte = az.get("company_name_source") or ""
+    if fonte.startswith("ripara:") or fonte in _FONTI_NOME_CHIUSE:
+        return False
+    return bool(sporco or not az.get("site_domain"))
+
+
+def _leggi_meta_ukg(adapter, slug: str) -> dict | None:
+    """None su errore (5xx, 429, timeout: `raise_for_status`): nessun marcatore,
+    si riprova al giro dopo. 'unresolved' solo su una risposta 200 senza nome."""
     from .ukg_nomi import leggi_board
-    return leggi_board(adapter.client, slug)
+    try:
+        meta = dict(leggi_board(adapter.client, slug))
+    except Exception as exc:  # noqa: BLE001 - mai perdere le offerte gia' lette
+        log.debug("bacheca UKG non letta %s: %s", slug, exc)
+        return None
+    meta["company_name_source"] = "board" if meta.get("company_name") else "unresolved"
+    return meta
 
 
 def _paese_all_ingresso(j) -> str | None:
@@ -560,9 +615,9 @@ def scrape(dsn: str, piattaforma: str | None = None,
                         except ImportError:
                             nome_sporco = None
                         jobs = adapter.jobs(az["slug"])
-                        sporco = (nome_sporco(az.get("company_name"))
+                        sporco = (nome_sporco(az.get("company_name"), az["slug"])
                                   if nome_sporco else not (az.get("company_name") or "").strip())
-                        if sporco or not az.get("site_domain"):
+                        if _ukg_da_leggere(az, sporco):
                             az["_ukg_meta"] = _leggi_meta_ukg(adapter, az["slug"])
                     else:
                         jobs = adapter.jobs(az["slug"])
@@ -571,31 +626,10 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     if nome_url:
                         az["_company_meta"] = {"company_name": nome_url,
                                                "company_name_source": "domain"}
-                    elif az["platform_id"] != "ukg" and not (az.get("company_name") or "").strip():
-                        try:
-                            from .company_names import board_url, nome_da_html, nome_unico
-                        except ImportError:
-                            pass
-                        else:
-                            nome = nome_unico([j.raw for j in jobs])
-                            fonte = "raw" if nome else None
-                            if not nome and not az.get("company_name_source"):
-                                url = board_url(az["platform_id"], az["slug"])
-                                if az["platform_id"] == "workday" and az.get("wd_server"):
-                                    url = (f"https://{az['slug']}.{az['wd_server']}.myworkdayjobs.com/"
-                                           f"{az.get('wd_instance') or ''}")
-                                if url:
-                                    try:
-                                        r = adapter.client.get(url)
-                                        if r.status_code == 200:
-                                            nome = nome_da_html(r.text)
-                                            fonte = "board" if nome else "unresolved"
-                                    except Exception as exc:  # noqa: BLE001
-                                        log.debug("metadata azienda non letti %s/%s: %s",
-                                                  az["platform_id"], az["slug"], exc)
-                            if nome or fonte == "unresolved":
-                                az["_company_meta"] = {"company_name": nome,
-                                                       "company_name_source": fonte}
+                    elif az["platform_id"] != "ukg":
+                        meta = _meta_nome_azienda(az, jobs, adapter.client)
+                        if meta:
+                            az["_company_meta"] = meta
                     az["_http_status"] = adapter.ultimo_status
                     return (az, jobs, adapter.ultima_pagina if not jobs else None,
                             adapter.lettura_parziale, adapter.lettura_parziale_causa)
@@ -641,18 +675,22 @@ def scrape(dsn: str, piattaforma: str | None = None,
                     meta = az["_ukg_meta"]
                     with conn.cursor() as cur:
                         cur.execute(
-                            "UPDATE ats_companies SET company_name=%s, "
-                            "site_domain=COALESCE(site_domain,%s) "
+                            "UPDATE ats_companies SET "
+                            "company_name=COALESCE(%s, company_name), "
+                            "site_domain=COALESCE(site_domain,%s), "
+                            "company_name_source=%s "
                             "WHERE platform_id=%s AND slug=%s",
                             (meta["company_name"],
                              normalize_company_domain(meta["site_domain"]),
+                             meta.get("company_name_source") or "unresolved",
                              az["platform_id"], az["slug"]))
                     conn.commit()
                 if az.get("_company_meta"):
                     meta = az["_company_meta"]
                     with conn.cursor() as cur:
                         cur.execute(
-                            "UPDATE ats_companies SET company_name=%s, "
+                            "UPDATE ats_companies SET "
+                            "company_name=COALESCE(%s, company_name), "
                             "company_name_source=%s WHERE platform_id=%s AND slug=%s",
                             (meta["company_name"], meta["company_name_source"],
                              az["platform_id"], az["slug"]))

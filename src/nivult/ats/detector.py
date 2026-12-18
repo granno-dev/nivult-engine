@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import psycopg
 
+from nivult.ats.company_names import e_qid
 from nivult.ats.registry import REGISTRY
 from nivult.domain_guard import normalize_company_domain
 
@@ -137,7 +138,7 @@ SELECT ?cLabel ?sito ?paese ?dip WHERE {
   FILTER(?pa IN (%PAESI%))
   { ?c wdt:P31 wd:Q4830453 . } UNION { ?c wdt:P31 wd:Q6881511 . } UNION { ?c wdt:P31 wd:Q13360664 . }
   OPTIONAL { ?c wdt:P1128 ?dip . }
-  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,de,fr,it,es,nl,pt,pl,sv,da,nb,fi". }
 }
 """
 
@@ -154,7 +155,7 @@ SELECT ?cLabel ?sito ?paese ?dip WHERE {
   UNION { ?c wdt:P31 wd:Q13360664 . } UNION { ?c wdt:P31 wd:Q783794 . }
   UNION { ?c wdt:P31 wd:Q891723 . } UNION { ?c wdt:P31 wd:Q167667 . }
   OPTIONAL { ?c wdt:P1128 ?dip . }
-  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,de,fr,it,es,nl,pt,pl,sv,da,nb,fi". }
 }
 """
 
@@ -209,15 +210,18 @@ def carica_wikidata(dsn: str, limite: int = 0, estesa: bool = False) -> int:
                             dip = int(float(b["dip"]["value"]))
                         except (ValueError, KeyError):
                             pass
+                    etichetta = (b.get("cLabel") or {}).get("value") or ""
+                    nome = None if e_qid(etichetta) or not etichetta.strip() else etichetta.strip()
                     cur.execute("""
                         INSERT INTO company_domains
                           (domain, company_name, country, employees, source)
                         VALUES (%s, %s, %s, %s, 'wikidata')
                         ON CONFLICT (domain) DO UPDATE SET
-                          company_name = EXCLUDED.company_name,
+                          company_name = COALESCE(EXCLUDED.company_name,
+                                                  company_domains.company_name),
                           country = EXCLUDED.country,
                           employees = EXCLUDED.employees
-                    """, (dominio, b["cLabel"]["value"],
+                    """, (dominio, nome,
                           _estrai_iso(paese_qid), dip))
                     inseriti += 1
             conn.commit()
@@ -397,8 +401,7 @@ def _registra_azienda(dsn: str, piattaforma: str, slug: str,
                    wd_server, wd_instance)
                 VALUES (%s, %s, %s, %s, 'detector', %s, %s)
                 ON CONFLICT (platform_id, slug) DO UPDATE SET
-                  company_name = COALESCE(ats_companies.company_name,
-                                          EXCLUDED.company_name),
+                  company_name = COALESCE(ats_companies.company_name, EXCLUDED.company_name),
                   -- BUG storico: senza queste due righe, se lo slug era gia'
                   -- censito (dall'archivio, nudo) i parametri Workday del
                   -- detector venivano BUTTATI e il tenant restava

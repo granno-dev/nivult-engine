@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .company_names import nome_valido
 from .company_resolution import (
     PDL_MERGE_MARKER,
     WIKIDATA_MERGE_MARKER,
@@ -168,7 +169,9 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, Any]]:
+def _normalize_value(attribute: str, value: Any, *,
+                     platform_id: str | None = None,
+                     slug: str | None = None) -> tuple[str, Any, dict[str, Any]]:
     if value is None or (isinstance(value, str) and not value.strip()):
         return "null", None, {}
     if attribute == "founded_date":
@@ -192,6 +195,11 @@ def _normalize_value(attribute: str, value: Any) -> tuple[str, Any, dict[str, An
         if number < 0:
             raise ValueError("headcount negativo")
         return "number", number, {"number": number}
+    if attribute in {"trade_name", "legal_name"}:
+        text = str(value).strip()
+        if not nome_valido(text, platform_id, slug):
+            raise ValueError(f"nome datore non valido ({attribute}): {text[:60]!r}")
+        return "text", text, {"text": text}
     if attribute == "primary_domain":
         key, evidence = domain_key(value)
         if not key:
@@ -260,8 +268,11 @@ class Claim:
                priority: int | None = None, confidence: float = 0.0,
                completeness: int = 100, observed_at: Any = None,
                ingested_at: Any = None, normalization_version: str = NORMALIZATION_VERSION,
-               evidence: Mapping[str, Any] | None = None) -> Claim:
-        value_type, json_value, typed = _normalize_value(attribute, value)
+               evidence: Mapping[str, Any] | None = None,
+               platform_id: str | None = None,
+               slug: str | None = None) -> Claim:
+        value_type, json_value, typed = _normalize_value(
+            attribute, value, platform_id=platform_id, slug=slug)
         value_hash = hashlib.sha256(
             _canonical_json({"type": value_type, "value": json_value}).encode()
         ).hexdigest()
@@ -477,6 +488,8 @@ def _emit(
                 entity_key=entity_key, attribute=attribute, value=value, source=source,
                 source_record_id=record_id, source_snapshot=snapshot, status=status,
                 observed_at=_observed(row), evidence={**evidence, **dict(extra or {})},
+                platform_id=row.get("platform_id") if source == "ats" else None,
+                slug=row.get("slug") if source == "ats" else None,
             ))
         except (TypeError, ValueError):
             continue
