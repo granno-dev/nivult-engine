@@ -1192,7 +1192,12 @@ class GeoNamesResolver:
             if p is not None:
                 menz[seg] = p["country"]
         for seg, cc in list(menz.items()):
-            stati = self._stati(seg)
+            stati = list(self._stati(seg) or [])
+            if _CODICE_BREVE.fullmatch(seg):
+                # Sigla che e' anche codice di regione di un altro paese
+                # menzionato: «Chennai, TN, IN» (TN = Tamil Nadu, non
+                # Tunisia), «Joinville, SC, BR», «Córdoba, CO, ES».
+                stati += list(self._suddivisioni_da_codice(seg) or [])
             if any(s["country"] != cc and s["country"] in set(menz.values())
                    for s in stati):
                 del menz[seg]
@@ -1803,6 +1808,53 @@ class GeoNamesResolver:
                 return True
         return False
 
+    def _spiegato_in(self, seg: str, cc: str) -> bool:
+        """Il segmento e' una citta', una regione o una sigla di regione del
+        paese ``cc``."""
+        if _CODICE_BREVE.fullmatch(seg):
+            return bool(self._suddivisioni_da_codice(seg, cc))
+        return (self._citta(seg, cc, None) is not None
+                or self._stato(seg, cc) is not None)
+
+    def _paese_esplicito_coerente(self, sinistra: list[str], prec: str | None,
+                                  paese, subs, token: str = ""):
+        """Paese ISO della sigla in coda se la parte sinistra lo conferma
+        (almeno un segmento non sigla dentro quel paese) e la testa non e'
+        una citta' di una suddivisione con quella sigla."""
+        if paese is None or not sinistra:
+            return None
+        cc = paese["country"]
+        if cc != (token or "").strip().upper():
+            # Solo il codice ISO proprio, non alias («UK»): fail-closed.
+            return None
+        if prec is not None and any(
+                s["country"] != cc and self._citta(prec, s["country"], s) is not None
+                for s in subs):
+            return None
+        nomi = [s for s in sinistra if not _CODICE_BREVE.fullmatch(s)]
+        if not nomi or not any(self._spiegato_in(s, cc) for s in nomi):
+            return None
+        return paese
+
+    def _stato_poi_citta(self, regione: str, citta: str):
+        """(paese, regione, citta') se ``citta`` e' una citta' della regione
+        ``regione`` (nome o sigla) in un solo paese, altrimenti None."""
+        if not regione or not citta or _CODICE_BREVE.fullmatch(citta):
+            return None
+        if _CODICE_BREVE.fullmatch(regione):
+            stati = self._suddivisioni_da_codice(regione)
+        else:
+            stati = self._stati(regione)
+        trovati = []
+        for st in stati or []:
+            riga = self._citta(citta, st["country"], st)
+            if riga is not None:
+                trovati.append((st, riga))
+        if not trovati or len({st["country"] for st, _ in trovati}) != 1:
+            return None
+        st, riga = trovati[0]
+        return self._paese(st["country"]), st, riga
+
     def _multi(self, segs: list[str], paese_row: sqlite3.Row | None,
                stato_row: sqlite3.Row | None, city: str | None,
                remote_scope: str | None,
@@ -1818,6 +1870,25 @@ class GeoNamesResolver:
                 if _CODICE_BREVE.fullmatch(token):
                     subs = self._suddivisioni_da_codice(token)
                     paese = self._paese(token)
+                    esplicito = self._paese_esplicito_coerente(
+                        segs[:i], prec, paese, subs, token)
+                    if esplicito is not None:
+                        # Se la lettura normale arriva gia' allo stesso paese
+                        # (con la sua citta': «Oslo, NO») vale quella.
+                        solito = self._valuta_coda(prec, token, parentesi=parentesi)
+                        if solito is not None and solito[0] is not None \
+                                and solito[0]["country"] == esplicito["country"]:
+                            esplicito = None
+                    if esplicito is not None:
+                        # Sigla ISO in coda (anche fra parentesi) e testo a
+                        # sinistra che sta in quel paese: vince il paese
+                        # esplicito, regione/citta' si cercano dentro di esso
+                        # («Jena, Thüringen, DE», «München (DE)», «…, SP,
+                        # BR»). Non vale se la testa e' una citta' della
+                        # suddivisione con quella sigla («Dover, DE»).
+                        paese_row = esplicito
+                        restanti = segs[:i]
+                        break
                     if parentesi and _chiave(token) in parentesi:
                         # Sigla fra parentesi: mai un paese ISO (A1).
                         paese = None
@@ -1832,6 +1903,21 @@ class GeoNamesResolver:
                         restanti = segs[:j] if citta_row is not None else segs[:i]
                         break
                 else:
+                    invertito = self._stato_poi_citta(segs[i - 1], token)
+                    if invertito is not None and i >= 2 and self._citta(
+                            segs[i - 2], invertito[1]["country"], invertito[1]) is not None:
+                        # «Chicago, IL - Oak Park», «Encinitas, CA: El Camino
+                        # Real»: c'e' gia' la coppia (citta', regione) a
+                        # sinistra; il nome dopo e' un quartiere o una via.
+                        invertito = None
+                    if invertito is not None:
+                        # Ordine regione, citta' («CA, Madera», «Oregon,
+                        # Portland», «US - CO - Pueblo»): la citta' sta dentro
+                        # la regione appena a sinistra, in un solo paese.
+                        paese_row, stato_row, citta_row = invertito
+                        stato_esplicito = True
+                        restanti = segs[:i - 1]
+                        break
                     paese = self._paese(token)
                     stati = self._stati(token)
                     if _chiave(token) in _CONTEE_GB and prec is not None:

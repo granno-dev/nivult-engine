@@ -294,24 +294,136 @@ def geografia_export(
         }
     paese_db = risolvi_paese(country).country if _paese_valido(country) else None
     base = geografia_pubblica(location, country, state, city)
-    if paese_db is None or base["country"] == paese_db:
+    if paese_db is None:
         return base
-    vincolato, _ = risolvi_con_evidenza(location or city, country=paese_db,
-                                        state=state, city=city)
-    if vincolato is None or vincolato.status != "resolved":
-        vincolato = GeoResult()
+    testo = str(location or city or "").strip()
+    if not testo:
+        return _solo_stato(base, paese_db, state)
+    # Lettura libera della sola stringa: state/city del DB derivano dal
+    # lettore vecchio e non sono prove (Annapolis Junction + city=Maryland).
+    libero = geografia_pubblica(testo, country, None, None)
+    if base["country"] == paese_db and libero["country"] in (None, paese_db):
+        return base
+    if libero["country"] == paese_db:
+        return libero
+    vincolato, _ = risolvi_con_evidenza(testo, country=paese_db)
+    v_ok = vincolato is not None and vincolato.status == "resolved"
+    fv, lv = _forza(testo, paese_db) if v_ok else (0, 0)
+    if libero["country"] is None:
+        # P vuoto: il DB resta se la stringa lo sostiene, altrimenti nessuno.
+        return _geo_dict(paese_db, vincolato) if fv else _geo_dict(None, None)
+    fp, lp = _forza(testo, libero["country"])
+    if fp == fv:
+        # Parita': a una prova ciascuno decide il livello (paese > regione
+        # > citta'); a pari livello, o a 2+ prove ciascuno, nessuno.
+        vince = "P" if fp == 1 and lp > lv else (
+            "DB" if fp == 1 and lv > lp else None)
+    elif fp > fv:
+        vince = "P" if fp >= 2 else None  # P debole e V senza prove: vuoto
+    else:
+        vince = "DB"
+    if vince == "P":
+        return libero
+    if vince == "DB":
+        if base["country"] == paese_db:
+            return base
+        return _geo_dict(paese_db, vincolato)
+    return _geo_dict(None, None)
+
+
+def _solo_stato(base: dict, paese_db: str, state) -> dict[str, object]:
+    """Localita' e citta' vuote: il paese di P (dallo state DB) si pubblica
+    solo se lo state e' un nome per esteso, ADM1 di un solo paese, e non e'
+    anche citta'/regione del paese DB; altrimenti paese DB, regione vuota."""
+    if base["country"] in (None, paese_db):
+        return base if base["country"] == paese_db else _geo_dict(paese_db, None)
+    resolver = resolver_globale()
+    nome = str(state or "").strip()
+    if (resolver is not None and len(nome) > 3
+            and len({s["country"] for s in resolver._stati(nome)}) == 1
+            and resolver._stato(nome, paese_db) is None
+            and resolver._citta(nome, paese_db, None) is None):
+        return base
+    return _geo_dict(paese_db, None)
+
+
+def _geo_dict(paese, risultato) -> dict[str, object]:
+    ok = (risultato is not None and risultato.status == "resolved"
+          and paese is not None and risultato.country in (None, paese))
     return {
-        "country": paese_db,
-        "state": vincolato.state,
-        "city": vincolato.city,
-        "geoname_id": vincolato.geonameid,
-        "geo_status": vincolato.status,
-        "remote_scope": vincolato.remote_scope,
-        "latitude": vincolato.lat,
-        "longitude": vincolato.lon,
-        "conflitto": bool(getattr(vincolato, "conflitto", False)),
-        "motivo_salto": getattr(vincolato, "motivo_salto", None),
+        "country": paese,
+        "state": risultato.state if ok else None,
+        "city": risultato.city if ok else None,
+        "geoname_id": risultato.geonameid if ok else None,
+        "geo_status": "resolved" if paese is not None else "unresolved",
+        "remote_scope": risultato.remote_scope if risultato is not None else None,
+        "latitude": risultato.lat if ok else None,
+        "longitude": risultato.lon if ok else None,
+        "conflitto": bool(getattr(risultato, "conflitto", False)) if ok else False,
+        "motivo_salto": getattr(risultato, "motivo_salto", None) if ok else None,
     }
+
+
+def _forza(testo: str, cc: str) -> tuple[int, int]:
+    """(numero di prove, livello massimo) con cui la stringa sostiene il
+    paese ``cc``. Una prova e' una parte INTERA della stringa (segmento, o
+    testa e coda di un segmento): paese nominato (livello 3; 2 se il nome e'
+    anche una regione da qualche parte: «Georgia»), regione ADM1 per esteso
+    (2), sigla ADM1 accanto a una citta' di quella regione (2), citta' (1).
+    Una sigla isolata non e' prova; un pezzo dentro un nome piu' lungo
+    nemmeno («Kingston upon Thames» non sostiene Kingston JM)."""
+    resolver = resolver_globale()
+    if not cc or resolver is None:
+        return 0, 0
+    _r, ev = risolvi_con_evidenza(testo)
+    if (ev in ("prefisso_ats", "dipartimento_fr") and _r is not None
+            and _r.country == cc):
+        return 2, 2
+
+    def livello(u: str, vicini: list[str]) -> int:
+        if re.fullmatch(r"[A-Z]{2,3}", u):
+            # Sigla: paese ISO proprio, oppure sigla ADM1 di ``cc`` accanto
+            # a un nome di citta' (di quella regione o comunque noto).
+            if u == cc and resolver._paese(u) is not None:
+                return 3
+            subs = resolver._suddivisioni_da_codice(u, cc) or []
+            if subs and any(
+                    v and not re.fullmatch(r"[A-Z]{2,3}", v)
+                    and (any(resolver._citta(v, cc, st) is not None for st in subs)
+                         or resolver._citta_righe(v, None, None))
+                    for v in vicini):
+                return 2
+            return 0
+        p = resolver._paese(u)
+        if p is not None and p["country"] == cc:
+            return 2 if resolver._stati(u) else 3
+        if resolver._stato(u, cc) is not None:
+            return 2
+        if resolver._citta(u, cc, None) is not None:
+            return 1
+        return 0
+
+    prove: dict[str, int] = {}
+    segs = resolver._segmenti(testo)
+    for i, seg in enumerate(segs):
+        vicini = segs[max(0, i - 1):i] + segs[i + 1:i + 2]
+        parole = [p for p in re.split(r"[\s()]+", seg) if p]
+        if len(parole) > 1 and re.fullmatch(r"[A-Z]{2,3}", parole[-1]):
+            # «Cham ZG», «New York NY»: citta' + sigla nello stesso segmento.
+            testa = " ".join(parole[:-1])
+            lt = livello(testa, [parole[-1]])
+            lc = livello(parole[-1], [testa])
+            if lt and lc:
+                prove[_chiave(testa)] = lt
+                prove[_chiave(parole[-1])] = lc
+                continue
+        liv = livello(seg, vicini)
+        if liv:
+            prove[_chiave(seg)] = max(liv, prove.get(_chiave(seg), 0))
+    # Piu' citta' non sono piu' prove dello stesso luogo («Rochester, Kent»
+    # negli US sono due citta' diverse): le prove-citta' contano una volta.
+    n = sum(1 for v in prove.values() if v >= 2) + (1 if 1 in prove.values() else 0)
+    return n, max(prove.values(), default=0)
 
 
 def geo_autorita_snapshot(geo_snapshot_version, geo_status) -> bool:

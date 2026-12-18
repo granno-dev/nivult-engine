@@ -654,10 +654,11 @@ def test_casi_validi_giro1_con_feed_restan_validi(loc, feed, atteso_cc):
 # ── G2 (15/12): geografia_export — l'export legge il paese dalla colonna DB ──
 
 def test_g2_export_paese_dalla_colonna_quando_resolver_divisa(snapshot_sintetico):
-    # «Paris» nel sintetico esiste solo in FR; il DB dice US (gia' riparato a
-    # mano o storico piu' attendibile): export = colonna, niente di coerente.
+    # «Paris» nel sintetico esiste solo in FR; il DB dice US. Regola 18/12
+    # (spec 2c): una sola prova per FR, nessuna per US -> nessuna lettura
+    # sostenuta, paese vuoto (prima: US dalla colonna).
     geo = geografia_export("Paris", "US", None, None)
-    assert geo["country"] == "US"
+    assert geo["country"] is None
     assert geo["city"] is None
     assert geo["latitude"] is None
     # il vecchio comportamento invece scavalcava la colonna:
@@ -726,8 +727,10 @@ def test_g2_export_jamaica_prefisso_ats_restano_colonna():
     try:
         vecchia = geografia_pubblica("US-NY-Jamaica", "JM", None, None)
         assert vecchia["country"] == "US"
+        # Regola 18/12: prefisso ATS = due prove (paese + stato) contro il
+        # solo nome «Jamaica»: vince la stringa (Jamaica, Queens, NY).
         geo = geografia_export("US-NY-Jamaica", "JM", None, None)
-        assert geo["country"] == "JM"
+        assert geo["country"] == "US"
     finally:
         configura_snapshot(None)
 
