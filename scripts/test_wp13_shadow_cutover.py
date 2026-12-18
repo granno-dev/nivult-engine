@@ -124,7 +124,7 @@ def _projection(legacy_path, holding=False):
         return build_shadow_projection(_DuckConn(con), str(legacy_path))
 
 
-def _build_api_db(tmp_path, projection):
+def _build_api_db(tmp_path, projection, extra_manifest=None):
     legacy = _legacy_rows()
     jobs = []
     for tenant in legacy:
@@ -149,6 +149,7 @@ def _build_api_db(tmp_path, projection):
         "third_party_attributions": [{"name": "Test Source", "license": "CC BY 4.0"}],
         "technology_source": "tecnologie_v1", "files": files,
     }
+    manifest.update(extra_manifest or {})
     (tmp_path / "manifest-ultimo.json").write_text(json.dumps(manifest))
     db = tmp_path / "api.duckdb"
     costruisci(str(tmp_path), db_path=str(db), attesa_minuti=0)
@@ -415,3 +416,30 @@ def test_carica_copertura_popola_shadow_completa_e_ripiego_aziende():
         })
         righe = dict(con.execute("SELECT chiave, valore FROM copertura_shadow").fetchall())
         assert righe == {"description": 96.4, "az:country": 99.0}
+
+
+def test_costruisci_e_api_con_chiavi_hiring_del_manifest(tmp_path, monkeypatch):
+    from nivult.ats.shadow_export import coverage_hiring
+    legacy_path = tmp_path / "legacy.jsonl.gz"
+    _write_jsonl(legacy_path, _legacy_rows())
+    projection = _projection(legacy_path)
+    h = coverage_hiring(projection["golden"])
+    db = _build_api_db(tmp_path, projection, {
+        "companies_total": h["companies_total"],
+        "companies_hiring": h["companies_hiring"],
+        "coverage_shadow_hiring": h["coverage_shadow_hiring"]})
+    monkeypatch.setenv("NIVULT_COMPANY_SOURCE", "shadow")
+    monkeypatch.delenv("NIVULT_COMPANY_SOURCE_FILE", raising=False)
+    dati.apri(str(db))
+    try:
+        c = dati.copertura()
+        assert c["companies_total"] == h["companies_total"] == len(projection["golden"])
+        assert c["companies_hiring"] == h["companies_hiring"]
+        assert c["companies_coverage_base"] == "companies_with_open_jobs"
+        assert c["companies"] == h["coverage_shadow_hiring"]
+        assert c["description"] == 80.0
+    finally:
+        if dati._con is not None:
+            dati._con.close()
+        dati._con = None
+        dati._con_mtime = None

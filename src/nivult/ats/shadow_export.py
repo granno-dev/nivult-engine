@@ -133,6 +133,17 @@ def _coverage(rows: list[dict[str, Any]]) -> dict[str, float]:
     }
 
 
+def coverage_hiring(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Copertura sui soli record con offerte aperte (`open_jobs_count` > 0).
+
+    Il denominatore e' `companies_hiring`, dichiarato accanto a
+    `companies_total` (tutti i record golden): chiavi NUOVE del manifest,
+    `coverage_shadow` resta calcolata su tutti i record."""
+    hiring = [row for row in rows if int(row.get("open_jobs_count") or 0) > 0]
+    return {"companies_total": len(rows), "companies_hiring": len(hiring),
+            "coverage_shadow_hiring": _coverage(hiring)}
+
+
 def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
     present = conn.execute(
         "SELECT to_regclass('companies_golden'),to_regclass('company_entity_members')"
@@ -277,6 +288,8 @@ def build_shadow_projection(conn, legacy_path: str) -> dict[str, Any] | None:
         },
         "unmapped_legacy": unmapped,
         "aliases": len(aliases),
+        # estratto da esporta.py nelle chiavi top-level del manifest
+        "hiring": coverage_hiring(golden_rows),
     }
     return {
         "golden": golden_rows, "aliases": aliases, "summary": summary,

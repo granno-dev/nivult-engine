@@ -813,6 +813,13 @@ def costruisci(cartella: str = CARTELLA, flusso_giorni: int = 7,
                 "third_party_attributions": json.dumps(
                     manifest.get("third_party_attributions") or [], sort_keys=True),
             }
+            # copertura golden sulle aziende con offerte aperte (chiavi
+            # nuove del manifest): solo se presenti, il ripiego sta in dati.py
+            if manifest.get("coverage_shadow_hiring"):
+                meta["coverage_shadow_hiring"] = json.dumps(
+                    manifest["coverage_shadow_hiring"], sort_keys=True)
+                meta["companies_total"] = manifest.get("companies_total")
+                meta["companies_hiring"] = manifest.get("companies_hiring")
             con.executemany("INSERT INTO meta VALUES (?, ?)",
                             [(k, str(v)) for k, v in meta.items()])
             con.close()
