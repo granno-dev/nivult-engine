@@ -341,6 +341,9 @@ _SPECIALI_PAESI = {
 }
 
 
+# tetto della cache dei risultati di resolve(); 0 = nessuna cache (i test di
+# concorrenza e di fork lo azzerano perche' ogni chiamata entri davvero in sqlite)
+CACHE_MAX = 200_000
 _RIPROVA_S = 60.0
 _LOG_OGNI_S = 60.0
 _ora = time.monotonic  # sostituibile nei test: niente sleep
@@ -393,6 +396,11 @@ def _dopo_fork_figlio() -> None:
             _ereditate.append(r._conn)
         r._conn = None
         r._pid = None
+        # lo snapshot puo' essere stato ripubblicato fra padre e figlio: nessun
+        # risultato derivato dal vecchio file sopravvive al fork
+        r._cache = {}
+        r._principale = {}
+        r._us_cache = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -841,9 +849,14 @@ class GeoNamesResolver:
             esito = self._resolve(location, country=country, state=state, city=city,
                                   paese_fonte=paese_fonte)
             if self._errori == errori:  # mai in cache un esito dopo un errore di lettura
-                if len(self._cache) >= 200_000:
+                if CACHE_MAX <= 0:
                     self._cache.clear()
-                self._cache[chiave] = esito
+                    self._principale.clear()
+                else:
+                    if len(self._cache) >= CACHE_MAX:
+                        self._cache.clear()
+                        self._principale.clear()
+                    self._cache[chiave] = esito
             return esito
 
     def _resolve(self, location, *, country, state, city, paese_fonte) -> GeoResult | None:

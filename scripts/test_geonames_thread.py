@@ -14,9 +14,11 @@ CASI = [("p", "Germany"), ("r", "Milan, Italy"), ("g", "Berlin, Germany")]
 
 
 @pytest.fixture
-def snap():
+def snap(monkeypatch):
     if not os.path.exists(REALE):
         pytest.skip("snapshot GeoNames non disponibile")
+    # niente cache dei risultati: ogni chiamata entra davvero in sqlite
+    monkeypatch.setattr(geonames, "CACHE_MAX", 0)
     geonames.configura_snapshot(REALE)
     yield REALE
     geonames.configura_snapshot(None)
@@ -76,7 +78,7 @@ def test_figlio_dopo_fork(snap):
             # la cache dei risultati sopravvive al fork: serve una query nuova
             # per provare che il figlio ha la sua connessione
             r._cache.clear()
-            _uno(CASI[1])
+            ok = ok and _uno(CASI[1]) == base
             ok = ok and r._pid == os.getpid()
         except Exception:  # noqa: BLE001
             ok = False
@@ -267,6 +269,31 @@ def test_resolver_globale_32_thread_un_solo_oggetto(snap):
     with ThreadPoolExecutor(32) as ex:
         ids = set(ex.map(prendi, range(32)))
     assert len(ids) == 1
+
+
+def test_figlio_vede_lo_snapshot_ripubblicato(tmp_path):
+    """Dopo costruisci_snapshot su un percorso gia' aperto, il figlio non usa
+    cache ne' connessione del padre: risponde coi dati nuovi."""
+    from test_wave3a_geonames import _city, scrivi_fixture
+    raw = scrivi_fixture(tmp_path / "raw")
+    percorso = tmp_path / "cur" / "geonames.sqlite3"
+    geonames.costruisci_snapshot(raw, percorso)
+    r = geonames.GeoNamesResolver(percorso)
+    assert r.resolve("Zoltania, Italy").city is None  # entra in cache
+    assert r.resolve("Rome, Italy").city == "Rome"
+    cities = raw / "cities1000.txt"
+    cities.write_text(cities.read_text() + _city(1099, "Zoltania", "IT", "72", 5000) + "\n")
+    geonames.costruisci_snapshot(raw, percorso)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ok = r.resolve("Zoltania, Italy").city == "Zoltania"
+        except Exception:  # noqa: BLE001
+            ok = False
+        os._exit(0 if ok else 1)
+    _, st = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(st) == 0
+    r.close()
 
 
 if __name__ == "__main__":

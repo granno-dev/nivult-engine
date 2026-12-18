@@ -15,8 +15,38 @@ LOCALITA = [
 ]
 
 
+class CursoreSpia:
+    """Cursore che verifica il lucchetto anche su fetch e iterazione."""
+
+    def __init__(self, cur, lock, violazioni):
+        self._cur, self._l, self._v = cur, lock, violazioni
+
+    def _chk(self, cosa):
+        if not self._l._is_owned():
+            self._v.append(cosa)
+
+    def fetchone(self):
+        self._chk("fetchone")
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        self._chk("fetchall")
+        return self._cur.fetchall()
+
+    def fetchmany(self, *a):
+        self._chk("fetchmany")
+        return self._cur.fetchmany(*a)
+
+    def __iter__(self):
+        self._chk("iter")
+        return iter(self._cur)
+
+    def __getattr__(self, nome):
+        return getattr(self._cur, nome)
+
+
 class Spia:
-    """Proxy della connessione: ogni execute verifica il lucchetto, poi inoltra."""
+    """Proxy della connessione: execute e fetch verificano il lucchetto."""
 
     def __init__(self, conn, lock, violazioni):
         object.__setattr__(self, "_c", conn)
@@ -26,7 +56,7 @@ class Spia:
     def execute(self, *a, **k):
         if not self._l._is_owned():
             self._v.append(a[0][:60] if a else "?")
-        return self._c.execute(*a, **k)
+        return CursoreSpia(self._c.execute(*a, **k), self._l, self._v)
 
     def __getattr__(self, nome):
         if nome in ("executemany", "executescript", "cursor"):
@@ -38,9 +68,10 @@ class Spia:
 
 
 @pytest.fixture
-def resolver():
+def resolver(monkeypatch):
     if not os.path.exists(REALE):
         pytest.skip("snapshot GeoNames non disponibile")
+    monkeypatch.setattr(geonames, "CACHE_MAX", 0)  # ogni chiamata entra in sqlite
     r = geonames.GeoNamesResolver(REALE)
     violazioni: list = []
     with r._lock:
@@ -66,6 +97,11 @@ def test_nessuna_query_senza_lucchetto(resolver):
 def test_la_spia_vede_una_query_senza_lucchetto(resolver):
     resolver._conn.execute("SELECT 1")  # senza lock: la spia deve segnalarlo
     assert resolver.violazioni, "la spia non funziona"
+    resolver.violazioni.clear()
+    cur = resolver._conn.execute("SELECT 1")
+    resolver.violazioni.clear()
+    cur.fetchone()  # fetch senza lock
+    assert resolver.violazioni == ["fetchone"]
 
 
 def test_nessun_hook_sulla_connessione():
