@@ -36,6 +36,7 @@ from psycopg.rows import dict_row
 
 from .contratto import da_raw as contratto_da_raw
 from .contratto import normalizza as normalizza_contratto
+from .paesi_alias import iso_da_nome_intero
 
 log = logging.getLogger("nivult.ats.mantenimento")
 
@@ -518,7 +519,7 @@ def _iso_da_nome(nome: str) -> str | None:
     n = nome.strip().upper()
     if len(n) == 2 and n.isalpha():
         return n
-    return _NOMI_PAESI.get(n)
+    return _NOMI_PAESI.get(n) or iso_da_nome_intero(nome)
 
 
 def _data_dal_raw(raw: dict, piattaforma: str):

@@ -27,9 +27,24 @@ from types import SimpleNamespace
 import pytest
 
 from nivult.ats import arricchisci, dettagli, runner
+from nivult.ats.geonames import configura_snapshot
 from nivult.ats.normalizzazione import geo_autorita_snapshot
 
 V = "2026-12-01T00:00:00+00:00"   # geo_snapshot_version di uno scrittore A
+
+
+@pytest.fixture(autouse=True)
+def _geonames_globale_isolato():
+    """Isolamento d'ordine (giro 4b): questi test monkeypacciano
+    ``geonames.resolver_globale`` con un finto; se un test precedente ha
+    lasciato configurato lo snapshot globale, ``paese_da_localita`` lo vede
+    e chiama il finto con ``.resolve`` -> AttributeError (il rosso
+    pre-esistente ``test_runner_con_snapshot_vince_ma_non_azzera``).
+    Azzerare lo stato globale prima e dopo rende il banco verde in
+    qualunque ordine di esecuzione, senza cambiarne il significato."""
+    configura_snapshot(None)
+    yield
+    configura_snapshot(None)
 
 
 # ── predicato d'autorita' ────────────────────────────────────────────────

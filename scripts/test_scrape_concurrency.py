@@ -109,7 +109,7 @@ def _disattiva_geografia(monkeypatch):
     monkeypatch.setattr(runner, "_paese_all_ingresso", lambda job: job.country)
     from nivult.ats import geonames, normalizzazione
     monkeypatch.setattr(geonames, "resolver_globale", lambda: None)
-    monkeypatch.setattr(normalizzazione, "geografia_pubblica", lambda *_args: {
+    monkeypatch.setattr(normalizzazione, "geografia_pubblica", lambda *_args, **_kwargs: {
         "country": "IT", "city": "Milano", "geo_status": "unresolved",
         "geoname_id": None, "remote_scope": None,
     })

@@ -30,6 +30,8 @@ import unicodedata
 
 import geonamescache
 
+from .paesi_alias import iso_da_nome_intero
+
 
 def _piatto(s: str) -> str:
     """Minuscolo, senza accenti: «Montréal» e «Montreal» diventano uguali."""
@@ -98,7 +100,8 @@ def iso_da_nome_paese(nome: str | None) -> str | None:
     if n == "el":
         return "GR"
     # GeoNames registra «The Netherlands», le fonti scrivono «netherlands»
-    return _PAESI.get(n) or _PAESI.get("the " + n) or _ALIAS.get(n)
+    return (_PAESI.get(n) or _PAESI.get("the " + n) or _ALIAS.get(n)
+            or iso_da_nome_intero(n))
 
 
 def paese_da_localita(loc: str | None) -> str | None:
@@ -110,6 +113,13 @@ def paese_da_localita(loc: str | None) -> str | None:
         risultato = risolvi(loc)
         return risultato.country if risultato and risultato.status == "resolved" else None
     t = loc.strip()
+
+    # Il nome di un paese scritto da solo, nella sua lingua («Nederland»,
+    # «Schweiz»), vince sull'omonima citta'. Solo stringa intera: con altro
+    # contesto («Nederland, CO») decide il resto del percorso.
+    iso_intero = iso_da_nome_intero(t)
+    if iso_intero:
+        return iso_intero
 
     piatto = _RUMORE.sub(" ", _piatto(t)).strip()
     pezzi = [p.strip() for p in re.split(r"[,\-/()|:]", piatto) if p.strip()]

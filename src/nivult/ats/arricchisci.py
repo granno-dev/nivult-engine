@@ -392,8 +392,13 @@ def _paese_dal_testo(testo: str):
     import re as _re
     global _RX_PAESE
     if _RX_PAESE is None:
-        coppie = [(_re.compile(r"(?<![a-z])" + _re.escape(v) + r"(?![a-z])"),
-                   iso) for iso, vv in PAESE_NEL_TESTO.items() for v in vv]
+        coppie = []
+        for iso, vv in PAESE_NEL_TESTO.items():
+            for v in vv:
+                # «New Mexico» e' uno stato USA, non il paese Messico.
+                prefisso = r"(?<!new )" if iso == "MX" and v in ("mexico", "méxico", "messico") else ""
+                coppie.append((_re.compile(prefisso + r"(?<![a-z])" + _re.escape(v) + r"(?![a-z])"),
+                               iso))
         _RX_PAESE = coppie
     trovati = {iso for rx, iso in _RX_PAESE if rx.search(testo)}
     return trovati.pop() if len(trovati) == 1 else None
@@ -525,13 +530,13 @@ def arricchisci_da_azienda(dsn: str) -> dict:
                 continue
             chiave = (pid, slug)
             testo = ((location or "") + " " + (city or "")).strip().lower()
-            # Prima il paese scritto per esteso, poi la citta' geocodificata
-            # contro GeoNames (4,8M localita', offline): due evidenze, stessa
-            # dignita'. La citta' che nomina il suo paese e' evidenza quanto
-            # il paese scritto a lettere — non un timbro da azzerare.
-            ev = _paese_dal_testo(testo) if testo else None
+            # Prima la localita' strutturata contro GeoNames (citta', stato,
+            # paese da destra a sinistra), poi il paese scritto per esteso nel
+            # testo come ripiego: cosi' «Mexico, MO» o «Jersey City, NJ» non
+            # vengono letti come Messico o Jersey.
+            ev = paese_da_localita(location) or paese_da_localita(city)
             if not ev:
-                ev = paese_da_localita(location) or paese_da_localita(city)
+                ev = _paese_dal_testo(testo) if testo else None
             if ev:
                 conta = evidenze.setdefault(chiave, {})
                 conta[ev] = conta.get(ev, 0) + 1

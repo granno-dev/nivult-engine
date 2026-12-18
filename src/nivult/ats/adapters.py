@@ -120,6 +120,25 @@ def _iso(country: str | None) -> str | None:
     return NAMES.get(c, None if len(c) > 2 else c)
 
 
+def _paese_da_coda(loc: str, pezzi: list[str]) -> str | None:
+    """Paese dall'ultimo segmento di «City, Region, Country».
+
+    Una sigla a 2 lettere dopo una citta' («Denver, CO», «Valencia, CA») puo'
+    essere uno stato/provincia, non un ISO2: col resolver decide la citta';
+    senza snapshot ci si fida solo di un nome per esteso o di 3+ segmenti.
+    """
+    if len(pezzi) < 2:
+        return None
+    from .geonames import snapshot_configurato
+    if snapshot_configurato():
+        from .geografia import paese_da_localita
+        return paese_da_localita(loc)
+    coda = pezzi[-1]
+    if len(pezzi) >= 3 or not re.fullmatch(r"[A-Za-z]{2}", coda):
+        return _iso(coda)
+    return None
+
+
 class LetturaFallita(Exception):
     """La bacheca NON e' stata letta: bloccati, limitati, server in errore.
 
@@ -332,7 +351,7 @@ class Recruitee(BaseAdapter):
             loc = j.get("location") or ""
             pezzi = [p.strip() for p in loc.split(",")] if loc else []
             city = pezzi[0] if pezzi else None
-            country = _iso(pezzi[-1]) if len(pezzi) >= 2 else None
+            country = _paese_da_coda(loc, pezzi)
             out.append(AtsJob(
                 platform_id=self.platform_id, slug=slug,
                 external_id=str(j["id"]), title=j.get("title", ""),
@@ -357,11 +376,14 @@ class Ashby(BaseAdapter):
         r.raise_for_status()
         out = []
         for j in r.json().get("jobs", []):
-            # La location è spesso "City, Country" o "Remote - Country"
+            # La location è spesso "City, Country" o "Remote - Country";
+            # il paese strutturato in address.postalAddress ha priorita'.
             loc = j.get("location") or ""
             pezzi = [p.strip() for p in loc.split(",")] if loc else []
             city = pezzi[0] if pezzi else None
-            country = _iso(pezzi[-1]) if len(pezzi) >= 2 else None
+            indirizzo = (j.get("address") or {}).get("postalAddress") or {}
+            country = (_iso(indirizzo.get("addressCountry"))
+                       or _paese_da_coda(loc, pezzi))
             out.append(AtsJob(
                 platform_id=self.platform_id, slug=slug,
                 external_id=j["id"], title=j.get("title", ""),
@@ -638,7 +660,7 @@ class Workday(BaseAdapter):
                 continue
             path = j.get("externalPath", "")
             pezzi = [p.strip() for p in loc.split(",")] if loc else []
-            country = _iso(pezzi[-1]) if len(pezzi) >= 2 else None
+            country = _paese_da_coda(loc, pezzi)
             job = AtsJob(
                 platform_id=self.platform_id, slug=slug,
                 external_id=eid,
@@ -911,8 +933,9 @@ class Workable(BaseAdapter):
                 title=j.get("title") or "",
                 url=j.get("url") or
                 f"https://apply.workable.com/j/{j['shortcode']}",
-                location=j.get("city"),
-                country=_iso(j.get("country")),
+                location=", ".join(
+                    x for x in (j.get("city"), j.get("state")) if x) or None,
+                country=_iso(j.get("countryCode") or j.get("country")),
                 city=j.get("city"),
                 posted_at=dt,
                 department=j.get("department"),
