@@ -1758,6 +1758,25 @@ def copertura() -> dict:
         return copy.deepcopy(calcolata)
 
 
+def _copertura_hiring(out: dict) -> dict:
+    """Shadow: copertura sulle aziende con offerte aperte, se il manifest la
+    dichiara (chiavi nuove). `companies` NON cambia; aggiunge
+    `companies_with_open_jobs`, `companies_total`, `companies_hiring`, `companies_coverage_base`; senza
+    le chiavi (db vecchio, meta illeggibile) restituisce {} e resta il
+    comportamento precedente."""
+    try:
+        meta = _meta()
+        cop = json.loads(meta["coverage_shadow_hiring"])
+        totale, hiring = int(meta["companies_total"]), int(meta["companies_hiring"])
+    except Exception:                            # noqa: BLE001
+        return {}
+    if not isinstance(cop, dict) or not cop or hiring <= 0 or totale < hiring:
+        return {}
+    return {"companies_with_open_jobs": cop, "companies_total": totale,
+            "companies_hiring": hiring,
+            "companies_coverage_base": "companies_with_open_jobs"}
+
+
 def _copertura_calcola(mode: str) -> dict:
     """I fill-rate dichiarati dal manifest dell'export.
 
@@ -1777,6 +1796,7 @@ def _copertura_calcola(mode: str) -> dict:
         shadow = _copertura(_shadow_table("copertura_shadow"))
         if "companies" in shadow:
             out["companies"] = shadow["companies"]
+        out.update(_copertura_hiring(out))
     elif mode == "compare":
         _compare_shadow(
             "coverage_companies", out.get("companies"),
@@ -1797,6 +1817,10 @@ def _copertura_calcola(mode: str) -> dict:
     return out
 
 
+_META_HIRING = frozenset(
+    {"coverage_shadow_hiring", "companies_total", "companies_hiring"})
+
+
 def stato_export() -> dict:
     """Lo stato dell'export, nella forma servita dal router.
 
@@ -1806,7 +1830,7 @@ def stato_export() -> dict:
     (data, righe, file): i campi si aggiungono, non si rinominano mai.
     """
     meta = _meta()
-    out = dict(meta)
+    out = {k: v for k, v in meta.items() if k not in _META_HIRING}
     out["data"] = meta.get("data_export")
     out["righe"] = {"offerte": meta.get("offerte"),
                     "aziende": meta.get("aziende"),

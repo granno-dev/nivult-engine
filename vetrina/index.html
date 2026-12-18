@@ -1691,7 +1691,8 @@ async function aggiornaCoverageLive(){
   ]);
   const stats=statsRaw&&typeof statsRaw==='object'&&!Array.isArray(statsRaw)?statsRaw:null;
   const jobsLive=righeCoverageLive(coverage,NOMI_COP);
-  const companiesLive=righeCoverageLive(coverage?.companies,NOMI_COP_AZ);
+  const companiesLive=righeCoverageLive(coverage?.companies_with_open_jobs,NOMI_COP_AZ).length?
+    righeCoverageLive(coverage?.companies_with_open_jobs,NOMI_COP_AZ):righeCoverageLive(coverage?.companies,NOMI_COP_AZ);
   const jobs=jobsLive.length?jobsLive:righeCoverageLive(stats?.coverage,NOMI_COP);
   const companies=companiesLive.length?companiesLive:righeCoverageLive(stats?.company_coverage,NOMI_COP_AZ);
   if(jobs.length)disegnaCopertura(jobs,tb,NOMI_COP);
@@ -1730,6 +1731,13 @@ async function aggiornaCoverageLive(){
     if(Number.isSafeInteger(count)&&count>0){
       document.getElementById(id).textContent=`${numberFmt.format(count)} ${label} in this snapshot`;
     }
+  }
+  const tot=coverage?.companies_total,att=coverage?.companies_hiring;
+  if(coverage?.companies_coverage_base==='companies_with_open_jobs'&&
+     righeCoverageLive(coverage?.companies_with_open_jobs,NOMI_COP_AZ).length&&
+     Number.isSafeInteger(tot)&&Number.isSafeInteger(att)&&att>0&&tot>=att){
+    document.getElementById('coverage-company-count').textContent=
+      `${numberFmt.format(tot)} company records · coverage on the ${numberFmt.format(att)} companies with open job postings`;
   }
   if(covVista)animaCopertura();
 }

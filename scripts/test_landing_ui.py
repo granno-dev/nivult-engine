@@ -347,6 +347,22 @@ class LandingSourceTest(unittest.TestCase):
                 self.assertEqual(out["companyCount"], "73,736 company records in this snapshot")
                 self.assertEqual(out["jobCount"], "6,344,291 job postings in this snapshot")
 
+        hiring = run_node({"status": 200, "body": {
+            **TODAY_COVERAGE_RESPONSE, "companies_total": 221766,
+            "companies_with_open_jobs": {"domain": 73.1},
+            "companies_hiring": 71200,
+            "companies_coverage_base": "companies_with_open_jobs"}})
+        self.assertEqual(
+            hiring["companyCount"],
+            "221,766 company records \u00b7 coverage on the 71,200 companies "
+            "with open job postings")
+        incoerente = run_node({"status": 200, "body": {
+            **TODAY_COVERAGE_RESPONSE, "companies_total": 10, "companies_hiring": 20,
+            "companies_with_open_jobs": {"domain": 73.1},
+            "companies_coverage_base": "companies_with_open_jobs"}})
+        self.assertEqual(incoerente["companyCount"],
+                         "73,736 company records in this snapshot")
+
         full = run_node({"status": 200, "body": DEMO_COVERAGE})
         self.assertEqual(dict(full["drawn"].get("jobs") or []), DEMO_STATS["coverage"])
         self.assertEqual(full["stats"], expected_stats)

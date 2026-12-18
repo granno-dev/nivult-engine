@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 from pathlib import Path
@@ -145,6 +146,16 @@ def _run_companies_only(monkeypatch, tmp_path, with_index, prepared=False):
     assert (tmp_path / jobs_name).read_bytes() == jobs_before
     manifest = json.loads((tmp_path / "manifest-ultimo.json").read_text())
     assert manifest["files"]["jobs"] == jobs_name
+    # chiavi nuove additive: coverage_shadow/companies_rows restano, e le righe
+    # golden pubblicate sono quelle della proiezione, senza campi nuovi
+    assert manifest["companies_total"] == len(projection["golden"])
+    assert 0 < manifest["companies_hiring"] <= manifest["companies_total"]
+    assert set(manifest["coverage_shadow_hiring"]) == set(manifest["coverage_shadow"])
+    assert manifest["coverage_shadow"] == projection["coverage_shadow"]
+    assert "hiring" not in manifest["legacy_vs_shadow"]
+    with gzip.open(tmp_path / manifest["files"]["golden_companies"], "rt") as g:
+        pubblicate = [json.loads(r) for r in g]
+    assert pubblicate == json.loads(json.dumps(projection["golden"], default=str))
     assert "job_index" in manifest["files"]
     assert (tmp_path / manifest["files"]["job_index"]).is_file()
     db = tmp_path / "api.duckdb"

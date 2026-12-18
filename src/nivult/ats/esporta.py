@@ -1433,6 +1433,18 @@ def aziende(dsn: str, campione: int | None = None, indice_path: str | None = Non
     return n
 
 
+def _chiavi_hiring(manifest: dict, hiring: dict | None) -> None:
+    """Chiavi NUOVE del manifest: copertura golden sulle aziende con offerte
+    aperte e i due denominatori. Non tocca coverage_shadow/coverage_aziende."""
+    for k in ("companies_total", "companies_hiring", "coverage_shadow_hiring"):
+        manifest.pop(k, None)             # mai numeri di un export precedente
+    if not hiring:
+        return
+    manifest["companies_total"] = hiring["companies_total"]
+    manifest["companies_hiring"] = hiring["companies_hiring"]
+    manifest["coverage_shadow_hiring"] = hiring["coverage_shadow_hiring"]
+
+
 def proiezione_shadow(dsn: str, campione: int | None = None) -> tuple[dict[str, str], dict, dict, set]:
     suffisso = "-campione" if campione else ""
     legacy_path = _ultimo_file(CARTELLA, "aziende-segnali" + suffisso)
@@ -1493,6 +1505,8 @@ def companies_only(dsn: str, rebaseline_coverage=(),
         extra_files["job_index"] = index_path
         with open(os.path.join(staging, "manifest-ultimo.json")) as source:
             manifest = json.load(source)
+        shadow_summary = dict(shadow_summary or {})
+        _chiavi_hiring(manifest, shadow_summary.pop("hiring", None))
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
@@ -1535,6 +1549,8 @@ def _esporta_coppia(dsn: str, campione: int | None = None) -> tuple[int, int]:
         nome_manifest = "manifest-campione.json" if campione else "manifest-ultimo.json"
         with open(os.path.join(staging, nome_manifest)) as f:
             manifest = json.load(f)
+        shadow_summary = dict(shadow_summary or {})
+        _chiavi_hiring(manifest, shadow_summary.pop("hiring", None))
         if shadow_summary:
             manifest["legacy_vs_shadow"] = shadow_summary
             manifest["coverage_shadow"] = coverage_shadow
