@@ -278,7 +278,7 @@ def geografia_pubblica(
 
 
 _MEMO_EXPORT: OrderedDict = OrderedDict()
-_MEMO_EXPORT_MAX = 200_000
+_MEMO_EXPORT_MAX = 50_000
 _MEMO_EXPORT_LOCK = threading.Lock()
 # Oltre questi segmenti niente lettura libera: solo il paese DB.
 _SEGMENTI_MAX = 12
